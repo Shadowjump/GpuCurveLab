@@ -1,0 +1,135 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+
+namespace GpuLab
+{
+    /// <summary>The curve last applied from the lab, kept so it can be put back after a reboot / wake.</summary>
+    internal sealed class SavedCurve
+    {
+        public int Mv, Mhz;        // what Apply was pressed with; Mv = 0: nothing applied
+        public bool Auto;          // reapply at startup / wake (the scheduled task exists only while this is on)
+        public bool Pending;       // an apply is inside its 60 s crash-guard window
+        public string Note = "";   // why Auto was switched off, if the guard did it
+    }
+
+    /// <summary>
+    /// gpu-curve.txt in the lab folder. Crash guard: Pending is written BEFORE the
+    /// curve and cleared 60 s later (or on a clean close / shutdown). If it is still set at the next reapply, the PC died
+    /// inside that window: Auto is switched off instead of applying the same curve again.
+    /// </summary>
+    internal static class CurveStore
+    {
+        public const int GuardSeconds = 60;
+        public static string FilePath { get { return Path.Combine(LabPaths.Dir, "gpu-curve.txt"); } }
+
+        public static SavedCurve Load()
+        {
+            var c = new SavedCurve();
+            try
+            {
+                if (!File.Exists(FilePath)) return c;
+                foreach (string l in File.ReadAllLines(FilePath))
+                {
+                    int i = l.IndexOf('='); if (i <= 0) continue;
+                    string k = l.Substring(0, i).Trim(), v = l.Substring(i + 1).Trim(); bool b;
+                    if (k == "mv") int.TryParse(v, out c.Mv);
+                    else if (k == "mhz") int.TryParse(v, out c.Mhz);
+                    else if (k == "auto") { if (bool.TryParse(v, out b)) c.Auto = b; }
+                    else if (k == "pending") { if (bool.TryParse(v, out b)) c.Pending = b; }
+                    else if (k == "note") c.Note = v;
+                }
+            }
+            catch { }
+            return c;
+        }
+
+        public static bool Save(SavedCurve c)
+        {
+            try
+            {
+                string text = "mv=" + c.Mv + "\r\nmhz=" + c.Mhz + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\n";
+                using (var fs = new FileStream(FilePath, FileMode.Create, FileAccess.Write, FileShare.Read))
+                {
+                    byte[] b = System.Text.Encoding.UTF8.GetBytes(text);
+                    fs.Write(b, 0, b.Length); fs.Flush(true);   // on disk before the curve is written
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Ends the guard window (clean close, shutdown, or 60 s passed).</summary>
+        public static void ClearPending()
+        {
+            SavedCurve c = Load();
+            if (c.Pending) { c.Pending = false; Save(c); }
+        }
+    }
+
+    /// <summary>The one way a flat curve is written: the Apply button and the startup reapply both go through here.</summary>
+    internal static class CurveApply
+    {
+        public const int MarginMhz = 15;   // applied curves sit one clock bin under what the scan proved
+
+        /// <summary>The scan plan with its proofs, rebuilt from profile.txt + the journal (read-only: no crash resolve).</summary>
+        public static List<ScanPoint> LoadPlan(List<CurvePoint> stock)
+        {
+            int typMv = 0, typMhz = 0;
+            try
+            {
+                string pf = Path.Combine(LabPaths.Dir, "profile.txt");
+                if (File.Exists(pf))
+                    foreach (string l in File.ReadAllLines(pf))
+                    { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out typMv); int.TryParse(f[2], out typMhz); } }
+            }
+            catch { }
+            List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadBelowUsualMv());
+            try { new Journal(LabPaths.Dir, false).Replay(plan, false); } catch { }
+            return plan;
+        }
+
+        /// <summary>
+        /// Flat curve 'mhz' from 'mv' up, built on the stock curve as it is right now (its clocks move ~20 MHz with
+        /// temperature). Read back and checked. False = nothing applied, the curve is stock, 'problem' says why.
+        /// 'plan' null = load it.
+        /// </summary>
+        public static bool Write(int mv, int mhz, List<ScanPoint> plan, out string problem)
+        {
+            problem = null;
+            if (!NvCurve.ResetToStock()) { problem = "could not write the curve: " + NvCurve.LastError; return false; }
+            Thread.Sleep(300);
+            List<CurvePoint> stock = NvCurve.Read();
+            if (stock == null || stock.Count == 0 || stock.Any(p => p.OffsetMhz != 0)) { problem = "could not read the stock curve back: " + NvCurve.LastError; return false; }
+            if (plan == null) plan = LoadPlan(stock);
+            CurvePoint anchor = Smart.Anchor(stock, mv);
+            Dictionary<int, int> offsets = Smart.Flatten(stock, mv, mhz, plan, MarginMhz);
+            if (anchor == null || offsets.Count == 0) { problem = "the curve has no point at or below " + mv + " mV"; return false; }
+            int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax);
+            // The driver's offsets stop at -1000 MHz: a flat clock far under the top of the curve leaves the top points
+            // above it (still below their own stock clocks), and a GPU clock cap at the flat clock keeps them unused.
+            bool cap = Smart.Clamp(offsets, rmin, rmax);
+            if (!NvCurve.WriteOffsets(offsets, true)) { problem = NvCurve.LastError; NvCurve.ResetToStock(); return false; }
+            Thread.Sleep(200);
+            List<CurvePoint> back = NvCurve.Read();
+            CurvePoint a = back == null ? null : back.FirstOrDefault(p => p.Slot == anchor.Slot);
+            if (a == null || Math.Abs(a.OffsetMhz - offsets[anchor.Slot]) > 1)
+            {
+                problem = string.Format("the driver did not accept the offset (asked {0:+0;-0}, it shows {1:+0;-0} MHz)", offsets[anchor.Slot], a == null ? 0 : a.OffsetMhz);
+                NvCurve.ResetToStock(); return false;
+            }
+            if (cap)
+            {
+                string e;
+                if (!Nvml.LockMaxClock(mhz, out e))
+                {
+                    problem = string.Format("this flat clock is more than {0} MHz under the top of the curve, so it needs a GPU clock cap, and {1}", -rmin, e);
+                    NvCurve.ResetToStock(); return false;
+                }
+            }
+            return true;
+        }
+    }
+}

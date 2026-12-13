@@ -1,0 +1,248 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+
+namespace GpuLab
+{
+    internal static class LabProgram
+    {
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            if (Array.IndexOf(args, "--writetest") >= 0) return WriteTest();
+            if (Array.IndexOf(args, "--picktest") >= 0) return PickTest();
+            if (Array.IndexOf(args, "--reapply") >= 0) return Reapply();
+            if (Array.IndexOf(args, "--info") >= 0) { try { LabInfo.Save(); return 0; } catch { return 1; } }   // read-only report, no window
+            int tx = Array.IndexOf(args, "--taskxml");   // debug: write the startup task's XML to a file, register nothing
+            if (tx >= 0 && tx + 1 < args.Length)
+            {
+                File.WriteAllText(args[tx + 1], StartupTask.BuildXml(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName, System.Security.Principal.WindowsIdentity.GetCurrent().User.Value), Encoding.Unicode);
+                return 0;
+            }
+            // First start from an early build's folder: bring its data over, and keep "Reapply at startup / wake" on
+            // (early builds reapplied from their host app, so no task exists yet and the form would switch it off).
+            if (LabPaths.MigrateFromExeFolder() && CurveStore.Load().Auto && StartupTask.InstalledExe() == null)
+            {
+                string err;
+                StartupTask.Install(out err);
+            }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new LabForm());
+            return 0;
+        }
+
+        /// <summary>
+        /// Started by the scheduled task (StartupTask) at logon and after a wake: puts the saved curve back if the GPU is
+        /// on its stock curve. No window. Then stays for the 60 s guard window; see CurveStore. Log: gpu-reapply.log.
+        /// </summary>
+        private static int Reapply()
+        {
+            Action<string> say = s =>
+            {
+                try
+                {
+                    string lp = Path.Combine(LabPaths.Dir, "gpu-reapply.log");
+                    List<string> old = File.Exists(lp) ? File.ReadAllLines(lp).ToList() : new List<string>();
+                    old.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + s);
+                    File.WriteAllLines(lp, old.Skip(Math.Max(0, old.Count - 60)).ToArray());
+                }
+                catch { }
+            };
+            bool mine;
+            using (var one = new Mutex(true, @"Global\GpuCurveLab.Reapply", out mine))
+            {
+                if (!mine) return 0;   // another reapply is inside its guard window
+                try
+                {
+                    SavedCurve c = CurveStore.Load();
+                    int plMw = PowerStore.LoadMw();
+                    if (!c.Auto || (c.Mv <= 0 && plMw <= 0)) return 0;
+                    if (c.Pending)
+                    {
+                        c.Auto = false; c.Pending = false;
+                        c.Note = string.Format("the PC went down within {0} s of applying {1} MHz @ {2} mV ({3:yyyy-MM-dd HH:mm}).", CurveStore.GuardSeconds, c.Mhz, c.Mv, DateTime.Now);
+                        CurveStore.Save(c);
+                        say("GUARD: " + c.Note + " Reapply switched off, curve left stock.");
+                        return 3;
+                    }
+                    if (ScanLock.HeldElsewhere()) { say("a scan is running: skipped"); return 0; }
+                    // The saved curve was proven on one physical GPU: never write it to another one.
+                    using (var nv = new Nvml())
+                    {
+                        if (!nv.Ok) { say("GPU sensors not readable (GPU off?): skipped"); return 1; }
+                        if (nv.Count > 1) { say(nv.Count + " NVIDIA GPUs: not supported, skipped"); return 1; }
+                        if (string.IsNullOrEmpty(nv.Identity) || !LabPaths.DataIsFor(nv.Identity)) { say("the saved curve belongs to another GPU: skipped"); return 1; }
+                        // The power limit first: it is inside the range the card's maker allows, so it needs no crash guard.
+                        if (plMw > 0)
+                        {
+                            int now, def, min, max; string perr;
+                            if (!nv.PowerLimit(out now, out def, out min, out max)) say("power limit: not adjustable on this GPU, skipped");
+                            else if (Math.Abs(now - plMw) <= 1000) say("power limit: already " + plMw / 1000 + " W");
+                            else if (nv.SetPowerLimit(plMw, out perr)) say("power limit: set to " + plMw / 1000 + " W (was " + now / 1000 + " W)");
+                            else say("power limit: NOT set (" + perr + ")");
+                        }
+                    }
+                    if (c.Mv <= 0) return 0;
+                    List<CurvePoint> cur = NvCurve.Read();
+                    if (cur == null || cur.Count == 0) { say("could not read the curve (GPU off?): " + NvCurve.LastError); return 1; }
+                    if (cur.Any(p => p.OffsetMhz != 0)) { say("a curve is already applied: nothing to do"); return 0; }
+                    c.Pending = true;
+                    if (!CurveStore.Save(c)) { say("could not write the guard marker: not applied"); return 1; }
+                    string problem;
+                    if (!CurveApply.Write(c.Mv, c.Mhz, null, out problem))
+                    {
+                        CurveStore.ClearPending();
+                        say("NOT applied: " + problem);
+                        return 4;
+                    }
+                    say(string.Format("applied {0} MHz @ {1} mV", c.Mhz, c.Mv));
+                    // Guard window: a clean shutdown / logoff inside it is not a crash.
+                    Microsoft.Win32.SystemEvents.SessionEnding += delegate { CurveStore.ClearPending(); };
+                    var t = new System.Windows.Forms.Timer { Interval = CurveStore.GuardSeconds * 1000 };
+                    t.Tick += delegate { t.Stop(); Application.ExitThread(); };
+                    t.Start();
+                    Application.Run();
+                    CurveStore.ClearPending();
+                    return 0;
+                }
+                catch (Exception ex) { say("EXCEPTION " + ex.Message); return 5; }
+                finally { try { one.ReleaseMutex(); } catch { } }
+            }
+        }
+
+        /// <summary>
+        /// Debug: for each of the three recommendations, builds the exact curve Apply would write (Flatten), checks that
+        /// the Apply dialog would call it TESTED, writes it, reads it back, resets. At idle, no load: the GPU never runs
+        /// the clocks. The curve is always left stock (checked). Result in lab-picktest.txt.
+        /// </summary>
+        private static int PickTest()
+        {
+            var log = new StringBuilder(); int rc = 1; const int Margin = 15;
+            Action<string> say = s => log.AppendLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + s);
+            try
+            {
+                if (ScanLock.HeldElsewhere()) { say("a scan is running: skipped"); return rc = 2; }
+                int typMv = 0, typMhz = 0;
+                string pf = Path.Combine(LabPaths.Dir, "profile.txt");
+                if (File.Exists(pf))
+                    foreach (string l in File.ReadAllLines(pf))
+                    { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out typMv); int.TryParse(f[2], out typMhz); } }
+                List<CurvePoint> stock = NvCurve.Read();
+                if (stock == null || stock.Count == 0) { say("read failed: " + NvCurve.LastError); return rc = 1; }
+                if (stock.Any(p => p.OffsetMhz != 0)) { say("curve is not stock (" + stock.Count(p => p.OffsetMhz != 0) + " edited points): test skipped"); return rc = 2; }
+                say("curve is stock, usual load " + typMhz + " MHz @ " + typMv + " mV");
+                List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadBelowUsualMv());
+                new Journal(LabPaths.Dir, false).Replay(plan, false);
+                foreach (ScanPoint sp in plan) say(string.Format("  {0} mV: proven {1} MHz (row's own search result {2}, ran at {3} mV)", sp.VoltageMv, Smart.ProvenAt(plan, sp.VoltageMv), sp.StableMhz, sp.LiveMv));
+                int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax);
+                var picks = new[] { new KeyValuePair<string, Smart.Pick>("same speed", Smart.SameSpeed(plan, typMhz, Margin)),
+                                    new KeyValuePair<string, Smart.Pick>("best efficiency", Smart.BestEfficiency(plan, Margin)),
+                                    new KeyValuePair<string, Smart.Pick>("max OC", Smart.MaxOc(plan, Margin)) };
+                int bad = 0;
+                foreach (var kv in picks)
+                {
+                    Smart.Pick k = kv.Value;
+                    if (k == null) { say(kv.Key + ": NO PICK"); bad++; continue; }
+                    CurvePoint at = Smart.Anchor(stock, k.Mv);
+                    bool tested = at != null && Smart.IsTested(plan, at.VoltageMv, k.Mhz);
+                    Dictionary<int, int> want = Smart.Flatten(stock, k.Mv, k.Mhz, plan, Margin);
+                    bool inRange = want.Count > 0 && want.Values.Min() >= rmin && want.Values.Max() <= rmax;
+                    // every clock the curve allows at a voltage must be proven there (or be stock / below stock)
+                    int unproven = 0;
+                    foreach (CurvePoint p in stock)
+                    {
+                        int t = p.BaseMhz + want[p.Slot];
+                        if (t > p.BaseMhz + 1 && t > Smart.ProvenAt(plan, p.VoltageMv)) unproven++;
+                    }
+                    say(string.Format("{0}: {1} MHz @ {2} mV | Apply dialog says {3} | offsets {4:+0;-0;0} .. {5:+0;-0;0} ({6}) | points above stock without proof: {7}",
+                        kv.Key, k.Mhz, k.Mv, tested ? "TESTED" : "NOT TESTED", want.Values.Min(), want.Values.Max(), inRange ? "in range" : "OUT OF RANGE", unproven));
+                    if (!tested || !inRange || unproven > 0) { bad++; continue; }
+                    bool w = NvCurve.WriteOffsets(want, true);
+                    Thread.Sleep(300);
+                    List<CurvePoint> back = NvCurve.Read();
+                    int wrong = back == null ? -1 : stock.Count(s0 => { CurvePoint b = back.FirstOrDefault(p => p.Slot == s0.Slot); return b == null || b.OffsetMhz != want[s0.Slot]; });
+                    bool r = NvCurve.ResetToStock();
+                    Thread.Sleep(300);
+                    List<CurvePoint> after = NvCurve.Read();
+                    int left = after == null ? -1 : after.Count(p => p.OffsetMhz != 0);
+                    say(string.Format("   write {0}, read-back wrong offsets {1}, reset {2}, edited points after reset {3}", w ? "ok" : "FAILED " + NvCurve.LastError, wrong, r ? "ok" : "FAILED", left));
+                    if (!w || wrong != 0 || !r || left != 0) bad++;
+                }
+                rc = bad == 0 ? 0 : 4;
+                say(rc == 0 ? "RESULT: PASS" : "RESULT: FAIL (" + bad + ")");
+                return rc;
+            }
+            catch (Exception ex) { say("EXCEPTION " + ex); return rc = 5; }
+            finally
+            {
+                try { NvCurve.ResetToStock(); Thread.Sleep(200); List<CurvePoint> end = NvCurve.Read(); say("final: edited points " + (end == null ? -1 : end.Count(p => p.OffsetMhz != 0))); } catch { }
+                try { File.WriteAllText(Path.Combine(LabPaths.Dir, "lab-picktest.txt"), log.ToString()); } catch { }
+            }
+        }
+
+        /// <summary>
+        /// Debug: proves the curve write path on this driver without any risk to stability. Caps the curve 15 MHz under
+        /// its top clock (the exact Flatten + WriteOffsets path Apply uses; it only LOWERS clocks, at voltages the GPU
+        /// never reaches), reads it back, resets, reads back. Result in lab-writetest.txt. Skipped if the curve is not stock.
+        /// </summary>
+        private static int WriteTest()
+        {
+            var log = new StringBuilder(); int rc = 1;
+            Action<string> say = s => log.AppendLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + s);
+            try
+            {
+                List<CurvePoint> stock = NvCurve.Read();
+                if (stock == null || stock.Count == 0) { say("read failed: " + NvCurve.LastError); return rc = 1; }
+                CurvePoint top = stock.Last();
+                say(string.Format("stock: {0} points, top {1} MHz @ {2} mV, edited {3}", stock.Count, top.FreqMhz, top.VoltageMv, stock.Count(p => p.OffsetMhz != 0)));
+                if (stock.Any(p => p.OffsetMhz != 0)) { say("curve is not stock: test skipped"); return rc = 2; }
+                int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax); say("offset range " + rmin + " .. " + rmax);
+
+                int cap = top.BaseMhz - 15;
+                Dictionary<int, int> want = Smart.Flatten(stock, top.VoltageMv, cap, null, 0);
+                say(string.Format("cap at {0} MHz: {1} slots change, offsets {2} .. {3}", cap, want.Count(kv => kv.Value != 0), want.Values.Min(), want.Values.Max()));
+                if (want.Values.Max() > 0) { say("ABORT: the test curve would raise a clock"); return rc = 3; }
+
+                bool w = NvCurve.WriteOffsets(want, true);
+                say("write: " + (w ? "ok" : "FAILED " + NvCurve.LastError));
+                Thread.Sleep(300);
+                List<CurvePoint> back = NvCurve.Read();
+                int badOff = 0, badFreq = 0, badBase = 0, maxBaseDrift = 0;
+                if (back == null) say("read-back failed: " + NvCurve.LastError);
+                else
+                    foreach (CurvePoint s in stock)
+                    {
+                        CurvePoint b = back.FirstOrDefault(p => p.Slot == s.Slot);
+                        if (b == null) { badOff++; continue; }
+                        if (b.OffsetMhz != want[s.Slot]) badOff++;
+                        if (Math.Abs(b.FreqMhz - (s.BaseMhz + want[s.Slot])) > 25) badFreq++;
+                        int drift = Math.Abs(b.BaseMhz - s.BaseMhz); maxBaseDrift = Math.Max(maxBaseDrift, drift);
+                        if (drift > 25) badBase++;
+                        if (want[s.Slot] != 0) say(string.Format("  slot {0} {1} mV: stock {2}, asked {3:+0;-0;0}, now {4} MHz (offset {5:+0;-0;0})", s.Slot, s.VoltageMv, s.BaseMhz, want[s.Slot], b.FreqMhz, b.OffsetMhz));
+                    }
+                say(string.Format("read-back: wrong offsets {0}, wrong clocks {1}, base (clock - offset) off by more than 25 MHz on {2} points, largest base drift {3} MHz", badOff, badFreq, badBase, maxBaseDrift));
+
+                bool r = NvCurve.ResetToStock();
+                Thread.Sleep(300);
+                List<CurvePoint> after = NvCurve.Read();
+                int left = after == null ? -1 : after.Count(p => p.OffsetMhz != 0);
+                say("reset: " + (r ? "ok" : "FAILED " + NvCurve.LastError) + ", edited points after reset: " + left + (after != null ? ", top " + after.Last().FreqMhz + " MHz" : ""));
+                rc = w && r && back != null && badOff == 0 && badFreq == 0 && badBase == 0 && left == 0 ? 0 : 4;
+                say(rc == 0 ? "RESULT: PASS" : "RESULT: FAIL");
+                return rc;
+            }
+            catch (Exception ex)
+            {
+                say("EXCEPTION " + ex);
+                try { NvCurve.ResetToStock(); say("reset after exception: done"); } catch { }
+                return rc = 5;
+            }
+            finally { try { File.WriteAllText(Path.Combine(LabPaths.Dir, "lab-writetest.txt"), log.ToString()); } catch { } }
+        }
+    }
+}

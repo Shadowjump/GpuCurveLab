@@ -1,0 +1,977 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+
+namespace GpuLab
+{
+    internal sealed class LabForm : Form
+    {
+        static readonly Color Bg = Color.FromArgb(18, 18, 22), Card = Color.FromArgb(28, 28, 34), Line = Color.FromArgb(48, 48, 58),
+            Txt = Color.FromArgb(230, 230, 235), Dim = Color.FromArgb(140, 140, 150), Accent = Color.FromArgb(225, 29, 72),
+            Good = Color.FromArgb(52, 199, 89), Warn = Color.FromArgb(255, 176, 32), Blue = Color.FromArgb(64, 156, 255);
+
+        private readonly Nvml _nvml = new Nvml();
+        private readonly Timer _timer = new Timer { Interval = 500 };
+        private readonly Timer _guard = new Timer { Interval = CurveStore.GuardSeconds * 1000 };   // crash-guard window after Apply
+        private CheckBox _chkAuto, _chkAuto2;
+        private string _savedNote = "";
+        private readonly string _dir = LabPaths.Dir;
+        private Journal _journal;
+
+        private List<CurvePoint> _curve;
+        private List<ScanPoint> _plan = new List<ScanPoint>();
+        private readonly List<Sample> _history = new List<Sample>();   // live dots on the chart (last 2 min)
+        private Sample _last;
+        private int _typicalMv, _typicalMhz;
+
+        // profile run
+        private List<Phase> _phases; private int _phaseIdx = -1; private DateTime _phaseStart; private GlLoad _load;
+        private LoadTuner _tuner;   // set while the first profile looks for the heaviest load for this GPU
+
+        private readonly Dictionary<string, Label> _tile = new Dictionary<string, Label>();
+        private Panel _chart;
+        private Label _lblProfile, _lblCurve, _lblScan, _lblReco;
+        private Button _btnProfile, _btnStopProfile, _btnScan, _btnApply, _btnReset, _btnStopScan, _btnRestart, _btnUseSame, _btnUseBest, _btnUseMax;
+        private ScanEngine _scan;
+        private bool _scanWasRunning;
+        private static readonly Font ChartFont = new Font("Segoe UI", 10f), ChartBold = new Font("Segoe UI", 10f, FontStyle.Bold), HeaderFont = new Font("Segoe UI", 9f, FontStyle.Bold);
+        private static readonly Color Hover = Color.FromArgb(62, 62, 74), AccentHover = Color.FromArgb(240, 60, 98);
+
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try { int on = 1; DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { }   // dark title bar (Windows 10 2004+ / 11)
+        }
+
+        /// <summary>Rounded corners for a card / button, kept through resizes and DPI scaling.</summary>
+        private static void Round(Control c, int radius)
+        {
+            EventHandler set = delegate
+            {
+                if (c.Width < radius * 2 || c.Height < radius * 2) return;
+                int d = radius * 2;
+                using (var p = new GraphicsPath())
+                {
+                    p.AddArc(0, 0, d, d, 180, 90); p.AddArc(c.Width - d, 0, d, d, 270, 90);
+                    p.AddArc(c.Width - d, c.Height - d, d, d, 0, 90); p.AddArc(0, c.Height - d, d, d, 90, 90);
+                    p.CloseFigure();
+                    c.Region = new Region(p);
+                }
+            };
+            set(c, EventArgs.Empty);
+            c.SizeChanged += set;
+        }
+        private const int MarginMhz = 15;   // applied curves sit one clock bin under what the scan confirmed
+        private readonly bool _dry = Array.IndexOf(Environment.GetCommandLineArgs(), "--dryscan") > 0;
+        private NumericUpDown _numMv, _numMhz, _numMax;
+        private Label _lblMax, _lblMaxUnit, _lblPl, _lblPlUnit, _lblBelow, _lblBelowUnit;
+        private NumericUpDown _numPl, _numBelow;
+        private int _belowMv = LabSettings.LoadBelowUsualMv();        // the scan starts this far below the usual full-load voltage
+        private Button _btnPl;
+        private int _plDefaultMw, _plMinMw, _plMaxMw;   // 0 = this GPU's power limit can't be changed (controls hidden)
+        private int _maxAbove = LabSettings.LoadMaxAboveStockMhz();   // the user's scan ceiling, MHz above stock
+        private int _rangeMin, _rangeMax;                             // the driver's own core offset range (0,0 = unknown)
+        private int _pauseC = 80;                                     // this GPU's "getting too hot" point
+        private string _blocked, _gpuNote;
+        private bool _chkBusy;
+        private Panel _cardProf, _cardCurve, _cardScan;
+        private Label _lblProfNote, _lblFlat, _lblMvArrow, _lblMhzUnit, _lblUndo;
+        private Button _btnRead, _btnInfo;
+        private ListView _lvPhases, _lvScan;
+
+        public LabForm()
+        {
+            Text = LabPaths.AppName;
+            // Everything stored is tied to one physical GPU: check before any of it is read (BuildUi loads the saved curve).
+            if (!_nvml.Ok) _blocked = "The NVIDIA sensors (NVML) can't be read on this PC, so nothing can be measured or checked. Is an NVIDIA GPU with its driver installed?";
+            else if (_nvml.Count > 1) _blocked = "This PC has " + _nvml.Count + " NVIDIA GPUs. The lab can only tune a PC with one NVIDIA GPU for now, so it changes nothing here.";
+            else { _gpuNote = LabPaths.BindGpu(_nvml.Identity); _pauseC = _nvml.PauseAtC(); }
+            BackColor = Bg; ForeColor = Txt; Font = new Font("Segoe UI", 9f);
+            ClientSize = new Size(1240, 800); StartPosition = FormStartPosition.CenterScreen; MinimumSize = new Size(1100, 720);
+            DoubleBuffered = true;
+            _journal = new Journal(_dir, _dry);
+            SuspendLayout();
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;     // layout is in 96-dpi pixels; scale it with the screen like the fonts
+            BuildUi();
+            ResumeLayout(false);
+            _timer.Tick += delegate { Tick(); };
+            Load += delegate
+            {
+                // After DPI scaling: ListView columns don't scale, and wrapped notes must stay inside their card.
+                foreach (ListView lv in new[] { _lvPhases, _lvScan })
+                {
+                    int sum = 0; foreach (ColumnHeader c in lv.Columns) sum += c.Width;
+                    float k = lv.ClientSize.Width / (float)Math.Max(1, sum);
+                    foreach (ColumnHeader c in lv.Columns) c.Width = (int)(c.Width * k);
+                    lv.Columns[lv.Columns.Count - 1].Width = -2;   // last column fills the rest: no blank header strip
+                }
+                foreach (Control card in Controls)
+                    foreach (Control c in card.Controls)
+                        if (c is Label && !c.AutoSize && c.Right > card.ClientSize.Width - 8) c.Width = card.ClientSize.Width - 8 - c.Left;
+                Relayout();
+            };
+            Shown += delegate { ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) _lblCurve.Text = "Reapply was switched off: " + _savedNote; _timer.Start();
+                InitPower(); Relayout();
+                if (_gpuNote != null) _lblScan.Text = _gpuNote;
+                if (_blocked != null) { _lblCurve.Text = _blocked; _lblScan.Text = _blocked; }
+                else if (!string.IsNullOrEmpty(_nvml.Name)) Text = LabPaths.AppName + " — " + _nvml.Name;
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--profile") > 0) StartProfile();
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);   // with --profile: does nothing yet, FinishProfile starts it
+                int ca = Array.IndexOf(Environment.GetCommandLineArgs(), "--closeafter");   // debug: close the window after N seconds
+                if (ca > 0) { var ct = new Timer { Interval = 1000 * int.Parse(Environment.GetCommandLineArgs()[ca + 1]) }; ct.Tick += delegate { ct.Stop(); Close(); }; ct.Start(); }
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--shot") > 0)
+                {
+                    // Debug: save the window to lab-shot.png every 10 s (works with the screen locked) + a status line.
+                    var st = new Timer { Interval = 10000 };
+                    st.Tick += delegate
+                    {
+                        try
+                        {
+                            using (var bmp = new Bitmap(Width, Height)) { DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height)); bmp.Save(Path.Combine(_dir, "lab-shot.png")); }
+                            File.AppendAllText(Path.Combine(_dir, "lab-log.txt"), DateTime.Now.ToString("HH:mm:ss") + " " + _lblProfile.Text + " | load=" +
+                                (_load == null ? "none" : (_load.Error ?? "ok") + " frames=" + _load.Frames + " " + _load.Renderer) + "\r\n");
+                        }
+                        catch { }
+                    };
+                    st.Start();
+                }
+            };
+            FormClosing += delegate
+            {
+                // Let the scan write its STOP line and put the curve back before the window (or the process) goes:
+                // a step left open in the journal would be read as a crash, i.e. a permanent false "unstable".
+                if (_scan != null && _scan.Running) { _scan.Stop(); _scan.Join(12000); }
+                _timer.Stop(); _phaseIdx = -1;
+                if (_guard.Enabled) { _guard.Stop(); CurveStore.ClearPending(); }   // clean close: not a crash
+                if (_load != null) { _load.Close(); _load = null; }
+                _nvml.Dispose();
+            };
+        }
+
+        // ---------------- UI ----------------
+        private void BuildUi()
+        {
+            string[] tiles = { "Core", "Voltage", "Temp", "Power", "Load", "Memory", "Limited by" };
+            int x = 12;
+            for (int i = 0; i < tiles.Length; i++)
+            {
+                int w = i == tiles.Length - 1 ? 304 : tiles[i] == "Power" || tiles[i] == "Memory" ? 170 : 132;
+                var p = new Panel { Location = new Point(x, 12), Size = new Size(w, 68), BackColor = Card };
+                p.Controls.Add(new Label { Text = tiles[i].ToUpperInvariant(), ForeColor = Dim, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true });
+                var v = new Label { Text = "—", ForeColor = Txt, Font = new Font("Segoe UI Semibold", i == tiles.Length - 1 ? 11f : 16f), Location = new Point(9, 30), Size = new Size(w - 14, 34), AutoEllipsis = true };
+                p.Controls.Add(v); _tile[tiles[i]] = v; Controls.Add(p); Round(p, 8); x += w + 8;
+            }
+
+            _chart = new Panel { Location = new Point(12, 92), Size = new Size(700, 416), BackColor = Card };
+            Round(_chart, 8);
+            typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(_chart, true, null);
+            _chart.Paint += PaintChart;
+            Controls.Add(_chart);
+
+            // ---- Profile card
+            var prof = _cardProf = CardPanel("1. LEARN YOUR GPU", new Point(724, 92), new Size(504, 232));
+            _lblProfNote = Note("Runs its own 3D load (light → full, ~6 min) and records the clocks, voltage, power and temps your GPU really uses.", new Point(12, 34), 480, 34);
+            prof.Controls.Add(_lblProfNote);
+            _btnProfile = Btn("Profile my GPU", new Point(12, 70), 150, Accent); _btnProfile.Click += delegate { StartProfile(); };
+            _btnStopProfile = Btn("Stop", new Point(168, 70), 70, Line); _btnStopProfile.Enabled = false; _btnStopProfile.Click += delegate { StopProfile("Stopped."); };
+            prof.Controls.Add(_btnProfile); prof.Controls.Add(_btnStopProfile);
+            _lblProfile = Note("", new Point(246, 74), 210, 20); prof.Controls.Add(_lblProfile);
+            _lvPhases = List(new Point(12, 104), new Size(480, 118), new[] { "Load", "MHz", "mV", "W", "°C (max)", "Held back by" }, new[] { 62, 56, 50, 46, 66, 150 });
+            prof.Controls.Add(_lvPhases);
+
+            // ---- Curve card
+            var cur = _cardCurve = CardPanel("2. CURVE", new Point(724, 332), new Size(504, 176));
+            _lblCurve = Note("", new Point(12, 34), 480, 54); cur.Controls.Add(_lblCurve);
+            _lblFlat = Note("Flat curve at", new Point(12, 88), 80, 20); cur.Controls.Add(_lblFlat);
+            _numMv = Num(new Point(92, 85), 1, 100000, 1); cur.Controls.Add(_numMv);   // real ranges come from the curve (SetRanges)
+            _lblMvArrow = Note("mV →", new Point(160, 88), 40, 20); cur.Controls.Add(_lblMvArrow);
+            _numMhz = Num(new Point(200, 85), 1, 100000, 1); _numMhz.Increment = 15; cur.Controls.Add(_numMhz);
+            _lblMhzUnit = Note("MHz", new Point(268, 88), 40, 20); cur.Controls.Add(_lblMhzUnit);
+            _btnApply = Btn("Apply", new Point(12, 120), 90, Accent); _btnApply.Click += delegate { ApplyFlat(); };
+            _btnReset = Btn("Reset to stock", new Point(108, 120), 120, Line); _btnReset.Click += delegate { ResetCurve(); };
+            _btnRead = Btn("Re-read", new Point(234, 120), 80, Line); _btnRead.Click += delegate { ReadCurve(); RecoverFromCrash(RebuildPlan()); RefreshScanList(); };
+            _btnInfo = Btn("GPU info…", new Point(320, 120), 80, Line);
+            _btnInfo.Click += delegate
+            {
+                // Read-only report (sensors, curve, the lab's own files): what to send when something looks wrong.
+                try { System.Diagnostics.Process.Start("notepad.exe", "\"" + LabInfo.Save() + "\""); }
+                catch (Exception ex) { MessageBox.Show(this, "Could not write the report: " + ex.Message, LabPaths.AppName); }
+            };
+            cur.Controls.Add(_btnApply); cur.Controls.Add(_btnReset); cur.Controls.Add(_btnRead); cur.Controls.Add(_btnInfo);
+            _lblUndo = Note("", new Point(320, 124), 130, 20); _lblUndo.Visible = false; cur.Controls.Add(_lblUndo);
+            SavedCurve saved = CurveStore.Load();
+            // The tick box IS the scheduled task (StartupTask): on = task installed for this exe, off = no task.
+            bool auto = false;
+            if (saved.Auto)
+            {
+                string taskExe = StartupTask.InstalledExe(), err;
+                auto = taskExe != null && (StartupTask.IsCurrent() || StartupTask.Install(out err));   // exe was moved: point the task here
+                if (!auto) { saved.Auto = false; CurveStore.Save(saved); }
+            }
+            _chkAuto = new CheckBox { Text = "Reapply at startup / wake", Checked = auto, AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Location = new Point(320, 122) };
+            _chkAuto.CheckedChanged += delegate
+            {
+                if (_chkBusy) return;
+                if (_chkAuto.Checked)
+                {
+                    string err;
+                    if (!StartupTask.Install(out err))
+                    {
+                        MessageBox.Show(this, "Could not create the startup task: " + err, "Reapply at startup / wake");
+                        _chkBusy = true; _chkAuto.Checked = false; _chkBusy = false;
+                        return;
+                    }
+                }
+                else StartupTask.Remove();
+                SavedCurve c = CurveStore.Load(); c.Auto = _chkAuto.Checked; if (c.Auto) c.Note = ""; CurveStore.Save(c);
+            };
+            cur.Controls.Add(_chkAuto);
+            // Power limit (percent of the card's default, like the usual tuning tools). Shown only when the card lets it
+            // be changed (InitPower); most laptop GPUs don't.
+            _lblPl = Note("Power limit", new Point(12, 152), 70, 20); _lblPl.AutoSize = true;
+            _numPl = Num(new Point(90, 149), 1, 1000, 100); _numPl.Increment = 1; _numPl.Width = 58;
+            _lblPlUnit = Note("%", new Point(150, 152), 20, 20); _lblPlUnit.AutoSize = true;
+            _btnPl = Btn("Set", new Point(170, 148), 50, Line); _btnPl.Click += delegate { SetPowerLimit(); };
+            foreach (Control c in new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl }) { c.Visible = false; cur.Controls.Add(c); }
+            _guard.Tick += delegate { _guard.Stop(); CurveStore.ClearPending(); };
+            _savedNote = saved.Note;
+
+            // ---- Scanner card
+            var scan = _cardScan = CardPanel("3. AUTO-TUNER", new Point(12, 520), new Size(1216, 268));
+            _lvScan = List(new Point(12, 34), new Size(560, 222), new[] { "Voltage", "Stock MHz", "Stable MHz", "Gain", "MHz per mV", "State" }, new[] { 62, 72, 78, 54, 88, 186 });
+            scan.Controls.Add(_lvScan);
+            _btnScan = Btn("Start scan", new Point(586, 34), 130, Accent); _btnScan.Click += delegate { StartScan(true); };
+            _btnStopScan = Btn("Stop", new Point(722, 34), 70, Line); _btnStopScan.Enabled = false; _btnStopScan.Click += delegate { if (_scan != null) { _scan.Stop(); _lblScan.Text = "Stopping…"; } };
+            _btnRestart = Btn("Start over", new Point(798, 34), 100, Line); _btnRestart.Click += delegate { RestartScan(); };
+            scan.Controls.Add(_btnScan); scan.Controls.Add(_btnStopScan); scan.Controls.Add(_btnRestart);
+            _lblMax = Note("Ceiling: stock +", new Point(912, 34), 100, 20); _lblMax.AutoSize = true; scan.Controls.Add(_lblMax);
+            _numMax = Num(new Point(1016, 31), 0, 5000, Math.Max(0, Math.Min(5000, _maxAbove))); _numMax.Increment = 15; scan.Controls.Add(_numMax);
+            _lblMaxUnit = Note("MHz", new Point(1084, 34), 40, 20); _lblMaxUnit.AutoSize = true; scan.Controls.Add(_lblMaxUnit);
+            _lblBelow = Note("Start", new Point(912, 64), 40, 20); _lblBelow.AutoSize = true; scan.Controls.Add(_lblBelow);
+            _numBelow = Num(new Point(950, 61), Search.MinBelowUsualMv, Search.MaxBelowUsualMv, Math.Max(Search.MinBelowUsualMv, Math.Min(Search.MaxBelowUsualMv, _belowMv)));
+            _numBelow.Increment = Search.PlanStepMv; scan.Controls.Add(_numBelow);
+            _lblBelowUnit = Note("mV below the usual voltage", new Point(1020, 64), 100, 20); _lblBelowUnit.AutoSize = true; scan.Controls.Add(_lblBelowUnit);
+            _numBelow.ValueChanged += delegate
+            {
+                // Results are keyed by voltage, so nothing is lost: a wider range adds voltages to test, a narrower one
+                // only hides the lower ones.
+                _belowMv = (int)_numBelow.Value; LabSettings.SaveBelowUsualMv(_belowMv);
+                if (_scan == null || !_scan.Running) { RebuildPlan(); RefreshScanList(); }
+                _chart.Invalidate();
+            };
+            _numMax.ValueChanged += delegate
+            {
+                _maxAbove = (int)_numMax.Value; LabSettings.SaveMaxAboveStockMhz(_maxAbove);
+                if (_scan == null || !_scan.Running) RefreshScanList();
+                _chart.Invalidate();
+            };
+            _btnUseSame = Btn("Apply: same speed", new Point(586, 226), 150, Line); _btnUseSame.Visible = false;
+            _btnUseBest = Btn("Apply: best efficiency", new Point(742, 226), 170, Line); _btnUseBest.Visible = false;
+            _btnUseSame.Click += delegate { UseResult(Smart.SameSpeed(_plan, _typicalMhz, MarginMhz)); };
+            _btnUseMax = Btn("Apply: max OC", new Point(908, 226), 130, Line); _btnUseMax.Visible = false;
+            _btnUseBest.Click += delegate { UseResult(Smart.BestEfficiency(_plan, MarginMhz)); };
+            _btnUseMax.Click += delegate { UseResult(Smart.MaxOc(_plan, MarginMhz)); };
+            scan.Controls.Add(_btnUseSame); scan.Controls.Add(_btnUseBest); scan.Controls.Add(_btnUseMax);
+            // The CURVE card's tick box, shown next to the result buttons instead when there are results (only one is ever visible; they stay in sync).
+            _chkAuto2 = new CheckBox { Text = _chkAuto.Text, Checked = _chkAuto.Checked, AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Visible = false };
+            _chkAuto2.CheckedChanged += delegate { if (_chkAuto.Checked != _chkAuto2.Checked) _chkAuto.Checked = _chkAuto2.Checked; };
+            _chkAuto.CheckedChanged += delegate { if (_chkAuto2.Checked != _chkAuto.Checked) _chkAuto2.Checked = _chkAuto.Checked; };
+            scan.Controls.Add(_chkAuto2);
+            _lblScan = Note("Tests voltages below your usual full-load voltage, raising the clock step by step under an error-checking load. Progress is saved before each step, so after a crash it carries on from there.", new Point(586, 66), 610, 50);
+            scan.Controls.Add(_lblScan);
+            // The status line holds two lines; a longer message is cut with "…", so the full text is also a tooltip.
+            var scanTip = new ToolTip { AutoPopDelay = 30000 };
+            _lblScan.TextChanged += delegate { scanTip.SetToolTip(_lblScan, _lblScan.Text); };
+            _lblReco = Note("", new Point(586, 118), 610, 104); _lblReco.Font = new Font("Segoe UI", 9.5f); _lblReco.ForeColor = Txt;
+            scan.Controls.Add(_lblReco);
+        }
+
+        /// <summary>
+        /// Stacks each card's contents from the real (scaled) text and control sizes, so nothing overlaps whatever DPI
+        /// / text scaling Windows uses.
+        /// </summary>
+        private void Relayout()
+        {
+            int gap = Math.Max(6, _btnProfile.Height / 4);
+            int pad = _lblProfNote.Left;
+
+            // profile card: note → buttons + status → table (to the bottom)
+            FitHeight(_lblProfNote, _cardProf);
+            int y = _lblProfNote.Bottom + gap;
+            _btnProfile.Top = y; _btnStopProfile.Top = y;
+            _btnStopProfile.Left = _btnProfile.Right + gap;
+            _lblProfile.Left = _btnStopProfile.Right + gap; _lblProfile.Width = Math.Max(40, _cardProf.ClientSize.Width - _lblProfile.Left - pad);
+            _lblProfile.Top = y + (_btnProfile.Height - _lblProfile.Height) / 2;
+            _lvPhases.Top = _btnProfile.Bottom + gap;
+            _lvPhases.Height = Math.Max(_btnProfile.Height * 3, _cardProf.ClientSize.Height - _lvPhases.Top - pad);
+
+            // curve card: text → flat-curve row → buttons
+            FitHeight(_lblCurve, _cardCurve);
+            y = _lblCurve.Bottom + gap;
+            int x = pad;
+            foreach (Control c in new Control[] { _lblFlat, _numMv, _lblMvArrow, _numMhz, _lblMhzUnit })
+            {
+                if (c is Label) { c.AutoSize = true; }
+                c.Left = x;
+                c.Top = c is Label ? y + (_numMv.Height - c.Height) / 2 : y;
+                x = c.Right + gap / 2;
+            }
+            y = _numMv.Bottom + gap;
+            x = pad;
+            foreach (Control c in new Control[] { _btnApply, _btnReset, _btnRead, _btnInfo }) { c.Top = y; c.Left = x; x = c.Right + gap; }
+            // last row: power limit (when the card allows it), then the reapply tick box
+            y = _btnApply.Bottom + gap; x = pad;
+            if (_plDefaultMw > 0)
+                foreach (Control c in new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl })
+                {
+                    c.Left = x;
+                    c.Top = c is Label ? y + (_btnPl.Height - c.Height) / 2 : y + (_btnPl.Height - c.Height) / 2;
+                    x = c.Right + (c == _btnPl ? gap * 3 : gap / 2);
+                }
+            _chkAuto.Left = x; _chkAuto.Top = y + (_btnPl.Height - _chkAuto.Height) / 2;
+            _cardCurve.Height = Math.Max(_cardCurve.Height, Math.Max(_chkAuto.Bottom, _btnPl.Top + _btnPl.Height) + pad);
+
+            // scan card: buttons → description → recommendations → "Use" buttons at the bottom
+            FitHeight(_lblScan, _cardScan);
+            _btnStopScan.Left = _btnScan.Right + gap; _btnRestart.Left = _btnStopScan.Right + gap;
+            // settings row under the buttons: "Ceiling: stock + [300] MHz    Start [150] mV below usual voltage"
+            int row2 = _btnScan.Bottom + gap;
+            x = _btnScan.Left;
+            foreach (Control c in new Control[] { _lblMax, _numMax, _lblMaxUnit, _lblBelow, _numBelow, _lblBelowUnit })
+            {
+                c.Left = x;
+                c.Top = c is Label ? row2 + (_numMax.Height - c.Height) / 2 : row2;
+                x = c.Right + (c == _lblMaxUnit ? gap * 4 : gap / 2);
+            }
+            _lblScan.Top = _numMax.Bottom + gap;
+            _btnUseSame.Top = _btnUseBest.Top = _btnUseMax.Top = _cardScan.ClientSize.Height - _btnUseSame.Height - pad;
+            _btnUseBest.Left = _btnUseSame.Right + gap; _btnUseMax.Left = _btnUseBest.Right + gap;
+            _chkAuto2.Left = _btnUseMax.Right + gap * 2; _chkAuto2.Top = _btnUseMax.Top + (_btnUseMax.Height - _chkAuto2.Height) / 2;
+            _lblReco.Top = _lblScan.Bottom + gap;
+            FitReco();
+        }
+
+        /// <summary>The recommendations reach down to the "Use" buttons, or to the card's edge while those are hidden.</summary>
+        private void FitReco()
+        {
+            if (_lblReco == null || _btnUseSame == null || _cardScan == null) return;
+            bool buttons = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible;
+            int bottom = buttons ? _btnUseSame.Top - 6 : _cardScan.ClientSize.Height - 8;
+            _lblReco.Height = Math.Max(20, bottom - _lblReco.Top);
+        }
+
+        private static void FitHeight(Label l, Control card)
+        {
+            l.Width = card.ClientSize.Width - l.Left - card.Controls[0].Left;   // right margin = the card title's left margin
+            string t = string.IsNullOrEmpty(l.Text) ? "Ag" + Environment.NewLine + "Ag" : l.Text;
+            Size need = TextRenderer.MeasureText(t, l.Font, new Size(l.Width, int.MaxValue), TextFormatFlags.WordBreak);
+            l.Height = Math.Max(need.Height, TextRenderer.MeasureText("Ag" + Environment.NewLine + "Ag", l.Font).Height) + 2;
+        }
+
+        private Panel CardPanel(string title, Point at, Size size)
+        {
+            var p = new Panel { Location = at, Size = size, BackColor = Card };
+            p.Controls.Add(new Label { Text = title, ForeColor = Dim, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Location = new Point(12, 8), AutoSize = true });
+            Controls.Add(p); Round(p, 8); return p;
+        }
+        private Label Note(string t, Point at, int w, int h) { return new Label { Text = t, ForeColor = Dim, Location = at, Size = new Size(w, h), AutoEllipsis = true }; }
+        private Button Btn(string t, Point at, int w, Color c)
+        {
+            w = Math.Max(w, TextRenderer.MeasureText(t, Font).Width + 26);
+            var b = new Button { Text = t, Location = at, Size = new Size(w, 30), FlatStyle = FlatStyle.Flat, BackColor = c, ForeColor = Color.White, UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
+            b.FlatAppearance.BorderSize = 0;
+            b.FlatAppearance.MouseOverBackColor = c == Accent ? AccentHover : Hover;
+            b.FlatAppearance.MouseDownBackColor = c == Accent ? AccentHover : Hover;
+            Round(b, 6);
+            return b;
+        }
+        private NumericUpDown Num(Point at, int min, int max, int v)
+        {
+            return new NumericUpDown { Location = at, Size = new Size(72, 24), Minimum = min, Maximum = max, Value = v, BackColor = Bg, ForeColor = Txt, BorderStyle = BorderStyle.FixedSingle, Increment = 5 };
+        }
+        private ListView List(Point at, Size s, string[] cols, int[] widths)
+        {
+            var lv = new ListView { Location = at, Size = s, View = View.Details, FullRowSelect = true, Scrollable = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, BackColor = Bg, ForeColor = Txt, BorderStyle = BorderStyle.None };
+            for (int i = 0; i < cols.Length; i++) lv.Columns.Add(cols[i], widths[i]);
+            // Dark header instead of the white system one; the rows keep the default drawing.
+            lv.OwnerDraw = true;
+            lv.DrawColumnHeader += delegate(object o, DrawListViewColumnHeaderEventArgs e)
+            {
+                using (var b = new SolidBrush(Line)) e.Graphics.FillRectangle(b, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, e.Header.Text, HeaderFont, Rectangle.Inflate(e.Bounds, -5, 0), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            };
+            lv.DrawItem += delegate(object o, DrawListViewItemEventArgs e) { e.DrawDefault = true; };
+            lv.DrawSubItem += delegate(object o, DrawListViewSubItemEventArgs e) { e.DrawDefault = true; };
+            return lv;
+        }
+
+        // ---------------- live ----------------
+        private void Tick()
+        {
+            Sample s = _nvml.Read();
+            s.VoltageMv = NvCurve.VoltageMv();
+            _last = s;
+            _tile["Core"].Text = s.CoreMhz + " MHz";
+            _tile["Voltage"].Text = s.VoltageMv > 0 ? s.VoltageMv + " mV" : "—";
+            _tile["Temp"].Text = s.TempC + " °C";
+            _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
+            _tile["Power"].Text = s.PowerW.ToString("F0") + (s.PowerLimitW > 0 ? " / " + s.PowerLimitW.ToString("F0") : "") + " W";
+            _tile["Load"].Text = s.LoadPct + " %";
+            _tile["Memory"].Text = s.MemMhz + " MHz";
+            _tile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL) + (s.PState >= 0 ? "  · P" + s.PState : "");
+
+            if (s.LoadPct > 20) { _history.Add(s); if (_history.Count > 240) _history.RemoveAt(0); }
+            if (_phaseIdx >= 0) ProfileTick(s);
+            string prog = ScanProgressText(); if (prog != null) _lblScan.Text = prog;
+            bool scanning = _scan != null && _scan.Running;
+            // While a scan runs its status line (what is being tested / warming up) is the thing to watch: white and bold.
+            if (scanning != (_lblScan.ForeColor == Txt))
+            {
+                _lblScan.ForeColor = scanning ? Txt : Dim;
+                if (_scanFont == null) _scanFont = new Font(Font, FontStyle.Bold);
+                _lblScan.Font = scanning ? _scanFont : Font;
+            }
+            if (_scanWasRunning && !scanning) { ReadCurve(); RefreshScanList(); }   // scan over: curve is stock again, buttons back
+            _scanWasRunning = scanning;
+            _chart.Invalidate();
+        }
+
+        // ---------------- curve ----------------
+        private void ReadCurve()
+        {
+            _curve = NvCurve.Read();
+            if (_curve == null || _curve.Count == 0) { _curve = null; _lblCurve.Text = "Could not read the curve: " + (NvCurve.LastError.Length > 0 ? NvCurve.LastError : "no editable points") + ". This GPU or driver may not expose it; nothing can be changed here."; return; }
+            CurvePoint top = _curve.Last();
+            NvCurve.CoreRange(out _rangeMin, out _rangeMax);
+            SetRanges();
+            int edited = _curve.Count(p => p.OffsetMhz != 0);
+            CurvePoint knee = Smart.StockKnee(_curve);
+            SavedCurve applied = AppliedLabCurve();
+            _lblCurve.Text = string.Format("{0} points, {1}–{2} mV, top {3} MHz. {4}{5}", _curve.Count, _curve[0].VoltageMv, top.VoltageMv, top.FreqMhz,
+                applied != null ? string.Format("Applied by the lab: {0} MHz @ {1} mV. ", applied.Mhz, applied.Mv)
+                : edited > 0 ? edited + " points edited (curve is not stock, not by the lab). " : "Stock curve. ",
+                knee != null ? "Knee ≈ " + knee.VoltageMv + " mV / " + knee.BaseMhz + " MHz: above it, extra MHz cost much more voltage." : "");
+        }
+
+        /// <summary>The scan ceiling in force: the user's setting, capped by what the driver accepts.</summary>
+        private int Ceiling { get { return _rangeMax > 0 ? Math.Min(_maxAbove, _rangeMax) : _maxAbove; } }
+
+        /// <summary>The input fields take what THIS curve allows: its own voltage span, and clocks up to its top + the driver's range.</summary>
+        private void SetRanges()
+        {
+            int top = _curve.Max(p => p.BaseMhz);
+            SetRange(_numMv, _curve[0].VoltageMv, _curve.Last().VoltageMv);
+            SetRange(_numMhz, 1, top + (_rangeMax > 0 ? _rangeMax : 1000));
+        }
+
+        private static void SetRange(NumericUpDown n, int min, int max)
+        {
+            if (max < min) max = min;
+            decimal v = Math.Max(min, Math.Min(max, n.Value));
+            n.Minimum = decimal.MinValue; n.Maximum = decimal.MaxValue;   // so the order of the two assignments can't throw
+            n.Value = v; n.Minimum = min; n.Maximum = max;
+        }
+
+        /// <summary>Shows the power limit box when this card's limit can be changed, with the card's own range in percent.</summary>
+        private void InitPower()
+        {
+            int now, def, min, max;
+            if (_blocked != null) return;
+            if (!_nvml.PowerLimit(out now, out def, out min, out max))
+            {
+                // Debug: show the controls on a GPU whose limit is fixed, to check the layout. Set still refuses.
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--demopower") < 0) return;
+                _nvml.PowerLimitRaw(out now, out def, out min, out max); now = def;
+                if (def <= 0 || min <= 0) return;
+            }
+            int pMin = (int)Math.Ceiling(min * 100.0 / def), pMax = (int)Math.Floor(max * 100.0 / def);
+            if (pMax <= pMin) return;
+            _plDefaultMw = def; _plMinMw = min; _plMaxMw = max;
+            SetRange(_numPl, pMin, pMax);
+            _numPl.Value = Math.Max(pMin, Math.Min(pMax, (int)Math.Round(now * 100.0 / def)));
+            foreach (Control c in new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl }) c.Visible = true;
+        }
+
+        private void SetPowerLimit()
+        {
+            if (Blocked() || _plDefaultMw <= 0) return;
+            if (_phaseIdx >= 0 || (_scan != null && _scan.Running)) { _lblCurve.Text = "The power limit can't be changed while a profile or scan is running."; return; }
+            int pct = (int)_numPl.Value;
+            int mw = Math.Max(_plMinMw, Math.Min(_plMaxMw, (int)Math.Round(_plDefaultMw * pct / 100.0)));
+            if (pct > 100 && MessageBox.Show(this, string.Format("Raise the power limit to {0} % ({1} W instead of {2} W)?\n\nThe GPU may draw that much more power: more heat and fan noise, and the power supply and cooling must be up to it. The value is inside the range the card's maker allows ({3}-{4} W).\n\nThe profile and scan results depend on the power limit: profile again after changing it.",
+                    pct, mw / 1000, _plDefaultMw / 1000, _plMinMw / 1000, _plMaxMw / 1000), "Power limit", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            string err;
+            if (!_nvml.SetPowerLimit(mw, out err)) { MessageBox.Show(this, "Could not set the power limit: " + err + ".", "Power limit"); return; }
+            PowerStore.SaveMw(pct == 100 ? 0 : mw);   // the default needs no restoring
+            _lblCurve.Text = string.Format("Power limit set to {0} % ({1} W).{2}{3}", pct, mw / 1000,
+                pct == 100 ? "" : _chkAuto.Checked ? " It comes back after a reboot or wake." : " It is gone after a reboot (tick Reapply to keep it).",
+                _typicalMv > 0 ? " Profile again: the usual full-load point has moved." : "");
+        }
+
+        private bool Blocked()
+        {
+            if (_blocked == null) return false;
+            MessageBox.Show(this, _blocked, LabPaths.AppName);
+            return true;
+        }
+
+        /// <summary>Fills the flat-curve fields with what the GPU does anyway (usual voltage, stock clock there): Apply on these changes nothing risky.</summary>
+        /// <summary>The lab curve in effect: saved by Apply and the live curve is edited. Null = stock, or edited by something else.</summary>
+        private SavedCurve AppliedLabCurve()
+        {
+            if (_curve == null || !_curve.Any(p => p.OffsetMhz != 0)) return null;
+            SavedCurve c = CurveStore.Load();
+            return c.Mv > 0 && c.Mhz > 0 ? c : null;
+        }
+
+        private void PrefillSafe()
+        {
+            if (_curve == null) return;
+            SavedCurve applied = AppliedLabCurve();   // the boxes show what is in effect, not the usual full load
+            if (applied != null)
+            {
+                _numMv.Value = Math.Max(_numMv.Minimum, Math.Min(_numMv.Maximum, applied.Mv));
+                _numMhz.Value = Math.Max(_numMhz.Minimum, Math.Min(_numMhz.Maximum, applied.Mhz));
+                return;
+            }
+            CurvePoint a = _typicalMv > 0 ? Smart.Anchor(_curve, _typicalMv) : _curve.Last();   // not profiled: the top of the stock curve
+            if (a == null) return;
+            int mhz = _typicalMhz > 0 ? Math.Min(_typicalMhz, a.BaseMhz) : a.BaseMhz;
+            _numMv.Value = Math.Max(_numMv.Minimum, Math.Min(_numMv.Maximum, a.VoltageMv));
+            _numMhz.Value = Math.Max(_numMhz.Minimum, Math.Min(_numMhz.Maximum, mhz));
+        }
+
+        private void ApplyFlat()
+        {
+            if (Blocked() || _curve == null) return;
+            if (_scan != null && _scan.Running) return;
+            int mv = (int)_numMv.Value, mhz = (int)_numMhz.Value;
+            CurvePoint at = Smart.Anchor(_curve, mv);
+            if (at == null) { MessageBox.Show(this, "The curve has no point at or below " + mv + " mV.", "Apply curve"); return; }
+            int over = mhz - at.BaseMhz;
+            bool tested = Smart.IsTested(_plan, at.VoltageMv, mhz);
+            string risk = over <= 0 ? "That is at or under the stock clock for this voltage, so it only caps the GPU."
+                : tested ? "TESTED: the auto-tuner ran this clock for 2 minutes at this voltage (or a lower one)."
+                : "NOT TESTED by the auto-tuner. Too low a voltage for the clock can crash games or the driver (screen goes black for a few seconds).";
+            if (MessageBox.Show(this, string.Format("Set the GPU to {0} MHz at {1} mV and never higher?\n\nStock at {1} mV is {2} MHz, so this is {3:+0;-0} MHz for the same voltage.\n{4}\n\nReset to stock undoes it.",
+                    mhz, at.VoltageMv, at.BaseMhz, over, risk),
+                "Apply curve", MessageBoxButtons.OKCancel, over > 0 && !tested ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.OK) return;
+
+            string problem;
+            bool ok = CurveApply.Write(mv, mhz, _plan, out problem);
+            ReadCurve();
+            if (!ok) { MessageBox.Show(this, "Could not apply: " + problem + ".\n\nNothing was applied: the curve is stock.", "Apply curve"); return; }
+            // Remember it for the startup / wake reapply; the guard window starts now.
+            CurveStore.Save(new SavedCurve { Mv = mv, Mhz = mhz, Auto = _chkAuto.Checked, Pending = true });
+            _guard.Stop(); _guard.Start();
+            _lblCurve.Text = string.Format("Applied {0} MHz @ {1} mV.{2}", mhz, at.VoltageMv, _chkAuto.Checked ? " It comes back after a reboot or wake." : " It is gone after a reboot.");
+            RefreshScanList();   // moves the "applied" mark
+        }
+
+        private void ResetCurve()
+        {
+            if (_blocked != null || (_scan != null && _scan.Running)) return;
+            if (!NvCurve.ResetToStock()) MessageBox.Show(this, "Could not reset: " + NvCurve.LastError, "Reset");
+            else
+            {
+                // Stock is now the user's choice: nothing to bring back at the next startup. The tick box is kept.
+                _guard.Stop();
+                CurveStore.Save(new SavedCurve { Auto = _chkAuto.Checked });
+            }
+            ReadCurve();
+            RefreshScanList();
+        }
+
+        // ---------------- profile ----------------
+        private const string TunePhase = "Tune";
+
+        private void StartProfile()
+        {
+            if (_phaseIdx >= 0 || (_scan != null && _scan.Running)) return;
+            if (Blocked()) return;
+            if (_curve == null) { MessageBox.Show(this, "The curve of this GPU could not be read (" + NvCurve.LastError + "), so there is nothing to tune.", "Profile"); return; }
+            if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline)
+            {
+                MessageBox.Show(this, "The PC is on battery: the GPU is held far below its normal speed, so the profile would be wrong. Plug it in first.", "Profile");
+                return;
+            }
+            ReadCurve();
+            if (_curve != null && _curve.Any(p => p.OffsetMhz != 0))
+            {
+                if (MessageBox.Show(this, "The curve is not stock right now. The profile has to measure the stock GPU.\n\nReset the curve to stock and profile?", "Profile", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                ResetCurve();
+                if (_curve == null || _curve.Any(p => p.OffsetMhz != 0)) return;
+            }
+            _phases = Profile.Plan(); _phaseIdx = -1; _tuner = null;
+            KeepAwake.On();
+            if (LoadMix.Load() == null && !GlLoad.UseFlat) _phases.Insert(0, new Phase { Name = TunePhase, Intensity = 1.0, Seconds = LoadTuner.Seconds });
+            _btnProfile.Enabled = false; _btnStopProfile.Enabled = true; _lvPhases.Items.Clear();
+            NextPhase();
+        }
+
+        private void NextPhase()
+        {
+            if (_phaseIdx >= 0) { Profile.Summarize(_phases[_phaseIdx]); ShowPhases(); }
+            _phaseIdx++;
+            if (_phaseIdx >= _phases.Count) { FinishProfile(); return; }
+            Phase p = _phases[_phaseIdx];
+            _phaseStart = DateTime.Now;
+            if (p.Intensity <= 0) { if (_load != null) { _load.Close(); _load = null; } }
+            else
+            {
+                if (_load == null || _load.Closed)
+                {
+                    _load = new GlLoad("GPU load · close this window to stop");
+                    if (_load.Error != null) { StopProfile("3D load failed: " + _load.Error); return; }
+                    if (!_load.OnNvidia) { string r = _load.Renderer; StopProfile("Stopped: the load ran on \"" + r + "\", not the NVIDIA GPU. Desktop: monitor on the NVIDIA card. Laptop: discrete GPU mode."); return; }
+                }
+                _load.Intensity = p.Intensity;
+                if (p.Name == TunePhase) _tuner = new LoadTuner(_load, _pauseC);
+            }
+        }
+
+        private void ProfileTick(Sample s)
+        {
+            Phase p = _phases[_phaseIdx];
+            int left = p.Seconds - (int)(DateTime.Now - _phaseStart).TotalSeconds;
+            int total = _phases.Skip(_phaseIdx + 1).Sum(x => x.Seconds) + Math.Max(0, left);
+            if (_tuner == null) { s.Phase = p.Name; p.Samples.Add(s); }
+            _lblProfile.Text = _tuner != null ? string.Format("Finding the heaviest load for this GPU (once) · {0} of {1} · {2}:{3:00} left", _tuner.Index, _tuner.Count, total / 60, total % 60)
+                : string.Format("{0} load · {1}:{2:00} left", p.Name, total / 60, total % 60);
+            if (_load != null && _load.Error != null) { StopProfile("3D load failed: " + _load.Error); return; }
+            if (_load != null && _load.Closed) { StopProfile("Stopped (load window closed)."); return; }
+            if (_tuner != null)
+            {
+                if (!_tuner.Step(s)) return;
+                LoadMix best = _tuner.Best;
+                if (best != null) best.Save();
+                _tuner = null;
+                _phases.RemoveAt(0); _phaseIdx = -1;     // not part of the profile: its phases start now
+                NextPhase();
+                return;
+            }
+            if (left <= 0) NextPhase();
+        }
+
+        private void StopProfile(string why)
+        {
+            int idx = _phaseIdx; _phaseIdx = -1; _tuner = null;
+            KeepAwake.Off();
+            if (_load != null) { var l = _load; _load = null; l.Close(); }
+            _btnProfile.Enabled = !(_scan != null && _scan.Running); _btnStopProfile.Enabled = false;
+            _lblProfile.Text = why;
+            if (idx >= 0 && _phases != null && idx < _phases.Count) { Profile.Summarize(_phases[idx]); ShowPhases(); }
+        }
+
+        private void FinishProfile()
+        {
+            Phase full = _phases.Last();
+            _typicalMv = full.MedMv; _typicalMhz = full.MedMhz;
+            StopProfile(string.Format("Done. Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv));
+            if (_typicalMv <= 0 || _typicalMhz <= 0) { _lblProfile.Text = "Profile failed: the GPU voltage or clock could not be read."; return; }
+            SaveProfile();
+            PrefillSafe();
+            RebuildPlan(); RefreshScanList();
+            // "--profile --autoscan" (started on purpose with those words): carry on with the scan, no question asked.
+            string[] args = Environment.GetCommandLineArgs();
+            if (!_autoScanned && Array.IndexOf(args, "--profile") > 0 && Array.IndexOf(args, "--autoscan") > 0) { _autoScanned = true; StartScan(false); }
+        }
+
+        private bool _autoScanned;
+
+        private void ShowPhases()
+        {
+            _lvPhases.Items.Clear();
+            foreach (Phase p in _phases.Where(x => x.Samples.Count > 0))
+                _lvPhases.Items.Add(new ListViewItem(new[] { p.Name, p.MedMhz.ToString(), p.MedMv > 0 ? p.MedMv.ToString() : "—", p.MedW.ToString("F0"), p.MedTempC + " (" + p.MaxTempC + ")", p.MainLimit }));
+        }
+
+        private string ProfilePath { get { return Path.Combine(_dir, "profile.txt"); } }
+
+        private void SaveProfile()
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("typical " + _typicalMv + " " + _typicalMhz + " " + DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
+            foreach (Phase p in _phases)
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "phase {0} {1} {2} {3:F1} {4} {5} {6}", p.Name, p.MedMhz, p.MedMv, p.MedW, p.MedTempC, p.MaxTempC, p.MainLimit.Replace(' ', '_')));
+            File.WriteAllText(ProfilePath, sb.ToString());
+        }
+
+        private void LoadProfile()
+        {
+            if (!File.Exists(ProfilePath)) { _lblProfile.Text = "Not profiled yet."; return; }
+            _phases = new List<Phase>();
+            foreach (string l in File.ReadAllLines(ProfilePath))
+            {
+                string[] f = l.Split(' ');
+                if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out _typicalMv); int.TryParse(f[2], out _typicalMhz); }
+                else if (f[0] == "phase" && f.Length >= 8)
+                {
+                    var p = new Phase { Name = f[1], MainLimit = f[7].Replace('_', ' ') };
+                    int.TryParse(f[2], out p.MedMhz); int.TryParse(f[3], out p.MedMv);
+                    double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out p.MedW);
+                    int.TryParse(f[5], out p.MedTempC); int.TryParse(f[6], out p.MaxTempC);
+                    p.Samples.Add(new Sample()); _phases.Add(p);
+                }
+            }
+            ShowPhases();
+            _lblProfile.Text = string.Format("Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv);
+        }
+
+        // ---------------- scanner (UI + plan only) ----------------
+        /// <summary>Rebuilds the plan from the curve + journal. Returns the crash message if the last run died mid-step.</summary>
+        private string RebuildPlan()
+        {
+            if (_scan != null && _scan.Running) return null;
+            _plan = Smart.PlanScan(_curve, _typicalMv, _belowMv);
+            // A step still open in the journal is a crash only if nobody is scanning right now (a second lab window
+            // shares the journal).
+            string crash = _journal.Replay(_plan, !ScanLock.HeldElsewhere());
+            if (crash != null) _lblScan.Text = crash;
+            return crash;
+        }
+
+        /// <summary>After a crash mid-scan the curve may still hold the clock that crashed: never leave that for gaming.</summary>
+        private void RecoverFromCrash(string crash)
+        {
+            if (crash == null || _dry || _curve == null || !_curve.Any(p => p.OffsetMhz != 0)) return;
+            if (NvCurve.ResetToStock()) { ReadCurve(); _lblScan.Text = crash + " The curve was still changed, so it was put back to stock."; }
+        }
+
+        // ---------------- scanner ----------------
+        private void StartScan(bool ask)
+        {
+            if (_scan != null && _scan.Running) return;
+            if (_phaseIdx >= 0) return;
+            if (Blocked()) return;
+            if (ScanLock.HeldElsewhere()) { _lblScan.Text = "Another GPU curve lab window is already scanning."; return; }
+            if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline)
+            {
+                MessageBox.Show(this, "The PC is on battery: the GPU is held far below its normal speed, so the scan would find nothing useful. Plug it in first.", "Auto-tuner");
+                return;
+            }
+            if (_typicalMv <= 0 || _curve == null)
+            {
+                MessageBox.Show(this, "Profile the GPU first (step 1). The scan is planned around the voltage and clock your GPU really runs at under full load, and that has to be measured, not guessed.", "Auto-tuner");
+                return;
+            }
+            RecoverFromCrash(RebuildPlan());   // pick up anything the other lab window wrote meanwhile
+            if (_plan.Count == 0) { _lblScan.Text = "The curve has no points in the range the profile found, so there is nothing to scan. Profile again."; return; }
+            Smart.Reopen(_plan, Ceiling);
+            int left = _plan.Count(p => !p.Finished), cold = _plan.Count(p => p.NeedsCold);
+            if (left == 0 && cold == 0) { _lblScan.Text = "Every voltage is already tested and cold-checked. Start over to scan again."; RefreshScanList(); return; }
+            if (left == 0 && ask && !_dry && MessageBox.Show(this, string.Format("Cold-check the {0} voltages found so far? Takes about {1}–{2} minutes: the GPU cools down, then each found clock runs briefly on the cool GPU, where it really reaches that clock.\n\n" +
+                "A clock that fails is searched again lower (a short black screen is possible). The curve is stock when it ends.", cold, cold * 1, cold * 2), "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            if (left > 0 && ask && !_dry && MessageBox.Show(this, string.Format("Scan {0} voltages? It takes roughly {1}–{2} minutes with the GPU at full load and the fans loud, plus a short cold check of each result at the end.\n\n" +
+                "Games or the driver may crash during it (black screen for a few seconds, rarely a freeze). That's how it finds the limit. Progress is saved, so just open this app again and press Continue.\n\n" +
+                "Close games and other GPU apps first, and leave the PC alone meanwhile. Any curve you applied is removed: the curve is stock when the scan ends.{3}", left, left * 4, left * 7,
+                _maxAbove > Search.DefaultMaxAboveStockMhz ? string.Format("\n\nYou set the ceiling to stock +{0} MHz{1}. Far above stock a failed step is more likely to freeze the whole PC (hard reset needed) than to give a short black screen. The scan climbs in the smallest steps up there, but the risk is yours.", _maxAbove, Ceiling < _maxAbove ? " (the driver allows +" + Ceiling + ")" : "") : ""),
+                "Auto-tuner", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
+            Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
+            _scan = new ScanEngine(_journal, _plan) { DryRun = _dry, MaxAboveStockMhz = _maxAbove, IdleTempC = idle != null ? idle.MedTempC : 0 };
+            if (_dry) { _scan.StepSeconds = 4; _scan.ConfirmSeconds = 6; }
+            _scan.Status += msg => { try { BeginInvoke((MethodInvoker)delegate { _lblScan.Text = msg; }); } catch (InvalidOperationException) { } };
+            _scan.Changed += () => { try { BeginInvoke((MethodInvoker)delegate { RefreshScanList(); }); } catch (InvalidOperationException) { } };
+            _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _numMax.Enabled = false; _numBelow.Enabled = false;
+            _scanWasRunning = true;
+            _scan.Start();
+        }
+
+        private void RestartScan()
+        {
+            if (_scan != null && _scan.Running) return;
+            if (ScanLock.HeldElsewhere()) return;
+            if (!_journal.HasEntries) return;
+            if (MessageBox.Show(this, "Forget all scan results and start from scratch?", "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            _journal.Write("RESET", 0, 0, "start over");
+            RebuildPlan(); RefreshScanList();
+        }
+
+        private void UseResult(Smart.Pick p)
+        {
+            if (p == null) return;
+            // The pick already sits one clock bin under what the 2-minute run proved at this real voltage.
+            _numMv.Value = Math.Max(_numMv.Minimum, Math.Min(_numMv.Maximum, p.Mv));
+            _numMhz.Value = Math.Max(_numMhz.Minimum, Math.Min(_numMhz.Maximum, p.Mhz));
+            _lblCurve.Text = string.Format("Filled in {0} MHz @ {1} mV (a 2-minute test passed {2} MHz at that voltage). Press Apply.", p.Mhz, p.Mv, p.ProvenMhz);
+            ApplyFlat();   // the result buttons apply too (ApplyFlat asks first); Cancel leaves the values filled in
+        }
+
+        /// <summary>"X MHz @ Y mV (same speed, roughly N % less power)": the exact values the Use button fills in.</summary>
+        private static readonly Color GoodDark = Color.FromArgb(30, 120, 56);
+        private void MarkUse(Button b, string name, Smart.Pick p, SavedCurve on)
+        {
+            bool active = p != null && on != null && on.Mv == p.Mv && on.Mhz == p.Mhz;
+            b.Text = active ? "✓ " + name + " (active)" : "Apply: " + name;
+            b.BackColor = active ? GoodDark : Line;
+            b.FlatAppearance.MouseOverBackColor = b.FlatAppearance.MouseDownBackColor = active ? Good : Hover;
+            int w = TextRenderer.MeasureText(b.Text, b.Font).Width + 26;
+            b.Width = w;   // fit the text: the row also holds the reapply tick box
+        }
+
+        private string PickText(Smart.Pick p)
+        {
+            string s = string.Format("{0} MHz @ {1} mV", p.Mhz, p.Mv);
+            SavedCurve a = AppliedLabCurve();
+            string on = a != null && a.Mv == p.Mv && a.Mhz == p.Mhz ? "  ✓ applied" : "";
+            double pw = Smart.PowerVs(p.Mv, p.Mhz, _typicalMv, _typicalMhz);
+            if (pw <= 0) return s + "." + on;
+            int dMhz = p.Mhz - _typicalMhz, dPw = (int)Math.Round((pw - 1) * 100);
+            return s + string.Format(" ({0}, roughly {1} power).", dMhz == 0 ? "same speed" : dMhz.ToString("+0;-0") + " MHz", dPw == 0 ? "the same" : Math.Abs(dPw) + " % " + (dPw < 0 ? "less" : "more")) + on;
+        }
+
+        private Font _scanFont;
+
+        private string ScanProgressText()
+        {
+            ScanPoint cur = _scan != null && _scan.Running ? _scan.Current : null;
+            if (cur == null || _scan.StepEnds < DateTime.Now.AddSeconds(-2)) return null;   // between steps: keep the engine's own message
+            int secs = Math.Max(0, (int)(_scan.StepEnds - DateTime.Now).TotalSeconds);
+            return string.Format("{0} {1} MHz @ {2} mV · {3} s left in this check{4}", _scan.StepKind == "CONFIRM" ? "Confirming" : _scan.StepKind == "COLD" ? "Cold check (cool GPU):" : "Testing",
+                _scan.CurrentMhz, cur.VoltageMv, secs, _dry ? " · DRY RUN (curve not changed)" : "");
+        }
+
+        private void RefreshScanList()
+        {
+            bool running = _scan != null && _scan.Running;
+            if (!running && _btnStopScan != null)
+            {
+                _btnStopScan.Enabled = false; _btnRestart.Enabled = _journal.HasEntries; _btnProfile.Enabled = _phaseIdx < 0; _btnApply.Enabled = true; _btnReset.Enabled = true;
+                if (_numMax != null) _numMax.Enabled = true;
+                if (_numBelow != null) _numBelow.Enabled = true;
+                // "left" also counts finished voltages that a raised ceiling gives room again (StartScan reopens them).
+                bool any = _plan.Any(p => p.State != "planned");
+                bool left = _plan.Any(p => !p.Finished || p.NeedsCold || (p.State == "done" && p.PassMhz > 0 && Search.Next(p, 0, Ceiling, 0).Kind == "TEST"));
+                _btnScan.Enabled = left; _btnScan.Text = any && left ? "Continue scan" : "Start scan";
+            }
+            string prog = ScanProgressText();
+            if (prog != null) _lblScan.Text = prog;
+            ScanPoint cur = running ? _scan.Current : null;
+            _lvScan.BeginUpdate();
+            _lvScan.Items.Clear();
+            foreach (ScanPoint p in _plan)
+            {
+                bool ceiling = p.LimitMhz > 0 && (p.FailMhz == 0 || p.LimitMhz < p.FailMhz);   // stopped by power / heat, not by a crash
+                string state = cur == p && (_scan.StepKind == "COLD" || _scan.StepKind == "COLDWAIT") ? (_scan.StepKind == "COLD" ? "cold check " + _scan.CurrentMhz : "cooling for cold check")
+                    : !p.Finished && cur == p ? (_scan.StepKind == "CONFIRM" ? "confirming " : "testing ") + _scan.CurrentMhz
+                    : p.State == "testing" ? "waiting" + (p.PassMhz > 0 ? " · ok so far " + p.PassMhz : "")
+                    : p.State == "limited" ? "can't reach it (power limit)"
+                    : p.State == "failed" ? "nothing stable"
+                    : p.State == "done" ? "done" + (ceiling ? " · power-limited" : "") + (p.NeedsCold ? " · cold check due" : p.ColdReached ? " · cold ✓" : " · cold: not reached")
+                    : p.State;
+                // The Stable column is what is PROVEN at this real voltage (2-minute runs at this voltage or lower), not
+                // the row's own search result, which the GPU may have run at a higher voltage.
+                int proven = Smart.ProvenAt(_plan, p.VoltageMv);
+                bool own = p.Proofs.Any(q => q.Mhz == proven && q.Mv <= p.VoltageMv);
+                if (p.Finished && proven > 0)
+                {
+                    if (!own) state = "same as lower voltage";
+                    if (p.StableMhz > proven && p.LiveMv > p.VoltageMv) state = (own ? "done" : "as lower") + " · " + p.StableMhz + " needs " + p.LiveMv + " mV";
+                }
+                var it = new ListViewItem(new[] { p.VoltageMv + " mV", p.StockMhz.ToString(), p.Finished && proven > 0 ? proven.ToString() : p.PassMhz > 0 && !p.Finished ? "≥ " + p.PassMhz : "—",
+                    p.Finished && proven > 0 ? (proven - p.StockMhz).ToString("+0;-0;0") : "—", p.Finished && proven > 0 ? ((double)proven / p.VoltageMv).ToString("F2") : "—", state });
+                it.ForeColor = p.State == "done" ? Good : p.State == "failed" ? Accent : p.State == "limited" ? Dim : p.State == "testing" ? Warn : Txt;
+                _lvScan.Items.Add(it);
+            }
+            // No scroll bar while every row fits; a wide scan range (many voltages) gets one instead of hidden rows.
+            if (_lvScan.Items.Count > 0)
+            {
+                Rectangle first = _lvScan.Items[0].Bounds;
+                bool need = first.Top + first.Height * _lvScan.Items.Count > _lvScan.ClientSize.Height;
+                if (need != _lvScan.Scrollable) { _lvScan.Scrollable = need; _lvScan.Columns[_lvScan.Columns.Count - 1].Width = -2; }
+            }
+            _lvScan.EndUpdate();
+            Smart.Pick same = Smart.SameSpeed(_plan, _typicalMhz, MarginMhz), best = Smart.BestEfficiency(_plan, MarginMhz), max = Smart.MaxOc(_plan, MarginMhz);
+            string head = _typicalMv > 0
+                ? string.Format("Your usual full load: {0} MHz @ {1} mV. The scan tests {2} voltages from {3} to {4} mV.", _typicalMhz, _typicalMv, _plan.Count,
+                    _plan.Count > 0 ? _plan[0].VoltageMv : 0, _plan.Count > 0 ? _plan.Last().VoltageMv : 0)
+                : "Profile your GPU first: the scan is planned around the voltage it really runs at.";
+            string reco = best == null ? "\nRecommendations appear here after the scan:\n• Same speed, less power: lowest voltage that holds your usual clock.\n• Best efficiency: the most MHz per mV (lowest voltage that still clocks high).\n• Max OC: the highest stable clock at the lowest voltage that holds it."
+                : "" + (same != null ? "\nSame speed, less power: " + PickText(same) : "")
+                + "\nBest efficiency: " + PickText(best)
+                + "\nMax OC: " + PickText(max);
+            _lblReco.Text = head + reco;
+            if (_btnUseSame != null) { _btnUseSame.Visible = same != null && !running; _btnUseBest.Visible = best != null && !running; _btnUseMax.Visible = max != null && !running; _chkAuto2.Visible = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible; _chkAuto.Visible = !_chkAuto2.Visible; }   // one tick box on screen: next to the results when there are any
+            if (_btnUseSame != null)
+            {
+                // The applied suggestion's button turns green and says so (a check mark in the text was too easy to miss).
+                SavedCurve on = AppliedLabCurve();
+                MarkUse(_btnUseSame, "same speed", same, on); MarkUse(_btnUseBest, "best efficiency", best, on); MarkUse(_btnUseMax, "max OC", max, on);
+                int g = _btnUseBest.Left - _btnUseSame.Right; if (g < 4) g = 8;   // keep the spacing when a label got longer
+                _btnUseBest.Left = _btnUseSame.Right + g; _btnUseMax.Left = _btnUseBest.Right + g; _chkAuto2.Left = _btnUseMax.Right + g * 2;
+            }
+            FitReco();
+        }
+
+        // ---------------- chart ----------------
+        private void PaintChart(object sender, PaintEventArgs e)
+        {
+            Graphics g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(58, 34, _chart.Width - 78, _chart.Height - 74);
+            Font f = ChartFont;
+            using (var dim = new SolidBrush(Dim)) using (var grid = new Pen(Line))
+            {
+                g.DrawString("VOLTAGE / FREQUENCY CURVE", ChartBold, dim, 12, 8);
+                // Axes come from this GPU's own curve; the fixed numbers only draw an empty grid when no curve was read.
+                int vMin = 500, vMax = 1300, fMin = 0, fMax = 3500;
+                if (_curve != null && _curve.Count > 1)
+                {
+                    vMin = _curve[0].VoltageMv / 50 * 50; vMax = (_curve.Last().VoltageMv + 49) / 50 * 50;
+                    if (vMax <= vMin) vMax = vMin + 50;
+                    fMax = ((_curve.Max(p => Math.Max(p.BaseMhz, p.FreqMhz)) + Math.Max(0, Ceiling)) / 500 + 1) * 500;
+                }
+                Func<int, float> X = v => r.Left + (float)(v - vMin) / (vMax - vMin) * r.Width;
+                Func<int, float> Y = mhz => r.Bottom - (float)(mhz - fMin) / (fMax - fMin) * r.Height;
+                for (int v = vMin; v <= vMax; v += 50) { g.DrawLine(grid, X(v), r.Top, X(v), r.Bottom); if (v % 100 == 0) g.DrawString(v + "", f, dim, X(v) - 12, r.Bottom + 4); }
+                for (int m = 0; m <= fMax; m += 500) { g.DrawLine(grid, r.Left, Y(m), r.Right, Y(m)); g.DrawString(m + "", f, dim, 12, Y(m) - 7); }
+                g.DrawString("mV", f, dim, r.Right - 24, r.Bottom + 19);
+
+                if (_curve != null && _curve.Count > 1)
+                {
+                    var stock = _curve.Where(p => p.VoltageMv >= vMin).Select(p => new PointF(X(p.VoltageMv), Y(p.BaseMhz))).ToArray();
+                    var eff = _curve.Where(p => p.VoltageMv >= vMin).Select(p => new PointF(X(p.VoltageMv), Y(p.FreqMhz))).ToArray();
+                    using (var pen = new Pen(Color.FromArgb(110, 110, 125), 1.5f) { DashStyle = DashStyle.Dash }) g.DrawLines(pen, stock);
+                    using (var pen = new Pen(Blue, 2f)) g.DrawLines(pen, eff);
+                }
+                // usual full-load point and planned / tested scan points
+                foreach (ScanPoint p in _plan)
+                {
+                    float px = X(p.VoltageMv);
+                    using (var pen = new Pen(Color.FromArgb(90, Warn)) { DashStyle = DashStyle.Dot }) g.DrawLine(pen, px, r.Top, px, r.Bottom);
+                    int prov = p.Finished ? Smart.ProvenAt(_plan, p.VoltageMv) : 0;   // what is proven at this real voltage
+                    if (prov > 0) using (var b = new SolidBrush(Good)) g.FillEllipse(b, px - 4, Y(prov) - 4, 8, 8);
+                    else if (p.PassMhz > 0) using (var pen = new Pen(Good, 1.5f)) g.DrawEllipse(pen, px - 4, Y(p.PassMhz) - 4, 8, 8);
+                    if (p.FailMhz > 0) using (var pen = new Pen(Accent, 2f)) { float fy = Y(p.FailMhz); g.DrawLine(pen, px - 4, fy - 4, px + 4, fy + 4); g.DrawLine(pen, px - 4, fy + 4, px + 4, fy - 4); }
+                    if (p.LimitMhz > 0) using (var pen = new Pen(Dim, 2f)) g.DrawLine(pen, px - 5, Y(p.LimitMhz), px + 5, Y(p.LimitMhz));   // ceiling: not reachable
+                }
+                ScanPoint now = _scan != null && _scan.Running ? _scan.Current : null;
+                if (now != null)
+                    using (var pen = new Pen(Warn, 2f)) g.DrawEllipse(pen, X(now.VoltageMv) - 7, Y(_scan.CurrentMhz) - 7, 14, 14);
+                if (_typicalMv > 0)
+                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5, Y(_typicalMhz) - 5, 10, 10); g.DrawString("usual full load", f, b, X(_typicalMv) + 8, Y(_typicalMhz) - 18); }
+                using (var b = new SolidBrush(Color.FromArgb(70, Accent)))
+                    foreach (Sample s in _history) if (s.VoltageMv >= vMin) g.FillEllipse(b, X(s.VoltageMv) - 2.5f, Y(s.CoreMhz) - 2.5f, 5, 5);
+                if (_last != null && _last.VoltageMv >= vMin)
+                    using (var b = new SolidBrush(Accent)) g.FillEllipse(b, X(_last.VoltageMv) - 6, Y(_last.CoreMhz) - 6, 12, 12);
+
+                // legend
+                float lx = r.Right - 405, ly = r.Top + 6;
+                Legend(g, f, lx, ly, Color.FromArgb(110, 110, 125), "stock"); Legend(g, f, lx + 72, ly, Blue, "current curve");
+                Legend(g, f, lx + 204, ly, Accent, "live"); Legend(g, f, lx + 266, ly, Good, "stable (scan)");
+            }
+        }
+
+        private static void Legend(Graphics g, Font f, float x, float y, Color c, string t)
+        {
+            using (var b = new SolidBrush(c)) { g.FillRectangle(b, x, y + 5, 10, 4); g.DrawString(t, f, b, x + 13, y); }
+        }
+    }
+}

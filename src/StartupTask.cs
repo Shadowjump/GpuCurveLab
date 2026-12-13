@@ -1,0 +1,114 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Security;
+using System.Security.Principal;
+using System.Text;
+
+namespace GpuLab
+{
+    /// <summary>
+    /// The scheduled task behind "Reapply at startup / wake": runs "GpuCurveLab.exe --reapply" elevated at logon and
+    /// when Windows comes back from sleep. It exists only while the tick box is on; nothing is installed otherwise.
+    /// Wake triggers (System log): Power-Troubleshooter 1 = resume from S3 sleep / hibernate, Kernel-Power 507 =
+    /// leaving Modern Standby. A PC logs one or the other; the reapply itself does nothing if the curve is still there.
+    /// </summary>
+    internal static class StartupTask
+    {
+        public const string Name = "GpuCurveLab Reapply";
+
+        private static string ExePath { get { return Process.GetCurrentProcess().MainModule.FileName; } }
+
+        public static string BuildXml(string exe, string userSid)
+        {
+            Func<string, string> x = s => SecurityElement.Escape(s);
+            string wake = "<QueryList><Query Id=\"0\" Path=\"System\">" +
+                "<Select Path=\"System\">*[System[Provider[@Name='Microsoft-Windows-Power-Troubleshooter'] and EventID=1]]</Select>" +
+                "<Select Path=\"System\">*[System[Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=507]]</Select>" +
+                "</Query></QueryList>";
+            var sb = new StringBuilder();
+            sb.Append("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n");
+            sb.Append("<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n");
+            sb.Append("  <RegistrationInfo><Description>Puts back the GPU curve last applied in GPU Curve Lab (startup and wake). Untick \"Reapply at startup / wake\" in the app to remove this task.</Description></RegistrationInfo>\r\n");
+            sb.Append("  <Triggers>\r\n");
+            sb.Append("    <LogonTrigger><Enabled>true</Enabled><UserId>" + x(userSid) + "</UserId><Delay>PT25S</Delay></LogonTrigger>\r\n");
+            sb.Append("    <EventTrigger><Enabled>true</Enabled><Subscription>" + x(wake) + "</Subscription><Delay>PT20S</Delay></EventTrigger>\r\n");
+            sb.Append("  </Triggers>\r\n");
+            sb.Append("  <Principals><Principal id=\"Author\"><UserId>" + x(userSid) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n");
+            sb.Append("  <Settings>\r\n");
+            sb.Append("    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n");
+            sb.Append("    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n");
+            sb.Append("    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n");
+            sb.Append("    <AllowHardTerminate>true</AllowHardTerminate>\r\n");
+            sb.Append("    <StartWhenAvailable>false</StartWhenAvailable>\r\n");
+            sb.Append("    <AllowStartOnDemand>true</AllowStartOnDemand>\r\n");
+            sb.Append("    <Enabled>true</Enabled>\r\n");
+            sb.Append("    <Hidden>false</Hidden>\r\n");
+            sb.Append("    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\r\n");
+            sb.Append("    <Priority>7</Priority>\r\n");
+            sb.Append("  </Settings>\r\n");
+            sb.Append("  <Actions Context=\"Author\"><Exec><Command>" + x(exe) + "</Command><Arguments>--reapply</Arguments><WorkingDirectory>" + x(Path.GetDirectoryName(exe)) + "</WorkingDirectory></Exec></Actions>\r\n");
+            sb.Append("</Task>\r\n");
+            return sb.ToString();
+        }
+
+        private static int Run(string args, out string output)
+        {
+            output = "";
+            try
+            {
+                var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args)
+                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                using (Process p = Process.Start(psi))
+                {
+                    var err = new StringBuilder();
+                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e) { if (e.Data != null) err.AppendLine(e.Data); };
+                    p.BeginErrorReadLine();
+                    output = p.StandardOutput.ReadToEnd();
+                    if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } output = "schtasks timed out"; return -1; }
+                    if (p.ExitCode != 0 && err.Length > 0) output = err.ToString().Trim();
+                    return p.ExitCode;
+                }
+            }
+            catch (Exception ex) { output = ex.Message; return -1; }
+        }
+
+        /// <summary>The exe the installed task starts; null = no task.</summary>
+        public static string InstalledExe()
+        {
+            string xml;
+            if (Run("/Query /TN \"" + Name + "\" /XML", out xml) != 0) return null;
+            int a = xml.IndexOf("<Command>", StringComparison.OrdinalIgnoreCase), b = xml.IndexOf("</Command>", StringComparison.OrdinalIgnoreCase);
+            if (a < 0 || b < a) return "";
+            return xml.Substring(a + 9, b - a - 9).Replace("&amp;", "&").Replace("&quot;", "\"").Replace("&apos;", "'").Replace("&lt;", "<").Replace("&gt;", ">").Trim().Trim('"');
+        }
+
+        /// <summary>True when the task exists and starts THIS exe (a moved / replaced copy needs Install again).</summary>
+        public static bool IsCurrent()
+        {
+            string exe = InstalledExe();
+            return exe != null && string.Equals(exe, ExePath, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool Install(out string error)
+        {
+            error = null;
+            string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
+            try
+            {
+                File.WriteAllText(tmp, BuildXml(ExePath, WindowsIdentity.GetCurrent().User.Value), Encoding.Unicode);
+                string o;
+                if (Run("/Create /TN \"" + Name + "\" /XML \"" + tmp + "\" /F", out o) != 0) { error = o.Trim(); return false; }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
+            finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        public static void Remove()
+        {
+            string o;
+            if (InstalledExe() != null) Run("/Delete /TN \"" + Name + "\" /F", out o);
+        }
+    }
+}

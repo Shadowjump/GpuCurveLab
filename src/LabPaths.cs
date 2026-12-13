@@ -1,0 +1,183 @@
+using System;
+using System.Globalization;
+using System.IO;
+
+namespace GpuLab
+{
+    /// <summary>
+    /// Where the lab keeps its data: %ProgramData%\GpuCurveLab (machine-wide: the curve belongs to the GPU, not to a
+    /// user, and the app runs elevated). Files: gpu-id.txt, settings.txt, profile.txt, load-mix.txt, scan-journal.txt, gpu-curve.txt,
+    /// gpu-reapply.log. Other tools may READ gpu-curve.txt (mv &gt; 0 = a lab curve is in use) to stay off the GPU.
+    /// </summary>
+    internal static class LabPaths
+    {
+        public const string AppName = "GPU Curve Lab";
+
+        public static string Dir
+        {
+            get
+            {
+                string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "GpuCurveLab");
+                try { Directory.CreateDirectory(d); } catch { }
+                return d;
+            }
+        }
+
+        private static readonly string[] PerGpuFiles = { "profile.txt", "scan-journal.txt", "scan-journal-dry.txt", "gpu-curve.txt", "power-limit.txt", "load-mix.txt" };
+
+        /// <summary>
+        /// Every result here (profile, scan, saved curve) holds for one physical GPU only. Call with the GPU's identity
+        /// before reading any of it: if the data belongs to another card it is moved aside (never deleted) and the lab
+        /// starts clean. Returns a message when that happened, else null. Empty id = unknown GPU: nothing is touched.
+        /// </summary>
+        public static string BindGpu(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            try
+            {
+                string dir = Dir, idFile = Path.Combine(dir, "gpu-id.txt");
+                string old = File.Exists(idFile) ? File.ReadAllText(idFile).Trim() : "";
+                if (old == id) return null;
+                string moved = null;
+                if (old.Length > 0)
+                {
+                    string keep = Path.Combine(dir, "previous-gpu-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
+                    foreach (string f in PerGpuFiles)
+                    {
+                        string src = Path.Combine(dir, f);
+                        if (!File.Exists(src)) continue;
+                        Directory.CreateDirectory(keep);
+                        File.Move(src, Path.Combine(keep, f));
+                        moved = keep;
+                    }
+                    if (moved != null) File.WriteAllText(Path.Combine(keep, "gpu-id.txt"), old);
+                }
+                File.WriteAllText(idFile, id);
+                return moved == null ? null : "A different GPU is installed now, so the earlier profile, scan results and saved curve were set aside (" + moved + "). Profile this GPU to start.";
+            }
+            catch { return null; }
+        }
+
+        /// <summary>
+        /// Early builds kept the lab data next to the exe.
+        /// When this lab first runs from such a folder and Dir holds nothing yet, copy that data into Dir once (originals
+        /// kept). Returns true if something was copied. Never overwrites, never touches a Dir that already has data.
+        /// </summary>
+        public static bool MigrateFromExeFolder()
+        {
+            try
+            {
+                string here = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\'), dir = Dir;
+                if (string.Equals(here, Path.GetFullPath(dir).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return false;
+                if (!File.Exists(Path.Combine(here, "profile.txt")) && !File.Exists(Path.Combine(here, "scan-journal.txt"))) return false;
+                foreach (string f in new[] { "gpu-id.txt", "profile.txt", "scan-journal.txt", "gpu-curve.txt" })
+                    if (File.Exists(Path.Combine(dir, f))) return false;
+                bool any = false;
+                foreach (string f in new[] { "profile.txt", "scan-journal.txt", "scan-journal-dry.txt", "gpu-curve.txt", "power-limit.txt", "load-mix.txt", "lab-log.txt" })
+                {
+                    string src = Path.Combine(here, f);
+                    if (!File.Exists(src)) continue;
+                    File.Copy(src, Path.Combine(dir, f), false);
+                    any = true;
+                }
+                return any;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>True if the stored data belongs to this GPU (or nothing is stored yet).</summary>
+        public static bool DataIsFor(string id)
+        {
+            try
+            {
+                string idFile = Path.Combine(Dir, "gpu-id.txt");
+                if (!File.Exists(idFile)) return true;
+                return !string.IsNullOrEmpty(id) && File.ReadAllText(idFile).Trim() == id;
+            }
+            catch { return false; }
+        }
+    }
+
+    /// <summary>
+    /// power-limit.txt: the power limit the user set (mW), kept so the startup / wake reapply can put it back (the
+    /// driver forgets it on reboot). No file = the card's default. Tied to the card like the other results.
+    /// </summary>
+    internal static class PowerStore
+    {
+        private static string FilePath { get { return Path.Combine(LabPaths.Dir, "power-limit.txt"); } }
+
+        public static int LoadMw()
+        {
+            try
+            {
+                if (File.Exists(FilePath))
+                    foreach (string l in File.ReadAllLines(FilePath))
+                    {
+                        int i = l.IndexOf('='); int v;
+                        if (i > 0 && l.Substring(0, i).Trim() == "mw" && int.TryParse(l.Substring(i + 1).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) && v > 0)
+                            return v;
+                    }
+            }
+            catch { }
+            return 0;
+        }
+
+        /// <summary>mw &lt;= 0 = back to the default: forget it.</summary>
+        public static void SaveMw(int mw)
+        {
+            try
+            {
+                if (mw <= 0) { if (File.Exists(FilePath)) File.Delete(FilePath); }
+                else File.WriteAllText(FilePath, "mw=" + mw.ToString(CultureInfo.InvariantCulture) + "\r\n");
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>settings.txt (key=value): the user's choices that are not tied to one GPU's results.</summary>
+    internal static class LabSettings
+    {
+        private static string FilePath { get { return Path.Combine(LabPaths.Dir, "settings.txt"); } }
+
+        private static int Get(string key, int fallback)
+        {
+            try
+            {
+                if (File.Exists(FilePath))
+                    foreach (string l in File.ReadAllLines(FilePath))
+                    {
+                        int i = l.IndexOf('='); int v;
+                        if (i > 0 && l.Substring(0, i).Trim() == key && int.TryParse(l.Substring(i + 1).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out v) && v >= 0)
+                            return v;
+                    }
+            }
+            catch { }
+            return fallback;
+        }
+
+        private static void Set(string key, int value)
+        {
+            try
+            {
+                var lines = new System.Collections.Generic.List<string>();
+                if (File.Exists(FilePath))
+                    foreach (string l in File.ReadAllLines(FilePath))
+                    {
+                        int i = l.IndexOf('=');
+                        if (i > 0 && l.Substring(0, i).Trim() != key) lines.Add(l);
+                    }
+                lines.Add(key + "=" + value.ToString(CultureInfo.InvariantCulture));
+                File.WriteAllLines(FilePath, lines.ToArray());
+            }
+            catch { }
+        }
+
+        /// <summary>How far above the stock clock the auto-tuner may go (MHz). The driver's own offset range still caps it.</summary>
+        public static int LoadMaxAboveStockMhz() { return Get("maxabove", Search.DefaultMaxAboveStockMhz); }
+        public static void SaveMaxAboveStockMhz(int mhz) { Set("maxabove", mhz); }
+
+        /// <summary>How far below the usual full-load voltage the scan starts (mV).</summary>
+        public static int LoadBelowUsualMv() { return Math.Min(Search.MaxBelowUsualMv, Math.Max(Search.MinBelowUsualMv, Get("belowusual", Search.DefaultBelowUsualMv))); }
+        public static void SaveBelowUsualMv(int mv) { Set("belowusual", mv); }
+    }
+}

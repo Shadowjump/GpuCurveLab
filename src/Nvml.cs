@@ -1,0 +1,233 @@
+using System;
+using System.Runtime.InteropServices;
+
+namespace GpuLab
+{
+    /// <summary>Public NVML sensors (nvml.dll in System32). Polling keeps the dGPU awake: only poll while the window is open.</summary>
+    internal sealed class Nvml : IDisposable
+    {
+        [DllImport("nvml.dll")] private static extern int nvmlInit_v2();
+        [DllImport("nvml.dll")] private static extern int nvmlShutdown();
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetHandleByIndex_v2(uint index, out IntPtr dev);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetName(IntPtr dev, byte[] name, uint len);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetClockInfo(IntPtr dev, int type, out uint mhz);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetMaxClockInfo(IntPtr dev, int type, out uint mhz);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetTemperature(IntPtr dev, int sensor, out uint c);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetPowerUsage(IntPtr dev, out uint mw);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr dev, out uint mw);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetUtilizationRates(IntPtr dev, out Util u);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr dev, out ulong r);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetPerformanceState(IntPtr dev, out int p);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetPowerManagementLimit(IntPtr dev, out uint mw);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetPowerManagementDefaultLimit(IntPtr dev, out uint mw);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetPowerManagementLimitConstraints(IntPtr dev, out uint minMw, out uint maxMw);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceSetPowerManagementLimit(IntPtr dev, uint mw);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetCount_v2(out uint n);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetUUID(IntPtr dev, byte[] uuid, uint len);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetTemperatureThreshold(IntPtr dev, int type, out uint c);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceSetGpuLockedClocks(IntPtr dev, uint minMhz, uint maxMhz);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceResetGpuLockedClocks(IntPtr dev);
+
+        /// <summary>
+        /// Caps the GPU clock at 'maxMhz' (like nvidia-smi -lgc 0,max). Needed when a flat curve's top can't be pulled
+        /// down far enough (the driver's offsets stop at -1000 MHz): the top points then stay above the flat clock, and
+        /// only this cap keeps the GPU from climbing to them. Lasts until UnlockClocks, a driver reset or a reboot.
+        /// </summary>
+        public static bool LockMaxClock(int maxMhz, out string error) { return LockClocks(0, maxMhz, out error); }
+
+        /// <summary>
+        /// Holds the GPU clock between min and max (like nvidia-smi -lgc min,max). min = max = f pins the clock: the
+        /// driver then runs f at once, even under a light load, instead of idling in a low P-state for ~20 s.
+        /// </summary>
+        public static bool LockClocks(int minMhz, int maxMhz, out string error)
+        {
+            error = null;
+            try
+            {
+                int r = nvmlInit_v2();
+                if (r != 0) { error = "NVML init failed (" + r + ")"; return false; }
+                try
+                {
+                    IntPtr d;
+                    r = nvmlDeviceGetHandleByIndex_v2(0, out d);
+                    if (r == 0) r = nvmlDeviceSetGpuLockedClocks(d, (uint)Math.Max(0, minMhz), (uint)Math.Max(1, maxMhz));
+                    if (r != 0) error = r == 3 ? "the driver doesn't allow a GPU clock cap on this card" : r == 4 ? "no permission for a GPU clock cap (run as Administrator)" : "GPU clock cap failed (NVML " + r + ")";
+                    return r == 0;
+                }
+                finally { nvmlShutdown(); }
+            }
+            catch (DllNotFoundException) { error = "NVML not found"; return false; }
+            catch (EntryPointNotFoundException) { error = "this driver has no GPU clock cap"; return false; }
+        }
+
+        /// <summary>Removes the clock cap (harmless when none is set).</summary>
+        public static void UnlockClocks()
+        {
+            try
+            {
+                if (nvmlInit_v2() != 0) return;
+                try { IntPtr d; if (nvmlDeviceGetHandleByIndex_v2(0, out d) == 0) nvmlDeviceResetGpuLockedClocks(d); }
+                finally { nvmlShutdown(); }
+            }
+            catch { }
+        }
+
+        [StructLayout(LayoutKind.Sequential)] private struct Util { public uint Gpu, Mem; }
+
+        private IntPtr _dev;
+        public bool Ok { get; private set; }
+        public string Name { get; private set; }
+        /// <summary>NVIDIA GPUs in this PC. The lab drives exactly one (NVAPI, NVML and CUDA each take "the first"): with more it refuses.</summary>
+        public int Count { get; private set; }
+        /// <summary>Name + the card's own UUID: what the stored profile / scan / curve are tied to. "" = unknown.</summary>
+        public string Identity { get; private set; }
+
+        public Nvml()
+        {
+            try
+            {
+                if (nvmlInit_v2() != 0) return;
+                Identity = "";
+                uint n; Count = nvmlDeviceGetCount_v2(out n) == 0 ? (int)n : 1;
+                if (nvmlDeviceGetHandleByIndex_v2(0, out _dev) != 0) return;
+                byte[] b = new byte[96];
+                if (nvmlDeviceGetName(_dev, b, (uint)b.Length) == 0) Name = System.Text.Encoding.ASCII.GetString(b).TrimEnd('\0');
+                byte[] u = new byte[96];
+                try { if (nvmlDeviceGetUUID(_dev, u, (uint)u.Length) == 0) Identity = ((Name ?? "") + " " + System.Text.Encoding.ASCII.GetString(u).TrimEnd('\0')).Trim(); }
+                catch (EntryPointNotFoundException) { }
+                Ok = true;
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+        }
+
+        public Sample Read()
+        {
+            Sample s = new Sample { Time = DateTime.Now };
+            if (!Ok) return s;
+            uint v; int p; Util u; ulong r;
+            if (nvmlDeviceGetClockInfo(_dev, 0, out v) == 0) s.CoreMhz = (int)v;
+            if (nvmlDeviceGetClockInfo(_dev, 2, out v) == 0) s.MemMhz = (int)v;
+            if (nvmlDeviceGetTemperature(_dev, 0, out v) == 0) s.TempC = (int)v;
+            if (nvmlDeviceGetPowerUsage(_dev, out v) == 0) s.PowerW = v / 1000.0;
+            if (nvmlDeviceGetEnforcedPowerLimit(_dev, out v) == 0) s.PowerLimitW = v / 1000.0;
+            if (nvmlDeviceGetUtilizationRates(_dev, out u) == 0) s.LoadPct = (int)u.Gpu;
+            if (nvmlDeviceGetCurrentClocksThrottleReasons(_dev, out r) == 0) s.Reasons = r;
+            if (nvmlDeviceGetPerformanceState(_dev, out p) == 0) s.PState = p;
+            return s;
+        }
+
+        /// <summary>
+        /// The temperature at which a test is paused to cool down: 4 °C under where THIS GPU starts to throttle
+        /// (NVML thresholds: 3 = "GPU max", the normal operating limit; 1 = slowdown). The driver starts pulling the
+        /// clock down a couple of degrees before that limit, and a throttling GPU muddies a result.
+        /// Unknown thresholds: a conservative 80.
+        /// </summary>
+        public int PauseAtC()
+        {
+            int limit = 0;
+            foreach (int type in new[] { 3, 1 })
+            {
+                int c = Threshold(type);
+                if (c >= 60 && c <= 120 && (limit == 0 || c < limit)) limit = c;
+            }
+            return limit > 0 ? limit - 4 : 80;
+        }
+
+        /// <summary>NVML temperature threshold in °C (0 shutdown, 1 slowdown, 2 memory max, 3 GPU max); 0 = not reported.</summary>
+        public int Threshold(int type)
+        {
+            if (!Ok) return 0;
+            uint c;
+            try { return nvmlDeviceGetTemperatureThreshold(_dev, type, out c) == 0 ? (int)c : 0; }
+            catch (EntryPointNotFoundException) { return 0; }
+        }
+
+        /// <summary>
+        /// The card's power limit in mW: what is set now, its default and the range its maker allows. True only when
+        /// the limit can really be changed here: the driver reports a current limit AND a range around the default.
+        /// Many laptop GPUs report a range but no settable limit (the laptop's firmware owns it): those return false.
+        /// </summary>
+        public bool PowerLimit(out int nowMw, out int defaultMw, out int minMw, out int maxMw)
+        {
+            nowMw = defaultMw = minMw = maxMw = 0;
+            if (!Ok) return false;
+            try
+            {
+                uint now, def, min, max;
+                if (nvmlDeviceGetPowerManagementLimit(_dev, out now) != 0) return false;
+                if (nvmlDeviceGetPowerManagementDefaultLimit(_dev, out def) != 0 || def == 0) return false;
+                if (nvmlDeviceGetPowerManagementLimitConstraints(_dev, out min, out max) != 0) return false;
+                nowMw = (int)now; defaultMw = (int)def; minMw = (int)min; maxMw = (int)max;
+                return min > 0 && max > min && def >= min && def <= max;
+            }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
+        /// <summary>What the report shows even when the limit is not settable (0 = not reported).</summary>
+        public void PowerLimitRaw(out int nowMw, out int defaultMw, out int minMw, out int maxMw)
+        {
+            nowMw = defaultMw = minMw = maxMw = 0;
+            if (!Ok) return;
+            try
+            {
+                uint v, a, b;
+                if (nvmlDeviceGetPowerManagementLimit(_dev, out v) == 0) nowMw = (int)v;
+                if (nvmlDeviceGetPowerManagementDefaultLimit(_dev, out v) == 0) defaultMw = (int)v;
+                if (nvmlDeviceGetPowerManagementLimitConstraints(_dev, out a, out b) == 0) { minMw = (int)a; maxMw = (int)b; }
+            }
+            catch (EntryPointNotFoundException) { }
+        }
+
+        /// <summary>Sets the power limit (mW, inside the card's own range; needs Administrator) and reads it back.</summary>
+        public bool SetPowerLimit(int mw, out string error)
+        {
+            error = null;
+            int now, def, min, max;
+            if (!PowerLimit(out now, out def, out min, out max)) { error = "this GPU's power limit can't be changed"; return false; }
+            if (mw < min || mw > max) { error = string.Format("outside the range this card allows ({0}-{1} W)", min / 1000, max / 1000); return false; }
+            int r = nvmlDeviceSetPowerManagementLimit(_dev, (uint)mw);
+            if (r != 0) { error = r == 4 ? "needs Administrator" : r == 3 ? "not supported by this GPU / driver" : "NVML error " + r; return false; }
+            uint back;
+            if (nvmlDeviceGetPowerManagementLimit(_dev, out back) != 0 || Math.Abs((int)back - mw) > 1000)
+            { error = "the driver did not take the value"; return false; }
+            return true;
+        }
+
+        public int MaxCoreMhz()
+        {
+            uint v;
+            return Ok && nvmlDeviceGetMaxClockInfo(_dev, 0, out v) == 0 ? (int)v : 0;
+        }
+
+        public void Dispose() { if (Ok) { try { nvmlShutdown(); } catch { } Ok = false; } }
+
+        /// <summary>Short text for what is holding the clock down.</summary>
+        public static string ReasonText(ulong r)
+        {
+            if (r == 0) return "none";
+            var parts = new System.Collections.Generic.List<string>();
+            if ((r & 0x1) != 0) parts.Add("idle");
+            if ((r & 0x4) != 0) parts.Add("power limit");
+            if ((r & 0x8) != 0) parts.Add("HW slowdown");
+            if ((r & 0x20) != 0) parts.Add("thermal (SW)");
+            if ((r & 0x40) != 0) parts.Add("thermal (HW)");
+            if ((r & 0x80) != 0) parts.Add("power brake");
+            if ((r & 0x2) != 0) parts.Add("clock lock");
+            if ((r & 0x100) != 0) parts.Add("display");
+            ulong known = 0x1 | 0x2 | 0x4 | 0x8 | 0x20 | 0x40 | 0x80 | 0x100;
+            if ((r & ~known) != 0) parts.Add("other 0x" + (r & ~known).ToString("X"));
+            return string.Join(", ", parts.ToArray());
+        }
+    }
+
+    internal sealed class Sample
+    {
+        public DateTime Time;
+        public int CoreMhz, MemMhz, TempC, LoadPct, PState = -1;
+        public double PowerW, PowerLimitW;
+        public int VoltageMv;          // from NvCurve (private NVAPI); 0 = unknown
+        public ulong Reasons;
+        public string Phase = "";
+    }
+}

@@ -1,0 +1,634 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+
+namespace GpuLab
+{
+    internal enum StepResult { Pass, Fail, Limit, Stopped, Abort }
+
+    /// <summary>
+    /// The auto-tuner. For each planned voltage (low → high) it searches the highest clock that survives a step of
+    /// CUDA (bit-exact result checks) + the 3D load running together, then confirms it with a longer run that also
+    /// pulses the load. The search itself is Search.Next / Search.Apply (Lab.cs); this class runs the steps.
+    ///
+    /// What a step may conclude, and nothing else:
+    ///   PASS   the GPU really ran the clock (measured) for the whole step with correct results.
+    ///   FAIL   wrong CUDA result, CUDA / driver error (TDR), GPU stopped responding, 3D load froze twice in a row.
+    ///   LIMIT  stable but the GPU never reached the clock (power / heat limit, or the driver refused the offset):
+    ///          a ceiling, not instability.
+    /// Everything else (load window closed, sensors gone, loads won't start, another tool rewriting the curve) STOPS the
+    /// scan without a result, because a wrong FAIL is permanent: the journal replays it on every start.
+    ///
+    /// Every step is written to the journal before it runs; the curve goes back to stock at the end / on Stop.
+    /// </summary>
+    internal sealed class ScanEngine
+    {
+        public event Action<string> Status;
+        public event Action Changed;
+
+        public bool DryRun;                    // machinery test: never writes the curve, results are simulated
+        public int StepSeconds = 30, ConfirmSeconds = 120;
+        public int PauseAtC = 80, ResumeAtC = 65;     // replaced at scan start by this GPU's own throttle point (Nvml.PauseAtC)
+        public int MaxAboveStockMhz = Search.DefaultMaxAboveStockMhz;   // the user's ceiling; the driver's offset range caps it too
+        public int VoltSlackMv = 25;                // the GPU must really run the tested voltage (a hot GPU picks a much higher one by itself)
+        public int ReachToleranceMhz = 30;            // two clock bins: the stock curve itself moves ~20 MHz with temperature
+        public int ColdBelowMhz = 400;                // this far under the target is not a power limit, it's the low-power clock
+        public int WarmUpSeconds = 90;
+        // Cold check: cool to about the GPU's idle temperature (from the profile; 0 = unknown), then a short burst
+        public int IdleTempC;
+        public int ColdBurstSeconds = 24, ColdLightSeconds = 12, ColdMaxWaitSeconds = 360;
+        public const int ColdReachMhz = 8; public const double ColdHoldSeconds = 8;   // a pass needs this long AT the clock, not one peak reading;            // "reached the clock": within half a bin of it (readings are not bin-exact)
+
+        public volatile ScanPoint Current; public volatile int CurrentMhz; public DateTime StepEnds; public volatile string StepKind = "";
+        public volatile Sample Live;
+        public bool Running { get { return _running; } }
+
+        private readonly Journal _journal;
+        private readonly List<ScanPoint> _plan;
+        private List<CurvePoint> _stock;
+        private CudaLoad _cuda;
+        private GlLoad _gl;
+        private Nvml _nvml;
+        private Thread _thread;
+        private volatile bool _stop, _running;
+        private string _abort;
+        private int _maxAbove = Search.DefaultMaxAboveStockMhz, _minMhz, _rmin, _rmax;
+
+        private enum Outcome { Pass, Fail, FailRestart, Limit, Stopped, Abort, Hot, Stall, Dropped, Cold, VoltJump }
+
+        public ScanEngine(Journal journal, List<ScanPoint> plan) { _journal = journal; _plan = plan; }
+
+        public void Start()
+        {
+            if (_running) return;
+            _running = true; _stop = false; _abort = null;
+            _thread = new Thread(Run) { IsBackground = true, Name = "Scan" };
+            _thread.Start();
+        }
+
+        public void Stop() { _stop = true; }
+
+        /// <summary>Waits for the scan thread to write its STOP line and put the curve back. True if it ended in time.</summary>
+        public bool Join(int ms) { Thread t = _thread; return t == null || t.Join(ms); }
+
+        // The window may already be gone (closed mid-scan): a listener must never take the scan thread, and with it
+        // the whole host process, down.
+        private void Say(string s) { try { var h = Status; if (h != null) h(s); } catch { } }
+        private void Changed_() { try { var h = Changed; if (h != null) h(); } catch { } }
+
+        private void Run()
+        {
+            Mutex gate = null; bool owned = false;
+            try
+            {
+                KeepAwake.On();   // this thread only: cleared when the scan thread ends
+                gate = new Mutex(false, ScanLock.Name);
+                try { owned = gate.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
+                if (!owned) { Say("Another GPU curve lab window is already scanning."); return; }
+
+                _nvml = new Nvml();
+                if (!_nvml.Ok) { Say("Can't read the GPU sensors (NVML), so a test could not be checked. Nothing was changed."); return; }
+                if (_nvml.Count > 1) { Say("This PC has " + _nvml.Count + " NVIDIA GPUs. The lab can only tune a PC with one. Nothing was changed."); return; }
+                if (_plan.Count == 0) { Say("Nothing to scan: profile the GPU first."); return; }
+                PauseAtC = _nvml.PauseAtC(); ResumeAtC = PauseAtC - 15;
+                Say("Preparing: curve back to stock, starting the loads…");
+                if (!DryRun && !NvCurve.ResetToStock()) { Say("Can't write the curve: " + NvCurve.LastError + ". Run as Administrator."); return; }
+                Thread.Sleep(1000);
+                _stock = NvCurve.Read();
+                if (_stock == null || _stock.Count == 0) { Say("Can't read the curve: " + NvCurve.LastError); return; }
+                int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax);
+                _maxAbove = rmax > 0 ? Math.Min(MaxAboveStockMhz, rmax) : MaxAboveStockMhz;
+                _rmin = rmin; _rmax = rmax;
+                // Lower than this and the top points can't be pulled down to it. A GPU clock cap covers that gap (top
+                // points stay above the flat clock, below their stock, unused): if the card takes a cap, there is no floor.
+                _minMhz = rmin < 0 ? _stock.Max(p => p.BaseMhz) + rmin : 0;
+                if (_minMhz > 0 && !DryRun)
+                {
+                    string capErr;
+                    if (Nvml.LockMaxClock(_stock.Max(p => p.BaseMhz), out capErr)) { Nvml.UnlockClocks(); _minMhz = 0; }
+                    else Say("Note: " + capErr + ", so clocks under " + _minMhz + " MHz can't be tested.");
+                }
+                string err = OpenLoads(true);
+                if (err != null) { Say(err); return; }
+
+                Smart.Reopen(_plan, _maxAbove);   // points that stopped at an older, lower ceiling
+                // Search every open voltage, then cold-check what was found. A cold failure reopens that voltage:
+                // it is searched again under the failed clock and checked cold again.
+                for (int round = 0; round < 6 && !_stop; round++)
+                {
+                    int hint = 0;
+                    foreach (ScanPoint sp in _plan.OrderBy(p => p.VoltageMv))
+                    {
+                        if (_stop) break;
+                        if (sp.State == "done") { hint = Math.Max(hint, sp.StableMhz); continue; }
+                        if (sp.Finished) continue;
+                        Current = sp; sp.State = "testing"; Changed_();
+                        if (!SearchPoint(sp, hint)) break;   // stopped / aborted
+                        if (sp.State == "done") hint = Math.Max(hint, sp.StableMhz);
+                        Changed_();
+                    }
+                    if (_stop || !_plan.Any(p => p.NeedsCold)) break;
+                    if (!ColdPhase()) break;
+                    if (!_plan.Any(p => !p.Finished)) break;
+                    // a voltage failed cold: back to the hot search, on warm loads
+                    string e = RestartLoads(); if (e != null) { _abort = e; _stop = true; break; }
+                }
+                if (_abort != null) Say("Scan stopped: " + _abort + " Nothing was marked unstable; Continue carries on.");
+                else if (_stop) Say("Stopped. Progress is saved: Continue picks up where it stopped.");
+                else if (_plan.Any(p => p.NeedsCold || !p.Finished)) Say("Scan ended with voltages still open (cold check kept failing). Continue carries on.");
+                else Say("Scan finished, cold check included. Curve is back to stock; pick a result below and apply it.");
+            }
+            catch (Exception ex)
+            {
+                // Not a verdict on the clock: close the open journal step so the next start doesn't read it as a crash.
+                try { ScanPoint c = Current; _journal.Write("STOP", c != null ? c.VoltageMv : 0, CurrentMhz, "scan error: " + ex.Message); if (c != null) Search.Apply(c, "STOP", 0, 0); } catch { }
+                Say("Scan error: " + ex.Message + " Nothing was marked unstable.");
+            }
+            finally
+            {
+                try { if (!DryRun && owned) NvCurve.ResetToStock(); } catch { }
+                try { CloseLoads(); } catch { }
+                try { if (_nvml != null) _nvml.Dispose(); } catch { }
+                if (owned) { try { gate.ReleaseMutex(); } catch { } }
+                if (gate != null) gate.Dispose();
+                Current = null; CurrentMhz = 0; StepKind = "";
+                _running = false;
+                Changed_();
+            }
+        }
+
+        /// <summary>Searches one voltage point. Returns false if the scan must end (stopped or aborted).</summary>
+        private bool SearchPoint(ScanPoint sp, int hint)
+        {
+            while (!_stop)
+            {
+                NextStep n = Search.Next(sp, hint, _maxAbove, _minMhz);
+                if (n.Kind == "DONE" || n.Kind == "SKIP") { Record(sp, n.Kind, n.Mhz, n.Note, 0); Changed_(); return true; }
+                StepResult r = Step(sp, n.Mhz, n.Kind == "CONFIRM" ? ConfirmSeconds : StepSeconds, n.Kind);
+                if (r == StepResult.Stopped || r == StepResult.Abort) return false;
+                Changed_();
+            }
+            return false;
+        }
+
+        private void Record(ScanPoint sp, string kind, int mhz, string note, int liveMv)
+        {
+            _journal.Write(kind, sp.VoltageMv, mhz, note);
+            Search.Apply(sp, kind, mhz, liveMv);
+        }
+
+        private StepResult AbortScan(ScanPoint sp, int f, string why)
+        {
+            _abort = why; _stop = true;
+            Record(sp, "STOP", f, "scan stopped, no result: " + why, 0);
+            return StepResult.Abort;
+        }
+
+        /// <summary>One stress step at (V, f), repeated when it was interrupted by something that says nothing about the clock.</summary>
+        private StepResult Step(ScanPoint sp, int f, int seconds, string kind)
+        {
+            int odd = 0, jumps = 0, hots = 0;
+            while (true)
+            {
+                string why; int liveMv;
+                Outcome o = RunStep(sp, f, seconds, kind, out why, out liveMv);
+                switch (o)
+                {
+                    case Outcome.Pass:
+                        Record(sp, "PASS", f, why, liveMv); return StepResult.Pass;
+                    case Outcome.Limit:
+                        Record(sp, "LIMIT", f, why, 0);
+                        Say(string.Format("{0} MHz @ {1} mV: {2}. That's a ceiling, not a crash.", f, sp.VoltageMv, why));
+                        return StepResult.Limit;
+                    case Outcome.Stopped:
+                        Record(sp, "STOP", f, why, 0); return StepResult.Stopped;
+                    case Outcome.Abort:
+                        return AbortScan(sp, f, why);
+                    case Outcome.VoltJump:
+                        // The GPU ran this clock at a higher voltage than the one under test. Seen when it is hot: it
+                        // then shaves clock off every voltage and climbs to reach the asked clock. Not a crash and,
+                        // at or below a confirmed clock, not a limit either: cool down and repeat. Above the confirmed
+                        // clock, twice in a row (once after cooling) = this voltage's edge.
+                        jumps++;
+                        if (f > sp.ConfirmedMhz && jumps >= 2) { o = Outcome.Limit; goto case Outcome.Limit; }
+                        if (jumps >= 3) return AbortScan(sp, f, "the GPU keeps running above the tested voltage even after cooling (" + why + ").");
+                        Record(sp, "PAUSE", f, why + ", cooling, step repeats", 0);
+                        if (!CoolDown()) { Record(sp, "STOP", f, "stopped by user", 0); return StepResult.Stopped; }
+                        continue;
+                    case Outcome.Hot:
+                        // A GPU that reaches its thermal limit in every attempt would pause and repeat forever.
+                        if (++hots >= 3) return AbortScan(sp, f, "the GPU gets too hot to finish a test (" + why + ", three times in a row). Give it more cooling (fans at maximum, laptop raised) and press Continue.");
+                        Record(sp, "PAUSE", f, why + ", cooling, step repeats", 0);
+                        if (!CoolDown()) { Record(sp, "STOP", f, "stopped by user", 0); return StepResult.Stopped; }
+                        continue;
+                    case Outcome.Dropped:
+                        // The curve went back to stock while CUDA kept computing correctly: not a driver reset, so
+                        // something else rewrote it (another tuning tool, a power-mode switch).
+                        if (++odd >= 2) return AbortScan(sp, f, "something else keeps resetting the curve (another tuning tool or a mode switch?).");
+                        Record(sp, "PAUSE", f, why + ", step repeats", 0);
+                        continue;
+                    case Outcome.Cold:
+                        // Far below the clock under test: the GPU fell back to its low-power clock (it does that for
+                        // ~20 s after a load starts). Says nothing about this clock: warm up again and repeat.
+                        if (++odd >= 2) return AbortScan(sp, f, "the GPU keeps dropping to a low-power clock under full load (" + why + ").");
+                        Record(sp, "PAUSE", f, why + ", loads restarted, step repeats", 0);
+                        if (!DryRun) NvCurve.ResetToStock();
+                        { string e = RestartLoads(); if (e != null) return AbortScan(sp, f, e); }
+                        continue;
+                    case Outcome.Stall:
+                        if (++odd < 2)
+                        {
+                            Record(sp, "PAUSE", f, why + ", loads restarted, step repeats", 0);
+                            if (!DryRun) NvCurve.ResetToStock();
+                            string e = RestartLoads();
+                            if (e != null) return AbortScan(sp, f, e);
+                            continue;
+                        }
+                        why = "3D load froze twice at this clock"; goto case Outcome.FailRestart;
+                    case Outcome.FailRestart:
+                    case Outcome.Fail:
+                        Record(sp, "FAIL", f, why, 0);
+                        Say(string.Format("{0} MHz @ {1} mV failed ({2}). Recovering…", f, sp.VoltageMv, why));
+                        if (!DryRun) NvCurve.ResetToStock();
+                        if (o != Outcome.Fail)
+                        {
+                            // The result is already written; if the loads don't come back the scan stops cleanly.
+                            string e = RestartLoads();
+                            if (e != null) { _abort = e; _stop = true; return StepResult.Abort; }
+                        }
+                        return StepResult.Fail;
+                }
+            }
+        }
+
+        private Outcome RunStep(ScanPoint sp, int f, int seconds, string kind, out string why, out int liveMv)
+        {
+            why = ""; liveMv = 0;
+            Current = sp; CurrentMhz = f; StepKind = kind;
+            Record(sp, kind, f, DryRun ? "dry run" : "", 0);
+            Changed_();
+
+            // Loads (and the CUDA reference result) must come up on the stock curve, never on the clock under test.
+            if (!DryRun)
+            {
+                if (!NvCurve.ResetToStock()) { why = "can't write the curve: " + NvCurve.LastError + "."; return Outcome.Abort; }
+                Thread.Sleep(300);
+                // Stock clocks move ~20 MHz with temperature: offsets are worked out from what the curve is right now.
+                List<CurvePoint> fresh = NvCurve.Read();
+                if (fresh != null && fresh.Count > 0 && fresh.All(p => p.OffsetMhz == 0)) _stock = fresh;
+            }
+            if (_cuda == null || _gl == null || _gl.Closed || _gl.Error != null)
+            {
+                string e = OpenLoads(true);
+                if (e != null) { why = e; return Outcome.Abort; }
+            }
+
+            int probe = -1, probeWant = 0;
+            bool capped = false;
+            if (!DryRun)
+            {
+                Dictionary<int, int> offsets = Smart.Flatten(_stock, sp.VoltageMv, f, _plan, 0);
+                CurvePoint anchor = Smart.Anchor(_stock, sp.VoltageMv);
+                if (anchor == null || offsets.Count == 0) { why = "no curve point at " + sp.VoltageMv + " mV."; return Outcome.Abort; }
+                bool cap = Smart.Clamp(offsets, _rmin, _rmax); capped = cap;
+                if (!NvCurve.WriteOffsets(offsets, true)) { why = "can't write the curve: " + NvCurve.LastError + "."; return Outcome.Abort; }
+                string capErr;
+                if (cap && !Nvml.LockMaxClock(f, out capErr)) { NvCurve.ResetToStock(); why = capErr + "."; return Outcome.Abort; }
+                foreach (KeyValuePair<int, int> kv in offsets) if (Math.Abs(kv.Value) > Math.Abs(probeWant)) { probe = kv.Key; probeWant = kv.Value; }
+                List<CurvePoint> back = NvCurve.Read();
+                CurvePoint a = back == null ? null : back.FirstOrDefault(p => p.Slot == anchor.Slot);
+                if (a == null) { why = "can't read the curve back: " + NvCurve.LastError + "."; return Outcome.Abort; }
+                if (Math.Abs(a.OffsetMhz - offsets[anchor.Slot]) > 1)
+                {
+                    why = string.Format("the driver did not accept the offset (asked {0:+0;-0}, got {1:+0;-0} MHz)", offsets[anchor.Slot], a.OffsetMhz);
+                    return Outcome.Limit;
+                }
+            }
+
+            Interlocked.Exchange(ref _cuda.Mismatches, 0);
+            if (!_cuda.Running) _cuda.Start();
+            SetLoad(1.0);
+
+            var volts = new List<int>(); var clocks = new List<int>(); var loads = new List<int>();
+            bool pulse = kind == "CONFIRM" && seconds >= 60;   // confirm run: 7 s full / 3 s light, so load steps are tested too
+            long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
+            DateTime start = DateTime.Now, glMoved = start, cudaMoved = start;
+            StepEnds = start.AddSeconds(seconds);
+            int tick = 0; ulong reasons = 0;
+            while (DateTime.Now < StepEnds)
+            {
+                if (_stop) { why = "stopped by user"; return Outcome.Stopped; }
+                Thread.Sleep(500); tick++;
+                DateTime now = DateTime.Now;
+                double t = (now - start).TotalSeconds;
+                bool settled = t > 4;
+                if (pulse) { double ph = t % 10; SetLoad(ph < 7 ? 1.0 : 0.35); settled = t > 4 && ph >= 1.5 && ph < 7; }
+
+                Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
+                if (settled) { if (s.VoltageMv > 0) volts.Add(s.VoltageMv); if (s.CoreMhz > 0) clocks.Add(s.CoreMhz); loads.Add(s.LoadPct); reasons |= s.Reasons; }
+
+                if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
+                if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
+                if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
+                if (_gl.Closed)
+                {
+                    if (_gl.ClosedByUser) { _stop = true; why = "load window closed"; return Outcome.Stopped; }
+                    why = "3D load stopped"; return Outcome.Stall;
+                }
+
+                long l = Interlocked.Read(ref _cuda.Launches); if (l != launches) { launches = l; cudaMoved = now; }
+                long fr = _gl.Frames; if (fr != glFrames) { glFrames = fr; glMoved = now; }
+                if ((now - cudaMoved).TotalSeconds > 8) { why = "GPU stopped responding"; return Outcome.FailRestart; }
+                if ((now - glMoved).TotalSeconds > 8) { why = "3D load froze"; return Outcome.Stall; }
+
+                if (!DryRun && probe >= 0 && tick % 10 == 0)
+                {
+                    List<CurvePoint> cur = NvCurve.Read();
+                    CurvePoint p = cur == null ? null : cur.FirstOrDefault(q => q.Slot == probe);
+                    if (p != null && p.OffsetMhz == 0)
+                    {
+                        // A driver reset (TDR) drops the curve AND kills the CUDA context; give that a moment to show.
+                        Thread.Sleep(1500);
+                        if (_cuda.LastCudaError != null || Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "driver reset (curve dropped)"; return Outcome.FailRestart; }
+                        why = "curve was reset from outside"; return Outcome.Dropped;
+                    }
+                }
+                if (s.TempC >= PauseAtC) { why = "too hot (" + s.TempC + " C)"; return Outcome.Hot; }
+                if (tick % 2 == 0) Changed_();
+            }
+            SetLoad(1.0);
+
+            liveMv = Profile.Median(volts);
+            int liveMhz = Profile.Median(clocks), load = Profile.Median(loads);
+            // With a clock cap, the top of the curve sits above the clock under test: running above it means the cap
+            // did not hold and the GPU was not at this voltage. Says nothing about stability: stop instead of recording.
+            if (capped && !DryRun && clocks.Count >= 4 && liveMhz > f + ReachToleranceMhz)
+            { why = string.Format("the GPU clock cap did not hold (ran {0} MHz, cap {1} MHz)", liveMhz, f); return Outcome.Abort; }
+            why = string.Format("live {0} mV {1} MHz {2}%", liveMv, liveMhz, load);
+            if (DryRun)
+            {
+                // Simulated limits so the whole search / confirm / journal path runs: stable up to stock +100, not
+                // reachable from stock +200.
+                if (f >= sp.StockMhz + 200) { why = "dry run: not reached"; return Outcome.Limit; }
+                if (f > sp.StockMhz + 100) { why = "dry run: simulated failure"; return Outcome.Fail; }
+                return Outcome.Pass;
+            }
+            // A pass only counts if the GPU really ran this clock under real load for the step.
+            if (clocks.Count < 4) { why = "the GPU clock could not be read during the test."; return Outcome.Abort; }
+            if (load < 60) { why = "the test only loaded the GPU to " + load + "% (another app in the way, or, on a laptop, the screen is not driven by the NVIDIA GPU?)."; return Outcome.Abort; }
+            if (liveMhz < f - ColdBelowMhz) { why = string.Format("GPU ran only {0} MHz", liveMhz); return Outcome.Cold; }
+            if (liveMhz < f - ReachToleranceMhz)
+            {
+                string held = Nvml.ReasonText(reasons & ~0x401UL);
+                why = string.Format("GPU only reached {0} MHz at {1} mV{2}", liveMhz, liveMv, held == "none" ? "" : " (held back by " + held + ")");
+                return Outcome.Limit;
+            }
+            // Above the tested voltage the step tests another point of the curve, not this one: stop climbing here.
+            if (liveMv > sp.VoltageMv + VoltSlackMv)
+            {
+                why = string.Format("GPU ran at {0} mV instead of {1} mV", liveMv, sp.VoltageMv);
+                return Outcome.VoltJump;
+            }
+            return Outcome.Pass;
+        }
+
+        // ----- cold check -----
+        // A hot GPU runs up to two clock bins under its curve (ReachToleranceMhz), so a hot pass can prove a little less
+        // than the clock it was asked for. A game started on a cool GPU runs the full clock. So at the end of the scan,
+        // per voltage: cool down with the loads idling (the CUDA reference stays the stock one, and the GPU stays awake,
+        // no 20 s low-clock start), then a short burst at the found clock: light load first (low power, so the GPU
+        // really reaches the full clock), then full load. Pass = zero wrong results AND the measured clock reached the
+        // found clock itself. Not reached even cool = inconclusive (written as such), never a fail.
+
+        /// <summary>False if the scan must end (stopped / aborted).</summary>
+        private bool ColdPhase()
+        {
+            foreach (ScanPoint sp in _plan.Where(p => p.NeedsCold).OrderBy(p => p.VoltageMv).ToList())
+            {
+                if (_stop) return false;
+                Current = sp; Changed_();
+                int tries = 0;
+                while (true)
+                {
+                    if (!ColdWait()) { Record(sp, "STOP", sp.StableMhz, "stopped by user", 0); return false; }
+                    string why; int reached; double held;
+                    Outcome o = ColdBurst(sp, sp.StableMhz, out why, out reached, out held);
+                    if (o == Outcome.Pass)
+                    {
+                        bool got = held >= ColdHoldSeconds;
+                        string hs = held.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " s";
+                        string from = _coldStartC > 0 ? ", started at " + _coldStartC + " °C" : "";
+                        if (!got && ++tries < 2) { Record(sp, "PAUSE", sp.StableMhz, "cold: only " + hs + " at the clock (max " + reached + " MHz" + from + "), repeating", 0); continue; }
+                        Record(sp, got ? "COLDOK" : "COLDNA", sp.StableMhz, got ? "cold: ran " + sp.StableMhz + " MHz for " + hs + " without errors" + from : "cold: only " + hs + " at the clock (max " + reached + " MHz" + from + ")", 0);
+                        break;
+                    }
+                    if (o == Outcome.Stopped) { Record(sp, "STOP", sp.StableMhz, why, 0); return false; }
+                    if (o == Outcome.Abort) { AbortScan(sp, sp.StableMhz, why); return false; }
+                    if (o == Outcome.Dropped)
+                    {
+                        if (++tries >= 2) { AbortScan(sp, sp.StableMhz, "something else keeps resetting the curve (another tuning tool or a mode switch?)."); return false; }
+                        Record(sp, "PAUSE", sp.StableMhz, why + ", cold check repeats", 0); continue;
+                    }
+                    // Fail / FailRestart / Stall: unstable on a cool GPU
+                    int f = sp.StableMhz;
+                    Record(sp, "FAIL", f, "cold: " + why);
+                    Say(string.Format("Cold check: {0} MHz @ {1} mV failed on a cool GPU ({2}). That voltage gets searched again below it.", f, sp.VoltageMv, why));
+                    if (!DryRun) NvCurve.ResetToStock();
+                    string e = RestartLoads(); if (e != null) { _abort = e; _stop = true; return false; }
+                    break;
+                }
+                Changed_();
+            }
+            Current = null;
+            return true;
+        }
+
+        private void Record(ScanPoint sp, string kind, int mhz, string note) { Record(sp, kind, mhz, note, 0); }
+        private int _coldStartC;   // GPU temperature when the current cold burst began (journal note only)
+
+        /// <summary>Stock curve, loads idling, until the GPU is about as cool as at idle (or stops cooling). False = stopped.</summary>
+        private bool ColdWait()
+        {
+            if (!DryRun) NvCurve.ResetToStock();
+            if (_cuda == null || _gl == null || _gl.Closed || _gl.Error != null) { string e = OpenLoads(true); if (e != null) { _abort = e; _stop = true; return false; } }
+            SetLoad(0);
+            StepKind = "COLDWAIT"; StepEnds = DateTime.MinValue;
+            if (DryRun) { Thread.Sleep(1500); return !_stop; }
+            int target = IdleTempC > 0 ? Math.Max(40, Math.Min(ResumeAtC, IdleTempC + 8)) : Math.Min(ResumeAtC, 55);
+            DateTime start = DateTime.Now, lastDrop = start; int best = int.MaxValue;
+            while (!_stop)
+            {
+                Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
+                if (_gl.Closed && _gl.ClosedByUser) { _stop = true; break; }
+                if (s.TempC < best) { best = s.TempC; lastDrop = DateTime.Now; }
+                Say(string.Format("Cold check: letting the GPU cool down, {0} °C (goal {1} °C)…", s.TempC, target));
+                if (s.TempC <= target) break;
+                if ((DateTime.Now - lastDrop).TotalSeconds > 45 || (DateTime.Now - start).TotalSeconds > ColdMaxWaitSeconds) break;   // as cool as it gets here
+                Thread.Sleep(2000);
+            }
+            return !_stop;
+        }
+
+        private Outcome ColdBurst(ScanPoint sp, int f, out string why, out int reached, out double held)
+        {
+            why = ""; reached = 0; held = 0;
+            _coldStartC = DryRun || Live == null ? 0 : Live.TempC;
+            Current = sp; CurrentMhz = f; StepKind = "COLD";
+            Record(sp, "COLD", f, DryRun ? "dry run" : "");
+            Changed_();
+            int probe = -1;
+            if (!DryRun)
+            {
+                // offsets from the curve as it is NOW (cool): the same base Apply / reapply-at-logon work from
+                List<CurvePoint> fresh = NvCurve.Read();
+                if (fresh != null && fresh.Count > 0 && fresh.All(p => p.OffsetMhz == 0)) _stock = fresh;
+                Dictionary<int, int> offsets = Smart.Flatten(_stock, sp.VoltageMv, f, _plan, 0);
+                if (offsets.Count == 0) { why = "no curve point at " + sp.VoltageMv + " mV."; return Outcome.Abort; }
+                bool cap = Smart.Clamp(offsets, _rmin, _rmax);
+                if (!NvCurve.WriteOffsets(offsets, true)) { why = "can't write the curve: " + NvCurve.LastError + "."; return Outcome.Abort; }
+                // Pin the clock at f. Without it the driver sat in P4 through the light half (measured: f first reached
+                // at +13 s, when full load began), and by then the warming GPU had dropped a bin. Pinned, it runs f from
+                // the first second while still cool. If the driver refuses a pin, fall back to the plain cap.
+                string capErr;
+                if (!Nvml.LockClocks(f, f, out capErr) && cap && !Nvml.LockMaxClock(f, out capErr)) { NvCurve.ResetToStock(); why = capErr + "."; return Outcome.Abort; }
+                int want = 0; foreach (KeyValuePair<int, int> kv in offsets) if (Math.Abs(kv.Value) > Math.Abs(want)) { probe = kv.Key; want = kv.Value; }
+            }
+            Interlocked.Exchange(ref _cuda.Mismatches, 0);
+            if (!_cuda.Running) _cuda.Start();
+            int seconds = DryRun ? 3 : ColdBurstSeconds;
+            long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
+            DateTime start = DateTime.Now, glMoved = start, cudaMoved = start;
+            StepEnds = start.AddSeconds(seconds);
+            int tick = 0;
+            while (DateTime.Now < StepEnds)
+            {
+                if (_stop) { why = "stopped by user"; return Outcome.Stopped; }
+                double t = (DateTime.Now - start).TotalSeconds;
+                SetLoad(t < ColdLightSeconds ? 0.35 : 1.0);
+                Thread.Sleep(500); tick++;
+                DateTime now = DateTime.Now;
+                Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
+                bool voltOk = s.VoltageMv <= 0 || s.VoltageMv <= sp.VoltageMv + VoltSlackMv;
+                if (t > 2 && s.CoreMhz > reached && voltOk) reached = s.CoreMhz;
+                if (voltOk && s.CoreMhz >= f - ColdReachMhz) held += 0.5;   // one sample per 500 ms tick
+                if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
+                if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
+                if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
+                if (_gl.Closed)
+                {
+                    if (_gl.ClosedByUser) { _stop = true; why = "load window closed"; return Outcome.Stopped; }
+                    why = "3D load stopped"; return Outcome.Stall;
+                }
+                long l = Interlocked.Read(ref _cuda.Launches); if (l != launches) { launches = l; cudaMoved = now; }
+                long fr = _gl.Frames; if (fr != glFrames) { glFrames = fr; glMoved = now; }
+                if ((now - cudaMoved).TotalSeconds > 8) { why = "GPU stopped responding"; return Outcome.FailRestart; }
+                if ((now - glMoved).TotalSeconds > 8) { why = "3D load froze"; return Outcome.Stall; }
+                if (!DryRun && probe >= 0 && tick % 6 == 0)
+                {
+                    List<CurvePoint> cur = NvCurve.Read();
+                    CurvePoint p = cur == null ? null : cur.FirstOrDefault(q => q.Slot == probe);
+                    if (p != null && p.OffsetMhz == 0)
+                    {
+                        Thread.Sleep(1500);
+                        if (_cuda.LastCudaError != null || Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "driver reset (curve dropped)"; return Outcome.FailRestart; }
+                        why = "curve was reset from outside"; return Outcome.Dropped;
+                    }
+                }
+            }
+            SetLoad(0);
+            if (!DryRun) NvCurve.ResetToStock();
+            if (DryRun) { reached = f; held = seconds; }
+            return Outcome.Pass;
+        }
+
+        private bool CoolDown()
+        {
+            if (!DryRun) NvCurve.ResetToStock();
+            CloseLoads();   // the next step reopens them (on the stock curve)
+            DateTime until = DateTime.Now.AddMinutes(10);
+            while (!_stop && DateTime.Now < until)
+            {
+                Sample s = _nvml.Read(); Live = s;
+                Say("Cooling down: " + s.TempC + " °C (resumes at " + ResumeAtC + " °C)…");
+                if (s.TempC <= ResumeAtC) break;
+                Thread.Sleep(2000);
+            }
+            return !_stop;
+        }
+
+        // ----- loads -----
+        // The donut draws far more power than the CUDA check and the two take turns on the GPU: the check gets a small share
+        // (one ~25 ms run per 100 ms), or the scan would test at much less power than the profile / a heavy game.
+        internal const double CheckShare = 0.2;
+
+        private void SetLoad(double level)
+        {
+            if (_cuda != null) { _cuda.Duty = level * CheckShare; _cuda.Paused = level <= 0; }
+            if (_gl != null) _gl.Intensity = level;
+        }
+
+        /// <summary>Starts CUDA (reference taken now: the curve must be stock) and the 3D window. Null = ok, else why not.</summary>
+        private string OpenLoads(bool retry)
+        {
+            string err = null;
+            for (int attempt = 0; attempt < (retry ? 6 : 1) && !_stop; attempt++)
+            {
+                if (attempt > 0) Thread.Sleep(5000);   // after a driver reset CUDA needs a few seconds to come back
+                CloseLoads();
+                var c = new CudaLoad();
+                if (!c.Open() || !c.Prepare()) { err = "the CUDA load would not start (" + (c.Error ?? c.LastCudaError) + ")."; c.Dispose(); continue; }
+                c.Duty = 1.0; _cuda = c;
+                var g = new GlLoad("Auto-tuner load · closing this window stops the scan"); _gl = g;
+                if (g.Error != null || g.Closed) { err = "the 3D load would not start (" + (g.Error ?? "window closed") + ")."; CloseLoads(); continue; }
+                if (!g.OnNvidia)
+                {
+                    err = "the 3D load is running on \"" + g.Renderer + "\", not the NVIDIA GPU. Desktop: plug the monitor into the NVIDIA card. Laptop: switch to discrete GPU mode, or set this app to the NVIDIA GPU in Windows graphics settings. Then try again.";
+                    CloseLoads(); return err;
+                }
+                err = WarmUp();
+                if (err != null) CloseLoads();
+                return err;
+            }
+            CloseLoads();
+            return err ?? "stopped";
+        }
+
+        /// <summary>
+        /// Runs the loads on the stock curve until the GPU is at its real full-load clock. Measured: for ~20 s after a
+        /// load starts the driver can hold it at a low clock at 99% use; a step taken then would look "power-limited".
+        /// </summary>
+        private string WarmUp()
+        {
+            _cuda.Start(); SetLoad(1.0);
+            int need = (int)(_plan.Max(p => p.StockMhz) * 0.85), good = 0, last = 0;
+            DateTime start = DateTime.Now;
+            while (!_stop && (DateTime.Now - start).TotalSeconds < WarmUpSeconds)
+            {
+                Thread.Sleep(1000);
+                Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s; last = s.CoreMhz;
+                if (_cuda.LastCudaError != null) return "the CUDA load stopped (" + _cuda.LastCudaError + ").";
+                if (_gl.Error != null || _gl.Closed) return "the 3D load stopped.";
+                Say(string.Format("Warming up the GPU before the next test: {0} of about {1} MHz…", s.CoreMhz, need));
+                good = s.CoreMhz >= need ? good + 1 : 0;
+                if (good >= 3) { _journal.Write("WARMUP", 0, last, "took " + (int)(DateTime.Now - start).TotalSeconds + " s"); return null; }
+            }
+            if (_stop) return "stopped";
+            if (DryRun) return null;
+            return string.Format("under full load the GPU stays at {0} MHz instead of about {1} (silent / battery mode, or another app holding it back?).", last, need);
+        }
+
+        private string RestartLoads()
+        {
+            CloseLoads();
+            Thread.Sleep(3000);
+            return OpenLoads(true);
+        }
+
+        private void CloseLoads()
+        {
+            if (_cuda != null) { try { _cuda.Dispose(); } catch { } _cuda = null; }
+            if (_gl != null) { try { _gl.Close(); } catch { } _gl = null; }
+        }
+    }
+}

@@ -1,0 +1,179 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+namespace GpuLab {
+static class Sim {
+    static int bad = 0, runs = 0;
+    static void Fail(string s) { bad++; if (bad < 30) Console.WriteLine("FAIL " + s); }
+    // edge = highest truly stable clock; limit = lowest clock the GPU can't reach (0 = none); confirmEdge = highest clock surviving the long run
+    static int Run(ScanPoint sp, int ceil, int edge, int limit, int confirmEdge, int hint, Journal j, string tag, bool checkSteps) {
+        int steps = 0;
+        while (true) {
+            if (++steps > 300) { Fail(tag + " no convergence"); return steps; }
+            NextStep n = Search.Next(sp, hint, ceil, 0);
+            if (n.Kind == "DONE" || n.Kind == "SKIP") { if (j != null) j.Write(n.Kind, sp.VoltageMv, n.Mhz, n.Note); Search.Apply(sp, n.Kind, n.Mhz, 0); return steps; }
+            int f = n.Mhz;
+            if (f > sp.StockMhz + ceil) Fail(tag + " tested " + f + " above ceiling " + (sp.StockMhz + ceil));
+            if (f % 15 != 0) Fail(tag + " off-bin " + f);
+            if (checkSteps && n.Kind == "TEST" && sp.PassMhz > 0 && f > sp.PassMhz) {
+                int above = sp.PassMhz - sp.StockMhz, jump = f - sp.PassMhz;
+                if (above >= 300 && jump > 15) Fail(tag + " jump " + jump + " at +" + above);
+                else if (above >= 150 && jump > 30) Fail(tag + " jump " + jump + " at +" + above);
+                else if (jump > 60) Fail(tag + " jump " + jump);
+            }
+            if (j != null) j.Write(n.Kind, sp.VoltageMv, f, ""); Search.Apply(sp, n.Kind, f, 0);
+            string r = limit > 0 && f >= limit ? "LIMIT" : f <= (n.Kind == "CONFIRM" ? confirmEdge : edge) ? "PASS" : "FAIL";
+            if (j != null) j.Write(r, sp.VoltageMv, f, r == "PASS" ? "live " + sp.VoltageMv + " mV" : ""); 
+            Search.Apply(sp, r, f, r == "PASS" ? sp.VoltageMv : 0);
+        }
+    }
+    static string Dump(ScanPoint p) { return p.PassMhz + "/" + p.FailMhz + "/" + p.LimitMhz + "/" + p.ConfirmedMhz + "/" + p.StableMhz + "/" + p.State + "/" + p.LiveMv + "/c" + p.ColdMhz + (p.ColdReached ? "r" : "") + "/" + string.Join(",", p.Proofs.Select(q => q.Mv + ":" + q.Mhz)); }
+    // The applied curve (Smart.Flatten): the pick is the top; BELOW it every point gets the clock the scan proved at
+    // that real voltage or lower (minus the margin), never a guess, so a GPU with a lower power limit lands on a tuned
+    // point instead of the stock one.
+    static void CurveShape() {
+        int bad0 = bad;
+        var stock = new List<CurvePoint>();
+        for (int mv = 600, slot = 0; mv <= 1100; mv += 5, slot++) { int f = 800 + (mv - 600) * 5; stock.Add(new CurvePoint { Slot = slot, VoltageMv = mv, FreqMhz = f, OffsetMhz = 0 }); }
+        Func<int, int> stockAt = mv => 800 + (mv - 600) * 5;
+        var plan = Smart.PlanScan(stock, 1010, 150);
+        if (plan.Count != 7 || plan[0].VoltageMv != 860 || plan[6].VoltageMv != 1010) Fail("shape: plan " + plan.Count);
+        if (Smart.PlanScan(stock, 1010, 200).Count != 9) Fail("shape: wider plan " + Smart.PlanScan(stock, 1010, 200).Count);
+        // proofs at REAL voltages (a row often runs a little off its planned voltage)
+        plan[0].Proofs.Add(new Proof { Mv = 855, Mhz = 2640 });
+        plan[2].Proofs.Add(new Proof { Mv = 905, Mhz = 2715 });
+        plan[3].Proofs.Add(new Proof { Mv = 935, Mhz = 2910 });
+        const int margin = 15;
+        foreach (int[] pick in new[] { new[] { 935, 2895 }, new[] { 910, 2700 }, new[] { 860, 2625 }, new[] { 1010, 2895 } }) {
+            int mv = pick[0], mhz = pick[1]; string tag = "shape " + mhz + "@" + mv;
+            Dictionary<int, int> d = Smart.Flatten(stock, mv, mhz, plan, margin);
+            if (d.Count != stock.Count) { Fail(tag + ": points " + d.Count); continue; }
+            int prev = 0;
+            foreach (CurvePoint p in stock) {
+                int t = p.BaseMhz + d[p.Slot];
+                int proven = Smart.ProvenAt(plan, p.VoltageMv);
+                int want = p.VoltageMv >= mv ? mhz : Math.Min(mhz, Math.Max(p.BaseMhz, proven > 0 ? proven - margin : 0));
+                if (t != want) Fail(tag + ": " + p.VoltageMv + " mV got " + t + " want " + want);
+                if (t > mhz) Fail(tag + ": " + p.VoltageMv + " mV above the pick");
+                if (p.VoltageMv < mv && t > p.BaseMhz && t > proven - margin) Fail(tag + ": " + p.VoltageMv + " mV raised past what was proven");
+                if (t < prev) Fail(tag + ": curve goes down at " + p.VoltageMv + " mV");
+                prev = t;
+            }
+        }
+        // the case the shape exists for: max OC applied, card can only afford ~900 mV -> tuned clock, not stock
+        Dictionary<int, int> oc = Smart.Flatten(stock, 935, 2895, plan, margin);
+        Func<int, int> at = mv => { CurvePoint p = stock.First(q => q.VoltageMv == mv); return p.BaseMhz + oc[p.Slot]; };
+        if (at(900) != 2625 || at(900) <= stockAt(900)) Fail("shape: 900 mV under max OC is " + at(900));
+        if (at(910) != 2700) Fail("shape: 910 mV under max OC is " + at(910));
+        if (at(850) != stockAt(850)) Fail("shape: 850 mV (nothing proven) is " + at(850));
+        Console.WriteLine("curve-shape failures " + (bad - bad0));
+    }
+
+    // Cold check at the end of the scan: journal kinds COLD (opens like a TEST), COLDOK / COLDNA (done), FAIL (reopen).
+    static void Cold(string dir) {
+        int bad0 = bad; const int mv = 900, stock = 2400;
+        string jp = Path.Combine(dir, "scan-journal.txt");
+        Func<Journal> fresh = () => { if (File.Exists(jp)) File.Delete(jp); return new Journal(dir, false); };
+        Func<Journal, ScanPoint> replay = jj => { var rp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock }; jj.Replay(new List<ScanPoint> { rp }, false); return rp; };
+        Action<Journal, ScanPoint, string, int> rec = (jj, sp, k, f) => { jj.Write(k, mv, f, ""); Search.Apply(sp, k, f, 0); };
+        // 1: hot result, cold passes
+        { Journal j = fresh(); var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          Run(sp, 300, stock + 150, 0, stock + 150, 0, j, "cold1", false);
+          if (!sp.NeedsCold) Fail("cold1: finished point not due for cold check");
+          int f = sp.StableMhz; rec(j, sp, "COLD", f); rec(j, sp, "COLDOK", f);
+          if (sp.NeedsCold || sp.ColdMhz != f || !sp.ColdReached || sp.State != "done") Fail("cold1: after COLDOK " + Dump(sp));
+          if (Dump(replay(j)) != Dump(sp)) Fail("cold1: replay " + Dump(replay(j)) + " vs " + Dump(sp)); }
+        // 2: cold fails -> point reopened, searched again under the failed clock, then cold-checked again
+        { Journal j = fresh(); var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          Run(sp, 300, stock + 150, 0, stock + 150, 0, j, "cold2", false);
+          int f = sp.StableMhz; rec(j, sp, "COLD", f); rec(j, sp, "FAIL", f);
+          if (sp.Finished || sp.StableMhz != 0 || sp.Proofs.Any(q => q.Mhz >= f)) Fail("cold2: not reopened " + Dump(sp));
+          if (Smart.ProvenAt(new List<ScanPoint> { sp }, mv) >= f) Fail("cold2: failed clock still counts as proven");
+          if (Dump(replay(j)) != Dump(sp)) Fail("cold2: replay after fail " + Dump(replay(j)) + " vs " + Dump(sp));
+          Run(sp, 300, f - 30, 0, f - 30, 0, j, "cold2b", false);   // truly stable only 2 bins lower
+          if (sp.State != "done" || sp.StableMhz >= f || sp.StableMhz != f - 30) Fail("cold2: re-search ended at " + Dump(sp));
+          if (!sp.NeedsCold) Fail("cold2: re-searched point not due for cold check");
+          rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "COLDOK", sp.StableMhz);
+          if (sp.NeedsCold) Fail("cold2: still due");
+          if (Dump(replay(j)) != Dump(sp)) Fail("cold2: final replay " + Dump(replay(j)) + " vs " + Dump(sp)); }
+        // 3: crash during the cold burst -> found on restart as a FAIL, point reopened
+        { Journal j = fresh(); var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          Run(sp, 300, stock + 150, 0, stock + 150, 0, j, "cold3", false);
+          int f = sp.StableMhz; j.Write("COLD", mv, f, "");
+          var rp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          string msg = j.Replay(new List<ScanPoint> { rp }, true);
+          if (msg == null || msg.IndexOf("cold check") < 0) Fail("cold3: crash message " + msg);
+          if (rp.Finished || rp.FailMhz != f || rp.StableMhz != 0) Fail("cold3: crash not a fail " + Dump(rp));
+          if (j.Replay(new List<ScanPoint> { new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock } }, true) != null) Fail("cold3: crash reported twice"); }
+        // 4: an old journal (no cold lines) loads as done + due; 5: not reached = done, not due, not "reached"
+        { Journal j = fresh(); var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          Run(sp, 300, stock + 150, 0, stock + 150, 0, j, "cold4", false);
+          ScanPoint old = replay(j);
+          if (old.State != "done" || !old.NeedsCold || old.ColdMhz != 0) Fail("cold4: old journal " + Dump(old));
+          rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "PAUSE", sp.StableMhz); rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "COLDNA", sp.StableMhz);
+          if (sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNA " + Dump(sp));
+          if (Dump(replay(j)) != Dump(sp)) Fail("cold5: replay " + Dump(replay(j)) + " vs " + Dump(sp));
+          // a later, higher result (raised ceiling) is due again
+          rec(j, sp, "DONE", sp.StableMhz + 15);
+          if (!sp.NeedsCold) Fail("cold5: higher result not due again"); }
+        Console.WriteLine("cold-check failures " + (bad - bad0));
+    }
+
+    static int Main(string[] a) {
+        string dir = a[0]; const int mv = 900;
+        foreach (int stock in new[] { 2010, 2467 })   // on a clock bin, and off one (real curves have both)
+        {
+        int[] ceils = { 0, 150, 300, 450, 600, 1000 };
+        var rnd = new Random(7);
+        foreach (int ceil in ceils)
+            for (int edgeOff = -400; edgeOff <= 1100; edgeOff += 35)
+                foreach (int limOff in new[] { 0, 90, 320, 700 })
+                    foreach (int confDrop in new[] { 0, 15, 45 })
+                        foreach (int hint in new[] { 0, stock + 120, stock + 400 }) {
+                            runs++;
+                            int edge = stock + edgeOff, limit = limOff == 0 ? 0 : stock + limOff, conf = edge - confDrop;
+                            string tag = string.Format("ceil {0} edge {1:+0;-0} lim {2} conf-{3} hint {4}", ceil, edgeOff, limOff, confDrop, hint);
+                            bool journal = runs % 37 == 0; Journal j = null;
+                            if (journal) { string jp = Path.Combine(dir, "scan-journal.txt"); if (File.Exists(jp)) File.Delete(jp); j = new Journal(dir, false); }
+                            var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+                            Run(sp, ceil, edge, limit, conf, hint, j, tag, true);
+                            if (!sp.Finished) Fail(tag + " not finished");
+                            int cap = stock + ceil; if (limit > 0) cap = Math.Min(cap, limit - 1);
+                            if (sp.StableMhz > Math.Min(conf, cap) && sp.StableMhz > 0) Fail(tag + " stable " + sp.StableMhz + " above truth " + Math.Min(conf, cap));
+                            // optimal: within one bin (plus confirm drop back-off) of the best reachable, when that is above the floor
+                            int best = Math.Min(conf, cap) / 15 * 15;
+                            if (best >= stock - 300 + 60 && hint == 0 && sp.StableMhz < best - 15) Fail(tag + " stable " + sp.StableMhz + " but " + best + " was reachable");
+                            if (journal) {
+                                var rp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+                                j.Replay(new List<ScanPoint> { rp }, false);
+                                if (Dump(rp) != Dump(sp)) Fail(tag + " replay differs: " + Dump(rp) + " vs " + Dump(sp));
+                            }
+                        }
+        Console.WriteLine("scenarios " + runs + ", failures " + bad);
+        // ceiling changed after results exist
+        int bad0 = bad;
+        foreach (int edgeOff in new[] { 100, 250, 310, 480, 590, 900 })
+            foreach (int first in new[] { 150, 300, 600 })
+                foreach (int second in new[] { 0, 150, 300, 600, 1000 }) {
+                    if (first == second) continue;
+                    var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+                    int edge = stock + edgeOff; string tag = "edge +" + edgeOff + " ceil " + first + "->" + second;
+                    Run(sp, first, edge, 0, edge, 0, null, tag, true);
+                    int before = sp.StableMhz;
+                    var pts = new List<ScanPoint> { sp };
+                    Smart.Reopen(pts, second);
+                    if (second < first && sp.State != "done") Fail(tag + " reopened by a LOWER ceiling");
+                    if (!sp.Finished) Run(sp, second, edge, 0, edge, 0, null, tag, true);
+                    int want = Math.Min(edge, stock + Math.Max(first, second)) / 15 * 15;
+                    if (sp.StableMhz != want) Fail(tag + " final " + sp.StableMhz + " want " + want + " (before " + before + ")");
+                    if (sp.StableMhz > edge) Fail(tag + " above truth");
+                }
+        Console.WriteLine("ceiling-change failures " + (bad - bad0));
+        }
+        CurveShape();
+        Cold(dir);
+        Console.WriteLine(bad == 0 ? "ALL OK" : "FAILED " + bad);
+        return bad == 0 ? 0 : 1;
+    }
+}}
