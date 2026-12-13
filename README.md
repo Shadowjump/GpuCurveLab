@@ -1,28 +1,92 @@
 # GPU Curve Lab
 
-Undervolt / overclock tool for NVIDIA GPUs on Windows. It measures how your GPU really runs, tests lower voltages
-step by step under an error-checking load, and applies a flat voltage/frequency curve from what it proved stable.
+**Automatic undervolting for NVIDIA RTX GPUs, made for gaming laptops.** It learns how your GPU really runs, tests
+every voltage step by step under an error-checking load, and applies a voltage/frequency curve built only from what
+it proved stable. One small exe, nothing to install, free and open source (GPL-3).
 
-**Experimental. Use at your own risk.** The scan pushes the GPU until it fails; expect driver resets (black screen
-for a few seconds) and, rarely, a frozen PC that needs a hard reset. Tested so far on an RTX 5070 Ti Laptop GPU and
-an RTX 5080 desktop card. Not affiliated with NVIDIA.
+![GPU Curve Lab on an RTX 5070 Ti laptop](docs/screenshots/main-window.png)
+
+*An RTX 5070 Ti Laptop GPU after a scan: the same 2722 MHz at **885 mV instead of 1010 mV**, roughly 23 % less GPU
+power for the same speed (the app's estimate).*
+
+- **Who it's for:** gaming laptops with an NVIDIA RTX GPU (MSI, ASUS, Lenovo, Dell, HP, Razer, Acer, …). On a laptop
+  the GPU's power limit is set by the firmware and can't be raised, so the voltage is the one lever left: less
+  voltage for the same clock means less heat, less fan noise, and more clock inside the same watts. Desktop RTX
+  cards work too.
+- **Which GPUs:** NVIDIA **RTX 20, 30, 40 and 50 series**, laptop and desktop. Tested so far on an RTX 5070 Ti Laptop
+  GPU and an RTX 5080 desktop card; every other model is expected to work but unconfirmed. If your driver doesn't
+  let it read the curve, it says so on the first screen and changes nothing.
+- **Windows 10 / 11 (64-bit)**, the normal NVIDIA driver, administrator rights (writing the curve needs them).
+
+**Experimental. Use at your own risk.** Finding the limit means crossing it: during a scan expect short black
+screens (the NVIDIA driver restarting) and, rarely, a frozen PC that needs a hard reset. The lab is built for that:
+every step is saved before it runs, so it carries on where it stopped. Not affiliated with NVIDIA.
 
 ## Download
 
-One file, nothing to install: get `GpuCurveLab.exe` from [Releases](../../releases/latest) and run it (it asks for
-administrator rights: writing the V/F curve needs them).
+Get **`GpuCurveLab.exe`** from [Releases](../../releases/latest), put it in a folder where it will stay
+(e.g. `C:\Tools\GpuCurveLab`) and run it. That's all: one file, no installer, no other files needed.
 
-- Put it in a folder where it will stay (e.g. `C:\Tools\GpuCurveLab`) **before** ticking "Reapply at startup / wake":
-  the startup task points at that exact file.
-- The exe is not code-signed, so Windows SmartScreen may warn the first time: *More info → Run anyway*. The release
-  lists the file's SHA-256, and the source is all here (builds with the C# compiler that ships with Windows).
-- Needs Windows 10/11 x64 with .NET Framework 4.x (part of Windows) and the normal NVIDIA driver.
+- Windows SmartScreen may warn the first time because the exe is not code-signed: *More info → Run anyway*. The
+  release lists the file's SHA-256, and all the source is here (it builds with the C# compiler that ships with
+  Windows).
+- Keep the exe where it is once you tick **Reapply at startup / wake**: the startup task points at that exact file.
+  (Moved it? Open it once from the new place and it updates the task.)
 
-## Using it with other GPU tools (M-Helper, Afterburner, NVIDIA app)
+📖 **New to this? Read the [User Guide](USER_GUIDE.md)**: every button, what the numbers mean, and what to do when
+something goes wrong.
+
+## Quick start
+
+1. **Laptop:** plug it in, use the most powerful mode your laptop has (e.g. Performance / Extreme), and make sure
+   the NVIDIA GPU is the one that draws (discrete / dGPU mode, or set `GpuCurveLab.exe` to the NVIDIA GPU in
+   Windows *Settings → Display → Graphics*).
+2. **Reset other GPU tuning tools to stock** (Afterburner, the NVIDIA app's auto-tuning, M-Helper's GPU offsets):
+   see [Using it with other GPU tools](#using-it-with-other-gpu-tools).
+3. **Profile my GPU** (about 6 minutes, hands off).
+4. **Start scan** (about 1–1.5 hours on a laptop, longer if it crashes along the way). Stay near the PC the first
+   time. After a black screen or freeze: reopen the app and press **Continue scan**.
+5. Pick a result: **Apply: same speed**, **best efficiency** or **max OC**. Play for a while, then tick
+   **Reapply at startup / wake** so it comes back after every reboot and sleep.
+
+Changed your mind? **Reset to stock** puts the GPU back to factory settings at once.
+
+## What it does
+
+![Auto-tuner results](docs/screenshots/auto-tuner.png)
+
+1. **Learn your GPU.** Runs its own 3D load (light → medium → full, about 6 minutes) and records the clock, voltage,
+   power and temperature your GPU really settles at, and what holds it back (power limit, temperature, voltage).
+   Everything after is planned around these measured numbers, not guesses.
+2. **Auto-tuner.** For every voltage from 200 mV below your full-load voltage up to it, it raises the clock one step
+   at a time and runs a CUDA load whose results are checked bit for bit, plus a 3D load. One wrong bit is a failure,
+   so it catches instability before it turns into a game crash. The best clock at each voltage is then confirmed
+   with a 2-minute run.
+3. **Cold check.** A hot GPU runs a clock step or two under its curve, so a hot test can pass at a little less than
+   it asked for (in one scan it asked for 2970 MHz and ran 2940). A game started on a cool GPU runs the full clock.
+   So at the end every result runs once more on a cooled-down GPU with the clock pinned at the result. It passes only
+   after 8 seconds at that exact clock and voltage with zero wrong results; a result that fails is searched again
+   lower.
+4. **Three curves to choose from**, each with its own Apply button:
+   - **Same speed, less power:** your usual full-load clock at the lowest voltage that held it. The safe default.
+   - **Best efficiency:** the most clock per watt.
+   - **Max OC:** the highest clock that passed, at a lower voltage than stock.
+
+![Curve and profile](docs/screenshots/curve-and-profile.png)
+
+The applied curve is not a single point. Your pick is its top, and below it every point uses the clock the scan
+proved at that voltage (stock where nothing was scanned). So one curve fits every power mode: with fewer watts the
+GPU simply sits on a lower, also-tested point.
+
+**Crash safety.** Each step is written to disk before it runs. If the PC crashes during a step, that clock counts as
+unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds
+of a reapply, so a bad curve can't trap you in a crash loop.
+
+## Using it with other GPU tools
 
 ⚠️ **Only one tool may set the GPU clock.** If another tool writes its clock offsets after the lab applied its curve,
-the lab's curve is **wiped**: the undervolt is gone and nothing tells you. So in every other tool, before you
-profile and for as long as you use the lab's curve:
+the lab's curve is **wiped**: the undervolt is gone and nothing tells you. In every other tool, before you profile
+and for as long as you use the lab's curve:
 
 | In the other tool | Set it to |
 | :--- | :--- |
@@ -32,82 +96,43 @@ profile and for as long as you use the lab's curve:
 | Apply at startup (Afterburner: *Apply overclocking at system startup*; saved profiles) | **off** |
 | Automatic tuning (NVIDIA app *Enable automatic tuning*, Afterburner OC Scanner curve) | **off** |
 
-Fan curves, power modes, RGB, overlays and monitoring are fine: only clock writes conflict.
+Fan curves, performance modes, RGB, overlays and monitoring tools are fine: only clock writes conflict.
 
-**M-Helper** (MSI laptops): v1.0.26 and newer detect the lab. While a lab curve is applied or a scan runs, M-Helper's
-GPU tuning window shows an amber *GPU Curve Lab is controlling this GPU* notice and pauses its offsets, clock limit
-and *Apply on startup* (your saved values are kept). Press **Reset to stock** in the lab to give the GPU back to
-M-Helper. With an older M-Helper, do it by hand: GPU tuning → **Reset**, untick *Apply on startup and after mode
+**[M-Helper](https://github.com/Shadowjump/M-Helper)** (MSI laptops) v1.0.26 and newer detect the lab on their own.
+While a lab curve is applied or a scan runs, M-Helper's GPU window shows an amber notice and pauses its offsets,
+clock limit and *Apply on startup* (your saved values are kept). Press **Reset to stock** in the lab to hand the GPU
+back to M-Helper. With an older M-Helper: GPU window → **Reset**, and untick *Apply on startup and after mode
 changes*.
 
-To go back to the other tool: press **Reset to stock** in the lab and untick **Reapply at startup / wake**.
+![M-Helper steps aside while the lab controls the GPU](docs/screenshots/m-helper-steps-aside.png)
 
-## What it does
-
-1. **Learn your GPU** – runs its own 3D load (light → full, ~6 min) and records the clock, voltage, power and
-   temperature your GPU settles at. Everything after is planned around these measured numbers; nothing is assumed.
-2. **Auto-tuner** – for each voltage from 200 mV below your full-load voltage up to it, finds the highest clock that
-   survives a CUDA load with bit-exact result checks plus a 3D load, then confirms it with a 2-minute run.
-   Progress is journaled before every step, so after a crash it continues where it stopped.
-   **Cold check** (end of the scan): a hot GPU runs one or two clock bins under its curve, so a hot test can pass
-   at a little less than the clock it asked for (e.g. asked 2970 MHz, ran 2940). A game started on a cool GPU runs
-   the full clock. So every result is run once more on a cooled-down GPU (the goal is your own idle temperature + 8 °C,
-   or as cool as your PC gets) with the clock pinned at the result, light load first, then full load. It passes when
-   the GPU spent at least 8 s at that clock and voltage with zero wrong results. A result that fails cold is searched
-   again below it. A scan finished before the cold check existed: press Continue to run just the cold check
-   (1–2 minutes per voltage).
-3. **Curve** – three suggestions from what was proven (same speed / less power, best efficiency, max OC), each with its
-   own Apply button, or your own values. `Reset to stock` undoes it.
-
-"Go up to stock + N MHz" sets how far above the stock clock the scan may go. Default 300; any value is accepted and
-the driver's own range caps it. Above 300 the risk of a hard freeze rises; the scan climbs one clock bin at a time
-up there.
-
-The curve you apply is not one point: your pick is its top, and below it every point uses the clock the scan proved
-at that voltage (stock where nothing was scanned). So one curve fits every power mode: with fewer watts the GPU sits
-on a lower tuned point. "Start N mV below the usual voltage" sets how far down the scan reaches (default and maximum 200); a
-smaller number makes the scan shorter. "Ceiling: stock + N MHz" is how far above stock it may try (default 300).
-
-"Power limit" (percent of the card's default, like the slider in other tuning tools) appears only when the card
-lets its limit be changed; the range is the card's own. Most desktop cards allow it, most laptop GPUs don't (the
-laptop's firmware owns the limit), and then the box is hidden. Set it before profiling: the profile and scan
-depend on it. An undervolt already buys headroom under the same limit: a lower voltage per clock costs less
-power, so a power-limited GPU reaches a higher clock.
-
-"Reapply at startup / wake" creates a scheduled task (`GpuCurveLab Reapply`) that puts the curve (and a changed power limit) back at logon and
-after sleep. Unticking removes the task. If the PC dies within 60 s of a reapply, the reapply switches itself off.
-
-## First run on a GPU nobody tested
-
-1. Open the app. The CURVE card must show "N points, … mV". If it says the curve can't be read, stop: this GPU or
-   driver is not supported, and nothing was changed.
-2. Press **GPU info…** and keep the file; it is what to send if anything looks wrong
-   ([open an issue](../../issues) with it attached; it holds the GPU, driver and curve, no personal data).
-3. **Profile my GPU** (~6 min), then **Start scan** with the default ceiling. Stay near the PC for the first one.
-4. Apply a suggestion, play something for a while, then tick **Reapply at startup / wake**, reboot and check that
-   the CURVE card shows the curve as edited (log: `gpu-reapply.log` in the data folder).
+To go back to another tool: **Reset to stock** in the lab, then untick **Reapply at startup / wake**.
 
 ## Requirements and limits
 
-- Windows 10/11 x64, an NVIDIA GPU with its normal driver, Administrator (the curve write needs it).
-- Expected to work on RTX 20-series and newer, desktop or laptop. It uses undocumented NVAPI calls; if the GPU or
-  driver does not expose the curve, the app says so and changes nothing.
+- Windows 10 / 11 x64 with .NET Framework 4.x (part of Windows), the normal NVIDIA driver, administrator rights.
+- NVIDIA RTX 20 series or newer. It uses the same undocumented NVAPI curve calls as other curve editors; if the
+  GPU or driver doesn't expose the curve, it says so and changes nothing.
 - One NVIDIA GPU per PC. With two or more it refuses.
-- Laptops: plugged in, and the test load must run on the NVIDIA GPU (discrete mode, or set the app to the NVIDIA GPU
-  in Windows graphics settings).
-- Other GPU tuning tools reset to stock first: see [Using it with other GPU tools](#using-it-with-other-gpu-tools-m-helper-afterburner-nvidia-app).
-  A leftover memory offset or clock cap would also end up in the lab's measurements.
-- Results are tied to the physical card. Swap the GPU and the old profile / scan / curve are set aside.
+- Laptops: plugged in, NVIDIA GPU in use (see Quick start).
+- Results belong to the physical card. Swap the GPU and the old profile, scan and curve are set aside.
+- The power estimate ("roughly N % less power") is calculated from voltage and clock, not measured at the wall.
 
-## Data
+## Data and privacy
 
-`%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `gpu-curve.txt`, `power-limit.txt`, `settings.txt`, `gpu-id.txt`,
-`gpu-reapply.log`, `gpu-info.txt`. Delete the folder to start from zero. Nothing is sent anywhere.
+Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `gpu-curve.txt`,
+`power-limit.txt`, `settings.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`. Nothing is sent anywhere.
+Delete the folder to start from zero.
 
-Other tools may read (never write): `gpu-curve.txt` with `mv` > 0 = a lab curve is applied; mutex
+Other tools may read (never write): `gpu-curve.txt` with `mv` > 0 means a lab curve is applied; the mutex
 `Global\GpuCurveLab.Scan` is held while a scan runs.
 
-## Build
+## Reporting a problem
+
+Press **GPU info…** in the app and [open an issue](../../issues) with that file attached. It holds the GPU, driver
+and curve, no personal data. Say what you pressed and what happened.
+
+## Build from source
 
 ```powershell
 .\build.ps1
@@ -119,15 +144,12 @@ Uses the C# compiler that ships with Windows (.NET Framework 4.x); no SDK needed
 .\tests\run.ps1
 ```
 
-Search simulator (no GPU access): thousands of simulated scans checking convergence, the ceiling, step sizes and
-journal replay.
+Search simulator (no GPU access): thousands of simulated scans checking convergence, the ceiling, step sizes, the
+cold check and crash recovery from the journal.
 
-## Command line (debug)
-
-- `--reapply` what the scheduled task runs (no window).
-- `--info` writes the GPU info report (`gpu-info.txt` in the data folder) without opening the window.
-- `--dryscan` whole scan path with simulated results; the curve is never written.
-- `--writetest` proves the curve write path: lowers the top of the curve by 15 MHz, reads back, resets.
+Command line (debug): `--reapply` (what the startup task runs, no window), `--info` (writes the GPU info report),
+`--dryscan` (whole scan with simulated results, the curve is never written), `--writetest` (proves the curve write
+path: lowers the top by 15 MHz, reads back, resets).
 
 ## License
 

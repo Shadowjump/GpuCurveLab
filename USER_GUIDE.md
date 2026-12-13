@@ -1,0 +1,142 @@
+# GPU Curve Lab: User Guide
+
+Plain-language guide to every part of the app. For a short overview see the [README](README.md).
+
+## 1. What undervolting is, in one minute
+
+Your GPU follows a **curve**: for every voltage, the driver knows which clock (MHz) to run. NVIDIA's factory curve
+has a safety margin, so most GPUs can run the same clock at a lower voltage. Lower voltage means less power and
+heat for the same speed.
+
+On a **gaming laptop** this matters more than on a desktop: the GPU's power limit is fixed by the laptop's firmware,
+so when a game hits that limit the GPU slows down. With an undervolt each clock costs fewer watts, so inside the same
+limit you get either the same speed with less heat and fan noise, or more speed.
+
+The catch: how far a GPU can go is different for every single chip, and going too far shows up as crashes. GPU Curve
+Lab finds your chip's limit by testing it, and only uses what it proved.
+
+## 2. Before you start
+
+- **Laptop:** plugged in, in the most powerful mode your laptop has (Performance, Turbo, Extreme…). The NVIDIA GPU
+  must be the one doing the work: switch to discrete / dGPU mode if your laptop has it, or set `GpuCurveLab.exe` to
+  *High performance (NVIDIA)* in Windows *Settings → System → Display → Graphics*. The app tells you if its test
+  load ended up on the wrong GPU.
+- **Other tuning tools back to stock:** core and memory offsets 0, no clock limit, apply-at-startup off, automatic
+  tuning off (Afterburner, the NVIDIA app, M-Helper's GPU window). See the table in the README. Fans, RGB and
+  overlays are fine.
+- **Save your work** in other programs. A scan can freeze the PC.
+- Put `GpuCurveLab.exe` in a folder where it will stay, then run it and accept the administrator prompt.
+
+## 3. The window
+
+![Main window](docs/screenshots/main-window.png)
+
+### Top row: live readings
+**Core** clock, **Voltage**, **Temp**, **Power** (now / limit), **Load**, **Memory** clock and **Limited by**: what
+holds the GPU back right now (power limit, temperature, voltage, or *idle* with the power state, e.g. P0 = full
+speed, P8 = idle).
+
+**Load %** is how busy the GPU is, not how hard it works: a light load that runs in short bursts can still read 98 %.
+Watts and clock are the honest numbers.
+
+### Voltage / frequency chart
+- **stock** (grey dashes): NVIDIA's factory curve for your GPU.
+- **current curve** (blue): what the GPU uses now. After you apply a result it goes flat at the top.
+- **live** (red dot): where the GPU is running this second.
+- **stable (scan)** (green dots): the highest clock the scan proved at each voltage.
+- **usual full load** (orange square): where your GPU settles under a heavy game, from the profile.
+
+### 1. Learn your GPU
+**Profile my GPU** runs the app's own 3D load in a window for about 6 minutes: idle, light, medium, full. The table
+shows the clock, voltage, power and temperature at each level and what held the GPU back. The **Full** row is your
+*usual full load*: the scan is planned around it. Run the profile again if you change the laptop's power mode, the
+power limit or the cooling (e.g. a cooling pad).
+
+### 2. Curve
+- **Flat curve at [mV] → [MHz]** and **Apply**: set your own values. The app tells you whether the scan tested
+  that clock at that voltage before it writes anything.
+- **Reset to stock**: back to NVIDIA's factory curve, immediately.
+- **Re-read**: reads the curve from the GPU again (e.g. after another tool changed it).
+- **GPU info…**: writes a report (GPU, driver, curve, the app's files; no personal data) and opens it. Attach it
+  when you report a problem.
+- **Power limit** (only on cards that allow it, mostly desktops): percent of the card's default. Set it before
+  profiling.
+- **Reapply at startup / wake**: puts your curve back after every reboot and sleep. When the scan has results this
+  tick box sits next to the result buttons instead.
+
+### 3. Auto-tuner
+- **Start scan / Continue scan**: starts, or carries on after a stop or crash.
+- **Stop**: ends the current step cleanly; progress is kept.
+- **Start over**: forgets all scan results and starts from zero (the profile stays).
+- **Ceiling: stock + N MHz**: how far above the stock clock it may try (default 300). Higher values are allowed but
+  raise the risk of a hard freeze; above 300 it climbs one clock step at a time.
+- **Start N mV below the usual voltage**: how far down it scans (default and maximum 200). Smaller = shorter scan.
+
+The **table** has one row per tested voltage:
+
+| State | Meaning |
+| :--- | :--- |
+| testing / confirming | this voltage is being worked on |
+| done | best clock found and confirmed with a 2-minute run |
+| same as lower voltage | a higher voltage didn't give more clock, so it uses the lower one's result |
+| as lower · X needs Y mV | the next clock up only ran at a higher voltage than this one |
+| cold check due | waiting for the cold check |
+| cold ✓ | passed the cold check |
+| cold: not reached | even cool, the GPU didn't stay at the clock long enough to judge (not a failure) |
+
+**Stable MHz** is what passed; **Gain** is how much above stock that is at the same voltage; **MHz per mV** is
+efficiency.
+
+The three **Apply** buttons under the results apply a ready-made curve (you confirm first):
+- **same speed**: your usual full-load clock at the lowest voltage that held it. Best default for laptops.
+- **best efficiency**: the most clock per watt.
+- **max OC**: the highest clock that passed.
+
+The applied one turns green and says *(active)*.
+
+## 4. During a scan
+
+- A window with a moving pattern opens: that's the test load. **Closing it stops the scan.**
+- Fans get loud. That's expected.
+- **Short black screen** (a few seconds): the NVIDIA driver restarted because a clock was too high. The app notices,
+  marks that clock unstable and carries on by itself.
+- **Frozen PC:** hold the power button, start Windows, open the app, press **Continue scan**. The step that was
+  running counts as unstable.
+- **Cold check** at the end: the load goes quiet while the GPU cools, then each result runs for 24 seconds. Fans go
+  quiet and loud in turns.
+- When it says *Scan finished, cold check included*, pick a result.
+
+## 5. After applying
+
+Play your usual games for a while. If a game crashes, freezes or shows glitches (rare, the scan already leaves a
+margin): press **Reset to stock**, then apply a less aggressive result (**same speed** is the safest), or set your own
+values a step lower.
+
+When you're happy, tick **Reapply at startup / wake**. It creates a Windows scheduled task named
+`GpuCurveLab Reapply`. If the PC ever crashes within 60 seconds of a reapply, the reapply switches itself off and you
+start with a stock GPU.
+
+## 6. Questions
+
+**Will this damage my GPU?** It doesn't raise the GPU's maximum voltage; it moves clocks to lower voltages. The usual risk is crashes during
+the scan, not damage. Still: experimental software, your own risk.
+
+**Does it change the power limit or fans?** Fans: no. Power limit: only if you change it yourself, on cards that
+allow it.
+
+**My laptop has a MUX / Advanced Optimus.** Use discrete / dGPU mode for the scan if you can. The applied curve works
+in every mode.
+
+**Do I need to scan again after a driver update?** Usually not. If the curve card shows the curve as stock after an
+update, reapply or reboot. After a big driver change, a new scan doesn't hurt.
+
+**Different power modes on my laptop?** One curve covers them all: with fewer watts the GPU sits on a lower point of
+the same tested curve. Profile in the mode you game in.
+
+**How do I remove it completely?** Untick **Reapply at startup / wake**, press **Reset to stock**, close the app,
+delete `GpuCurveLab.exe` and the folder `C:\ProgramData\GpuCurveLab`.
+
+**It says it can't read the curve.** Your GPU or driver doesn't expose it. Nothing was changed. Send the
+**GPU info…** report in an issue.
+
+**Something else went wrong.** [Open an issue](../../issues) with the **GPU info…** report attached and what you did.
