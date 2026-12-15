@@ -29,7 +29,20 @@ Lab finds your chip's limit by testing it, and only uses what it proved.
 
 ## 3. The window
 
-![Main window](docs/screenshots/main-window.png)
+The lab has two views, switched at the top right (it remembers your choice):
+
+- **Simple** (the default): live clock, temperature and power, then three steps: **1 Learn your GPU**, **2 Find your
+  best settings**, **3 Choose a setting** (three result cards with **Apply**), plus **Reset to stock** and **Reapply at
+  startup / wake**. **Settings** holds the scan options and the safety margin. Important messages (a crash that was
+  cleaned up, reapply switched off) and the update offer open as small windows here.
+- **Advanced**: the full lab described below: chart, profile and scan tables, the manual flat curve, power limit,
+  point editor and memory overclock (beta).
+
+![Simple view](docs/screenshots/simple-view.png)
+
+The rest of this section describes the **Advanced** view.
+
+![Main window, Advanced view](docs/screenshots/main-window.png)
 
 ### Top row: live readings
 **Core** clock, **Voltage**, **Temp**, **Power** (now / limit), **Load**, **Memory** clock and **Limited by**: what
@@ -49,7 +62,7 @@ Watts and clock are the honest numbers.
 - **live** (red dot): where the GPU is running this second.
 - **stable (scan)** (green dots): the highest clock the scan proved at each voltage.
 - **usual full load** (orange square): where your GPU settles under a heavy game, from the profile.
-- **Update card** (lower right, only when there is one): a newer release is out. **Update and restart** downloads it,
+- **Update card** (lower right, only when there is one; in Simple view it opens as a small window): a newer release is out. **Update and restart** downloads it,
   checks it against the release's SHA-256, replaces the exe and reopens the lab; your profile, results and curve stay.
   It waits while a profile or scan runs. **What's new** opens the release page.
 

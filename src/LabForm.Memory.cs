@@ -98,6 +98,7 @@ namespace GpuLab
             }
             ReadCurve(); ReadMemory();
             _lblCurve.Text = crash + (back ? " Your applied settings were put back." : "");
+            SimpleNotice(_lblCurve.Text);   // Simple view has no curve card: say it in a box
         }
 
         /// <summary>Called by the main timer (every 0.5 s): refresh the row now and then, and the window while it is open.</summary>

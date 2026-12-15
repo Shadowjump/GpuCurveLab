@@ -11,9 +11,10 @@ namespace GpuLab
 {
     internal sealed partial class LabForm : Form
     {
-        static readonly Color Bg = Color.FromArgb(18, 18, 22), Card = Color.FromArgb(28, 28, 34), Line = Color.FromArgb(48, 48, 58),
-            Txt = Color.FromArgb(230, 230, 235), Dim = Color.FromArgb(140, 140, 150), Accent = Color.FromArgb(225, 29, 72),
-            Good = Color.FromArgb(52, 199, 89), Warn = Color.FromArgb(255, 176, 32), Blue = Color.FromArgb(64, 156, 255);
+        // A calm, high-contrast palette (soft surfaces, bright secondary text).
+        static readonly Color Bg = Color.FromArgb(13, 15, 20), Card = Color.FromArgb(23, 26, 33), Line = Color.FromArgb(44, 49, 62),
+            Txt = Color.FromArgb(236, 238, 242), Dim = Color.FromArgb(152, 158, 171), Accent = Color.FromArgb(225, 29, 72),
+            Good = Color.FromArgb(48, 209, 88), Warn = Color.FromArgb(255, 176, 32), Blue = Color.FromArgb(64, 156, 255);
 
         private readonly Nvml _nvml = new Nvml();
         private readonly Timer _timer = new Timer { Interval = 500 };
@@ -21,6 +22,7 @@ namespace GpuLab
         private CheckBox _chkAuto, _chkAuto2;
         private bool _autoInScan;   // the reapply tick box shows next to the results (its twin), not in the curve card
         private string _savedNote = "";
+        private bool _chkBusy;
         private readonly string _dir = LabPaths.Dir;
         private Journal _journal;
 
@@ -43,7 +45,7 @@ namespace GpuLab
         private bool _scanWasRunning, _profWasRunning;
         private Tray _tray;
         private static readonly Font ChartFont = new Font("Segoe UI", 10f), ChartBold = new Font("Segoe UI", 10f, FontStyle.Bold), HeaderFont = new Font("Segoe UI", 9f, FontStyle.Bold);
-        private static readonly Color Hover = Color.FromArgb(62, 62, 74), AccentHover = Color.FromArgb(240, 60, 98);
+        private static readonly Color Hover = Color.FromArgb(60, 66, 82), AccentHover = Color.FromArgb(240, 60, 98);
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
         [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
@@ -72,6 +74,7 @@ namespace GpuLab
             set(c, EventArgs.Empty);
             c.SizeChanged += set;
         }
+        private const string ScanIdleText = "Tests voltages below your usual full-load voltage, raising the clock step by step under an error-checking load. Progress is saved before each step, so after a crash it carries on from there.";
         private readonly bool _dry = Array.IndexOf(Environment.GetCommandLineArgs(), "--dryscan") > 0;
         private NumericUpDown _numMv, _numMhz, _numMax;
         private Label _lblMax, _lblMaxUnit, _lblPl, _lblPlUnit, _lblBelow, _lblBelowUnit;
@@ -85,7 +88,6 @@ namespace GpuLab
         private int _rangeMin, _rangeMax;                             // the driver's own core offset range (0,0 = unknown)
         private int _pauseC = 80;                                     // this GPU's "getting too hot" point
         private string _blocked, _gpuNote;
-        private bool _chkBusy;
         private Panel _cardProf, _cardCurve, _cardScan;
         private Label _lblProfNote, _lblFlat, _lblMvArrow, _lblMhzUnit, _lblUndo;
         private Button _btnRead, _btnInfo;
@@ -106,6 +108,8 @@ namespace GpuLab
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;     // layout is in 96-dpi pixels; scale it with the screen like the fonts
             BuildUi();
+            foreach (Control c in Controls) _advControls.Add(c);   // everything so far is the Advanced view
+            BuildSimple();
             ResumeLayout(false);
             _timer.Tick += delegate { Tick(); };
             Load += delegate
@@ -123,8 +127,10 @@ namespace GpuLab
                     foreach (Control c in card.Controls)
                         if (c is Label && !c.AutoSize && c.Right > card.ClientSize.Width - 8) c.Width = card.ClientSize.Width - 8 - c.Left;
                 Relayout();
+                _advClient = ClientSize; _advMin = MinimumSize;
+                ApplyView();
             };
-            Shown += delegate { ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RecoverMemoryCrash(); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) _lblCurve.Text = "Reapply was switched off: " + _savedNote; _timer.Start();
+            Shown += delegate { ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RecoverMemoryCrash(); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) { _lblCurve.Text = "Reapply was switched off: " + _savedNote; SimpleNotice("Reapply at startup / wake was switched off: " + _savedNote); } _timer.Start();
                 InitPower(); Relayout();
                 if (_gpuNote != null) _lblScan.Text = _gpuNote;
                 if (_blocked != null) { _lblCurve.Text = _blocked; _lblScan.Text = _blocked; }
@@ -185,16 +191,20 @@ namespace GpuLab
             int x = 12;
             for (int i = 0; i < tiles.Length; i++)
             {
-                int w = i == tiles.Length - 1 ? 304 : tiles[i] == "Power" || tiles[i] == "Memory" ? 170 : 132;
+                // 4-digit clocks and voltages need the room ("2722 MHz" was cut to "2722 M…"); temp and load stay short
+                int w = i == tiles.Length - 1 ? 200 : tiles[i] == "Power" || tiles[i] == "Memory" ? 150
+                      : tiles[i] == "Core" ? 146 : tiles[i] == "Voltage" ? 134 : tiles[i] == "Temp" ? 100 : 92;
                 var p = new Panel { Location = new Point(x, 12), Size = new Size(w, 68), BackColor = Card };
                 var head = new Label { Text = tiles[i].ToUpperInvariant(), ForeColor = Dim, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true };
                 p.Controls.Add(head); _tileHead[tiles[i]] = head;
                 var v = new Label { Text = "—", ForeColor = Txt, Font = new Font("Segoe UI Semibold", i == tiles.Length - 1 ? 11f : 16f), Location = new Point(9, 30), Size = new Size(w - 14, 34), AutoEllipsis = true };
-                p.Controls.Add(v); _tile[tiles[i]] = v; Controls.Add(p); Round(p, 8); x += w + 8;
+                p.Controls.Add(v); _tile[tiles[i]] = v; Controls.Add(p); Round(p, 12); x += w + 8;
             }
 
+            var view = ViewSwitch(new Point(x, 12), new Size(1228 - x, 68)); Controls.Add(view);
+
             _chart = new Panel { Location = new Point(12, 92), Size = new Size(700, 416), BackColor = Card };
-            Round(_chart, 8);
+            Round(_chart, 12);
             typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(_chart, true, null);
             _chart.Paint += PaintChart;
             Controls.Add(_chart);
@@ -324,7 +334,7 @@ namespace GpuLab
             _chkAuto2.CheckedChanged += delegate { if (_chkAuto.Checked != _chkAuto2.Checked) _chkAuto.Checked = _chkAuto2.Checked; };
             _chkAuto.CheckedChanged += delegate { if (_chkAuto2.Checked != _chkAuto.Checked) _chkAuto2.Checked = _chkAuto.Checked; };
             scan.Controls.Add(_chkAuto2);
-            _lblScan = Note("Tests voltages below your usual full-load voltage, raising the clock step by step under an error-checking load. Progress is saved before each step, so after a crash it carries on from there.", new Point(586, 66), 610, 50);
+            _lblScan = Note(ScanIdleText, new Point(586, 66), 610, 50);
             scan.Controls.Add(_lblScan);
             // The status line holds two lines; a longer message is cut with "…", so the full text is also a tooltip.
             var scanTip = new ToolTip { AutoPopDelay = 30000 };
@@ -400,7 +410,9 @@ namespace GpuLab
                 if (_cardScan.Top != scanTop)
                 {
                     _cardScan.Top = scanTop;
-                    ClientSize = new Size(ClientSize.Width, Math.Max(_clientH0, scanTop + _cardScan.Height + (_clientH0 - _scanTop0 - _cardScan.Height)));
+                    int h = Math.Max(_clientH0, scanTop + _cardScan.Height + (_clientH0 - _scanTop0 - _cardScan.Height));
+                    if (_advanced) ClientSize = new Size(ClientSize.Width, h);
+                    _advClient = new Size(_advClient.Width, h);   // what Advanced comes back to after Simple (both views)
                 }
             }
 
@@ -466,7 +478,7 @@ namespace GpuLab
         {
             var p = new Panel { Location = at, Size = size, BackColor = Card };
             p.Controls.Add(new Label { Text = title, ForeColor = Dim, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Location = new Point(12, 8), AutoSize = true });
-            Controls.Add(p); Round(p, 8); return p;
+            Controls.Add(p); Round(p, 12); return p;
         }
         private Label Note(string t, Point at, int w, int h) { return new Label { Text = t, ForeColor = Dim, Location = at, Size = new Size(w, h), AutoEllipsis = true }; }
         private Button Btn(string t, Point at, int w, Color c)
@@ -485,7 +497,7 @@ namespace GpuLab
                 TextRenderer.DrawText(e.Graphics, b.Text, b.Font, b.ClientRectangle, Dim,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
             };
-            Round(b, 6);
+            Round(b, 8);
             return b;
         }
         private NumericUpDown Num(Point at, int min, int max, int v)
@@ -541,7 +553,7 @@ namespace GpuLab
             _updClose = new Label { Text = "✕", Location = new Point(334, 8), Size = new Size(20, 20), ForeColor = Dim, TextAlign = ContentAlignment.MiddleCenter, Cursor = Cursors.Hand };
             _updClose.MouseEnter += delegate { _updClose.ForeColor = Txt; };
             _updClose.MouseLeave += delegate { _updClose.ForeColor = Dim; };
-            _updClose.Click += delegate { if (!_updWorking) _updCard.Visible = false; };
+            _updClose.Click += delegate { if (!_updWorking) { _updOn = false; PlaceUpdCard(); } };
             _updText = new Label { Location = new Point(18, 35), Size = new Size(332, 34), ForeColor = Dim, AutoEllipsis = true };
             _updGo = Btn("Update and restart", new Point(18, 72), 150, Accent);
             _updGo.Click += delegate { RunUpdate(); };
@@ -558,6 +570,9 @@ namespace GpuLab
             _updBar = new Panel { Location = new Point(0, 0), Size = new Size(0, 6), BackColor = Accent };
             _updTrack.Controls.Add(_updBar);
             _updCard.Controls.AddRange(new Control[] { _updStripe, _updTitle, _updClose, _updText, _updGo, _updNotes, _updTrack });
+            // the buttons over the text label (scaled, its box reaches their rounded top and cut it flat); no keyboard
+            // focus, or its white focus frame shows on "Update and restart" when the card opens in its own window
+            foreach (Button b in new[] { _updGo, _updNotes }) { b.BringToFront(); b.TabStop = false; }
             Round(_updCard, 8);
             _chart.Controls.Add(_updCard);
         }
@@ -597,7 +612,7 @@ namespace GpuLab
             if (_updHide != null) { _updHide.Stop(); _updHide = null; }
             _updStripe.BackColor = stripe; _updTitle.Text = title; _updText.Text = text; _updText.ForeColor = Dim;
             _updTrack.Visible = false; _updClose.Visible = true;
-            _updCard.Visible = true; _updCard.BringToFront();
+            _updOn = true; PlaceUpdCard();
         }
 
         private void OfferUpdate(UpdateInfo u)
@@ -613,7 +628,7 @@ namespace GpuLab
         /// <summary>Called every tick: no update while a profile or scan runs (the restart would cut it off).</summary>
         private void RefreshUpdateCard()
         {
-            if (_upd == null || !_updCard.Visible || _updWorking || _updStripe.BackColor != Accent) return;
+            if (_upd == null || !_updOn || _updWorking || _updStripe.BackColor != Accent) return;
             bool busy = LabBusy;
             _updGo.Enabled = !busy;
             string t = busy ? "Finish or stop the profile / scan first, then update."
@@ -626,7 +641,7 @@ namespace GpuLab
             ShowUpdCard(Good, "Updated to " + Updater.Text(Updater.Current), "Was " + from + ". Your profile, scan results and curve are kept.");
             _updGo.Visible = false; _updNotes.Visible = true; _updNotes.Left = _updGo.Left;
             _updHide = new Timer { Interval = 20000 };
-            _updHide.Tick += delegate { if (_updHide != null) _updHide.Stop(); if (_updStripe.BackColor == Good) _updCard.Visible = false; };
+            _updHide.Tick += delegate { if (_updHide != null) _updHide.Stop(); if (_updStripe.BackColor == Good) { _updOn = false; PlaceUpdCard(); } };
             _updHide.Start();
         }
 
@@ -724,6 +739,7 @@ namespace GpuLab
                         : profiling ? string.Format("Profiling · {0} MHz · {1} °C", s.CoreMhz, s.TempC)
                         : string.Format("{0} · {1} MHz · {2} °C · {3:F0} W", LabPaths.AppName, s.CoreMhz, s.TempC, s.PowerW));
             _chart.Invalidate();
+            SimpleTick(s);
         }
 
         // ---------------- curve ----------------

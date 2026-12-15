@@ -4,10 +4,13 @@
 every voltage step by step under an error-checking load, and applies a voltage/frequency curve built only from what
 it proved stable. One small exe, nothing to install, free and open source (GPL-3).
 
-![GPU Curve Lab on an RTX 5070 Ti laptop](docs/screenshots/main-window.png)
+![GPU Curve Lab on an RTX 5070 Ti laptop](docs/screenshots/simple-view.png)
 
 *An RTX 5070 Ti Laptop GPU after a scan: the same 2722 MHz at **885 mV instead of 1010 mV**, roughly 23 % less GPU
 power for the same speed (the app's estimate).*
+
+It opens in the **Simple** view: three steps and three results to pick from. **Advanced** (top right) is the full lab:
+the chart, the tables, the manual flat curve, power limit, the point editor and memory overclock.
 
 - **Who it's for:** gaming laptops with an NVIDIA RTX GPU (MSI, ASUS, Lenovo, Dell, HP, Razer, Acer, …). On a laptop
   the GPU's power limit is set by the firmware and can't be raised, so the voltage is the one lever left: less
@@ -33,7 +36,7 @@ Get **`GpuCurveLab.exe`** from [Releases](../../releases/latest), put it in a fo
 - Keep the exe where it is once you tick **Reapply at startup / wake**: the startup task points at that exact file.
   (Moved it? Open it once from the new place and it updates the task.)
 - Updates (0.2.1+): at start the lab checks this page's latest release. When there is a newer one, a card in the
-  chart offers **Update and restart**: it downloads the exe, checks its SHA-256 against the release, swaps it in
+  chart (Advanced) or a small window over the lab (Simple) offers **Update and restart**: it downloads the exe, checks its SHA-256 against the release, swaps it in
   place and reopens. Nothing installs without that click, and not while a profile or scan runs. Your profile,
   results and curve are kept. Start it with `--noupdate` to skip the check.
 
@@ -47,11 +50,12 @@ something goes wrong.
    Windows *Settings → Display → Graphics*).
 2. **Reset other GPU tuning tools to stock** (Afterburner, the NVIDIA app's auto-tuning, M-Helper's GPU offsets):
    see [Using it with other GPU tools](#using-it-with-other-gpu-tools).
-3. **Profile my GPU** (about 6 minutes, hands off).
-4. **Start scan** (about 1–1.5 hours on a laptop, longer if it crashes along the way). Stay near the PC the first
-   time. After a black screen or freeze: reopen the app and press **Continue scan**.
-5. Pick a result: **Apply: same speed**, **best efficiency** or **max OC**. Play for a while, then tick
-   **Reapply at startup / wake** so it comes back after every reboot and sleep.
+3. Step 1, **Profile my GPU** (about 6 minutes, hands off).
+4. Step 2, **Start scan** (about 1–1.5 hours on a laptop, longer if it crashes along the way). Stay near the PC the
+   first time. After a black screen or freeze: reopen the app and press **Continue scan**.
+5. Step 3, pick a result: **Same speed, less power**, **Best efficiency** or **Most performance** (in Advanced:
+   **Apply: same speed / best efficiency / max OC**). Play for a while, then tick **Reapply at startup / wake** so it
+   comes back after every reboot and sleep.
 
 Changed your mind? **Reset to stock** puts the GPU back to factory settings at once.
 
@@ -144,7 +148,7 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 ## Data and privacy
 
 Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `mem-journal.txt`, `gpu-curve.txt`,
-`power-limit.txt`, `settings.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `flat-load.txt` (laptops).
+`power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `flat-load.txt` (laptops).
 Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
 `--noupdate` to skip the check.
