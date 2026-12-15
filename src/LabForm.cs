@@ -110,7 +110,7 @@ namespace GpuLab
             _timer.Tick += delegate { Tick(); };
             Load += delegate
             {
-                _scanTop0 = _cardScan.Top; _clientH0 = ClientSize.Height;   // scaled by now: Relayout compares against these
+                _scanTop0 = _cardScan.Top; _clientH0 = ClientSize.Height; _curveH0 = _cardCurve.Height;   // scaled by now: Relayout compares against these
                 // After DPI scaling: ListView columns don't scale, and wrapped notes must stay inside their card.
                 foreach (ListView lv in new[] { _lvPhases, _lvScan })
                 {
@@ -373,8 +373,11 @@ namespace GpuLab
             int right = _cardCurve.ClientSize.Width - pad, bottom = y;
             var groups = new List<Control[]> { new Control[] { _btnMem, _lblMem } };
             if (_plDefaultMw > 0) groups.Add(new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl });
-            groups.Add(_chkPoints.Checked ? new Control[] { _chkPoints, _btnPoints } : new Control[] { _chkPoints });
-            if (!_autoInScan) groups.Add(new Control[] { _chkAuto });   // hidden while its twin sits next to the results
+            // The reapply tick box moves next to the results once there are some (its twin, _chkAuto2); the point editor,
+            // useful only on scan results, takes its place then. Same row count as before the editor existed.
+            if (_autoInScan) groups.Add(_chkPoints.Checked ? new Control[] { _chkPoints, _btnPoints } : new Control[] { _chkPoints });
+            else groups.Add(new Control[] { _chkAuto });
+            _chkPoints.Visible = _autoInScan; _btnPoints.Visible = _autoInScan && _chkPoints.Checked;
             foreach (Control[] grp in groups)
             {
                 int wgrp = grp.Sum(c => c.Width) + gap / 2 * (grp.Length - 1);
@@ -387,7 +390,7 @@ namespace GpuLab
                 }
                 x += gap * 2;
             }
-            _cardCurve.Height = Math.Max(_cardCurve.Height, bottom + pad);
+            _cardCurve.Height = Math.Max(_curveH0 > 0 ? _curveH0 : _cardCurve.Height, bottom + pad);   // shrinks back to the design height when a row goes away
             // A taller curve card (wrapped text, the power-limit row, large text scaling) pushes the scan card down and the
             // window grows with it, instead of the two cards overlapping (audit N-10).
             // Only once the window is scaled (_scanTop0 is taken in Load), and only for a real overlap.
@@ -427,7 +430,7 @@ namespace GpuLab
             FitReco();
         }
 
-        private int _scanTop0, _clientH0;   // scan card top and window height as designed, after DPI scaling
+        private int _scanTop0, _clientH0, _curveH0;   // scan card top and window height as designed, after DPI scaling
 
         /// <summary>The tick box next to the result buttons stays inside the card: a wide active button ("✓ best
         /// efficiency (active)") at large text scaling leaves less room, so the label gets shorter (audit N-10).</summary>
@@ -819,7 +822,7 @@ namespace GpuLab
             SavedCurve saved = CurveStore.Load();
             SortedDictionary<int, int> lowered = KeptLowered(saved, at.VoltageMv);
             string under = string.Format("Under {0} mV: what the scan proved minus the {1} MHz margin, or stock.{2}", at.VoltageMv, _margin,
-                lowered.Count > 0 ? " " + lowered.Count + " point(s) you lowered by hand stay lowered (Edit points… changes them)." : "");
+                lowered.Count > 0 ? " " + lowered.Count + " point(s) you lowered by hand stay lowered (Point editor → Edit… changes them)." : "");
             string risk = over <= 0 ? "That is at or under the stock clock for this voltage, so it only caps the GPU."
                 : tested ? "TESTED: the auto-tuner ran this clock for 2 minutes at this voltage (or a lower one)."
                 : "NOT TESTED by the auto-tuner. Too low a voltage for the clock can crash games or the driver (screen goes black for a few seconds).";

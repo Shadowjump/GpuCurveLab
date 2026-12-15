@@ -72,7 +72,7 @@ frame-rate cap and profile again.
 - **margin [MHz]** (safety margin, default 15 = one clock step): applied clocks sit this far under what the scan's
   2-minute runs proved, at every voltage. If a game crashes on the applied curve, raise it to 30 or 45 and apply
   again. It changes the three recommendations and the next Apply; the curve already applied keeps its own margin.
-- **Point editor** (off by default): adds **Edit points…**, a list of every point under the flat voltage with its
+- **Point editor** (off by default; shown once the scan has results, where the reapply tick box was): adds **Edit…**, a list of every point under the flat voltage with its
   stock clock, what the scan proved and what the lab curve gives it. Pick a point and pull it **down**: never above
   the lab curve, so nothing untested is added. A lowered point also caps the points under it. Use it when one
   voltage crashes in a game while the rest is fine. Lowered points stay with the curve (reboot, wake, memory scan)

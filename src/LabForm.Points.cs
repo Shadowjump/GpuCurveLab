@@ -47,14 +47,13 @@ namespace GpuLab
             _chkPoints = new CheckBox { Text = "Point editor", Checked = LabSettings.LoadPointEditor(), AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Location = new Point(12, 190) };
             tip.SetToolTip(_chkPoints, "Lets you pull single points of the applied curve down by hand (never above what the scan proved).\n" +
                 "Use it when one voltage crashes in a game while the rest is fine. Off: the lab curve is used as it is.");
-            _btnPoints = Btn("Edit points…", new Point(130, 186), 100, Line);
-            _btnPoints.Visible = _chkPoints.Checked;
+            _btnPoints = Btn("Edit…", new Point(130, 186), 60, Line);
+            _btnPoints.Visible = false; _chkPoints.Visible = false;   // Relayout shows them once the scan has results
             _btnPoints.Click += delegate { ShowPointEditor(); };
             _chkPoints.CheckedChanged += delegate
             {
                 LabSettings.SavePointEditor(_chkPoints.Checked);
-                _btnPoints.Visible = _chkPoints.Checked;
-                Relayout();
+                Relayout();   // shows / hides "Edit…"
             };
             foreach (Control c in new Control[] { _lblMargin, _numMargin, _lblMarginUnit, _chkPoints, _btnPoints }) card.Controls.Add(c);
 
@@ -173,7 +172,7 @@ namespace GpuLab
                     CurvePoint p = current();
                     num.Visible = set.Visible = back.Visible = unit.Visible = p != null;
                     if (p == null) { sel.Text = "Select a point to lower it."; return; }
-                    int a = autoAt(p), lo = Math.Max(1, Math.Min(a, p.BaseMhz + (_rangeMin < 0 ? _rangeMin : -1000)));
+                    int a = autoAt(p), lo = Math.Max(1, Math.Min(a, Math.Max(p.BaseMhz - 300, p.BaseMhz + (_rangeMin < 0 ? _rangeMin : -1000))));   // floor: 300 MHz under stock (it also caps every point under it)
                     num.Minimum = lo; num.Maximum = a;
                     int v; num.Value = edits.TryGetValue(p.VoltageMv, out v) ? Math.Max(lo, Math.Min(a, v)) : a;
                     sel.Text = string.Format("{0} mV: at most {1} MHz", p.VoltageMv, a);
