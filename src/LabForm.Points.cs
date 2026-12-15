@@ -25,6 +25,15 @@ namespace GpuLab
         /// <summary>The safety margin for the recommendations and the next Apply (an applied curve keeps its own).</summary>
         private int MarginMhz { get { return _margin; } }
 
+        /// <summary>True when applying p would write the curve that is applied now: the same flat point, the same margin,
+        /// and the same hand-lowered points (an Apply keeps them only while the Point editor is on). A raised margin
+        /// thus turns "✓ active" back into "Apply".</summary>
+        private bool IsApplied(Smart.Pick p, SavedCurve on)
+        {
+            return p != null && on != null && on.Mv == p.Mv && on.Mhz == p.Mhz && on.Margin == _margin
+                && (on.Lowered.Count == 0 || (_chkPoints != null && _chkPoints.Checked));
+        }
+
         private void BuildPointsControls(Panel card)
         {
             _lblMargin = Note("margin", new Point(320, 88), 50, 20); _lblMargin.AutoSize = true;
@@ -53,6 +62,7 @@ namespace GpuLab
             _chkPoints.CheckedChanged += delegate
             {
                 LabSettings.SavePointEditor(_chkPoints.Checked);
+                if (_scan == null || !_scan.Running) RefreshScanList();   // the "applied" marks depend on it (IsApplied)
                 Relayout();   // shows / hides "Edit…"
             };
             foreach (Control c in new Control[] { _lblMargin, _numMargin, _lblMarginUnit, _chkPoints, _btnPoints }) card.Controls.Add(c);
@@ -78,12 +88,21 @@ namespace GpuLab
         /// save it for the startup / wake reapply and start the crash-guard window.</summary>
         private bool ApplyCurve(SavedCurve want, IWin32Window owner)
         {
+            // The crash-guard marker goes to disk BEFORE the curve (like the reapply and the memory Apply): a PC that
+            // freezes during the write then counts against this curve at the next start. A failed write puts the
+            // previous file back.
+            SavedCurve prev = CurveStore.Load();
+            want.Auto = _chkAuto.Checked; want.Pending = true; want.Note = "";
+            if (!CurveStore.Save(want)) { MessageBox.Show(owner, "Could not write gpu-curve.txt (the crash guard needs it).\n\nNothing was applied.", "Apply curve"); return false; }
             string problem;
             bool ok = CurveApply.Write(want, _plan, out problem);
             ReadCurve();
-            if (!ok) { MessageBox.Show(owner, "Could not apply: " + problem + ".\n\nNothing was applied: the curve is stock.", "Apply curve"); return false; }
-            want.Auto = _chkAuto.Checked; want.Pending = true; want.Note = "";
-            CurveStore.Save(want);
+            if (!ok)
+            {
+                prev.Pending = false; CurveStore.Save(prev);
+                MessageBox.Show(owner, "Could not apply: " + problem + ".\n\nNothing was applied: the curve is stock.", "Apply curve");
+                return false;
+            }
             _guard.Stop(); _guard.Start();
             CurvePoint at = _curve == null ? null : Smart.Anchor(_curve, want.Mv);
             _lblCurve.Text = string.Format("Applied {0} MHz @ {1} mV, margin {2} MHz{3}.{4}", want.Mhz, at != null ? at.VoltageMv : want.Mv, want.Margin,
@@ -162,9 +181,18 @@ namespace GpuLab
                     lv.EndUpdate();
                     if (keep >= 0 && keep < lv.Items.Count) { lv.Items[keep].Selected = true; }
                     if (top > 0 && top < lv.Items.Count) lv.TopItem = lv.Items[top];
+                    clear.Enabled = edits.Count > 0;
                     int n = edits.Count, capped = rows.Count(p => p.BaseMhz + eff[p.Slot] < autoAt(p));
                     status.Text = n == 0 ? "Nothing lowered: Apply writes the lab curve as it is." :
                         string.Format("{0} point(s) set by you, {1} point(s) lower than the lab curve in all. Lower clocks cost a little speed at those voltages, never stability.", n, capped);
+                };
+                // the box and its buttons follow the label (a long label at large text scaling would run under them)
+                int num0 = 0;
+                Action place = () =>
+                {
+                    int g = sel.Height / 2;
+                    num.Left = Math.Max(num0, sel.Right + g); unit.Left = num.Right + g / 2;
+                    set.Left = unit.Right + g; back.Left = set.Right + g / 2;
                 };
                 Func<CurvePoint> current = () => lv.SelectedIndices.Count > 0 ? rows[lv.SelectedIndices[0]] : null;
                 lv.SelectedIndexChanged += delegate
@@ -173,9 +201,10 @@ namespace GpuLab
                     num.Visible = set.Visible = back.Visible = unit.Visible = p != null;
                     if (p == null) { sel.Text = "Select a point to lower it."; return; }
                     int a = autoAt(p), lo = Math.Max(1, Math.Min(a, Math.Max(p.BaseMhz - 300, p.BaseMhz + (_rangeMin < 0 ? _rangeMin : -1000))));   // floor: 300 MHz under stock (it also caps every point under it)
-                    num.Minimum = lo; num.Maximum = a;
+                    SetRange(num, lo, a);
                     int v; num.Value = edits.TryGetValue(p.VoltageMv, out v) ? Math.Max(lo, Math.Min(a, v)) : a;
                     sel.Text = string.Format("{0} mV: at most {1} MHz", p.VoltageMv, a);
+                    place();
                     back.Enabled = edits.ContainsKey(p.VoltageMv);
                 };
                 set.Click += delegate
@@ -203,7 +232,8 @@ namespace GpuLab
                     // (ClientSize already leaves out the scroll bar; the last column takes the rest, or the header shows a white gap)
                     int[] share = { 16, 16, 20, 20 }; int cw = lv.ClientSize.Width, used = 0;
                     for (int i = 0; i < share.Length; i++) { lv.Columns[i].Width = cw * share[i] / 100; used += lv.Columns[i].Width; }
-                    lv.Columns[share.Length].Width = Math.Max(60, cw - used - 1);
+                    lv.Columns[share.Length].Width = Math.Max(60, cw - used);
+                    num0 = num.Left;   // scaled by now
                     fill();
                     if (debugShot)
                     {

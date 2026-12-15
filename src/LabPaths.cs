@@ -23,7 +23,7 @@ namespace GpuLab
             }
         }
 
-        private static readonly string[] PerGpuFiles = { "profile.txt", "scan-journal.txt", "scan-journal-dry.txt", "gpu-curve.txt", "power-limit.txt", "load-mix.txt", "flat-load.txt" };
+        private static readonly string[] PerGpuFiles = { "profile.txt", "scan-journal.txt", "scan-journal-dry.txt", "gpu-curve.txt", "power-limit.txt", "load-mix.txt", "flat-load.txt", "mem-journal.txt", "mem-journal-dry.txt" };
 
         /// <summary>
         /// Every result here (profile, scan, saved curve) holds for one physical GPU only. Call with the GPU's identity

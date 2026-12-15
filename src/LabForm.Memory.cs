@@ -59,19 +59,45 @@ namespace GpuLab
             if (_memJournal == null) _memJournal = new MemJournal(_dir, _dry);
             if (!_memJournal.HasEntries || ScanLock.HeldElsewhere()) return;
             string crash = _memJournal.Replay(_memView, true);
-            if (crash == null) return;
+            if (crash != null) ClearMemoryCrash(crash);
+        }
+
+        /// <summary>
+        /// A memory scan step that never finished (found at start, or when the window opens): take away what the scan may
+        /// have left (its test offset, its clock pins) and put the applied settings back. Two cases:
+        /// - App killed / driver reset, no reboot: the test offset and the pins are still set; the curve is stock.
+        /// - After a reboot: nothing of the scan is left, and the startup reapply may already have put the saved curve,
+        ///   its clock cap and memory offset back, still inside its 60 s crash guard (Pending). Its memory offset matches
+        ///   the saved one and stays; the unpin below also removes the curve's cap, so that goes back.
+        /// While Pending is set no curve is written from stock here: that would get round the crash guard.
+        /// </summary>
+        private void ClearMemoryCrash(string crash)
+        {
             Dictionary<int, int> raw = CurveOffsetsNow();   // after a reboot the reapply has already written the curve (cool: exact)
-            NvCurve.SetMemOffset(0); Nvml.UnlockMemClock(); Nvml.UnlockClocks();
             SavedCurve saved = CurveStore.Load();
+            int left, mmin, mmax, mbase;
+            bool memRead = NvCurve.MemOffset(out left, out mmin, out mmax, out mbase);
+            bool memKept = memRead && left == saved.MemMhz;   // the saved offset (or stock): not the scan's
+            if (!memKept) NvCurve.SetMemOffset(0);
+            Nvml.UnlockMemClock(); Nvml.UnlockClocks();
+            bool back = false;
             if (!saved.Pending)
             {
                 _memRestore = saved.Mv > 0 ? saved : null;
                 _memRestoreOffsets = saved.Mv > 0 ? raw : null;
-                _memRestoreMem = saved.MemMhz;
+                _memRestoreMem = memKept ? 0 : saved.MemMhz;
+                back = saved.Mv > 0 || saved.MemMhz != 0;
                 RestoreAfterMemScan();
             }
+            else if (raw != null && saved.Mv > 0 && saved.Mhz > 0)
+            {
+                // a flat clock far under the curve's top also had a GPU clock cap: the unpin above removed it
+                List<CurvePoint> now = NvCurve.Read();
+                string e;
+                if (now != null && now.Count > 0 && now.Max(p => p.BaseMhz + p.OffsetMhz) > saved.Mhz + 30) Nvml.LockMaxClock(saved.Mhz, out e);
+            }
             ReadCurve(); ReadMemory();
-            _lblCurve.Text = crash + (saved.Mv > 0 && !saved.Pending ? " Your applied curve was put back." : "");
+            _lblCurve.Text = crash + (back ? " Your applied settings were put back." : "");
         }
 
         /// <summary>Called by the main timer (every 0.5 s): refresh the row now and then, and the window while it is open.</summary>
@@ -88,7 +114,7 @@ namespace GpuLab
             if ((_scan != null && _scan.Running) || _phaseIdx >= 0) { MessageBox.Show(this, "Wait until the profile / scan has finished.", "Memory overclock"); return; }
             if (_memJournal == null) _memJournal = new MemJournal(_dir, _dry);
             string crash = _memJournal.Replay(_memView, !ScanLock.HeldElsewhere());
-            if (crash != null && !_dry) { NvCurve.SetMemOffset(0); Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }   // the crash may have left the offset that crashed, and the test's clock pins
+            if (crash != null && !_dry) ClearMemoryCrash(crash);   // the crash may have left the offset that crashed, and the test's clock pins
             ReadMemory();
 
             var f = _memForm = new Form
@@ -391,12 +417,16 @@ namespace GpuLab
             if (MessageBox.Show(_memForm, string.Format("Set the memory clock to {0:+0} MHz ({1} MHz)?\n\nTESTED: the memory scan ran {2:+0} MHz for 5 minutes without a single wrong bit; this is one step under it.\n\nMemory to stock (or Reset to stock in the main window) undoes it.",
                     pick, _memBase + pick, pick + MemScan.MarginMhz), "Memory overclock", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             SavedCurve c = CurveStore.Load();
+            int prevMem = c.MemMhz, before = _memNow; bool prevAuto = c.Auto;
             c.MemMhz = pick; c.Auto = _chkAuto.Checked; c.Pending = true;
-            CurveStore.Save(c);   // the guard marker first: a crash right after this counts against the setting
+            if (!CurveStore.Save(c)) { MessageBox.Show(_memForm, "Could not write gpu-curve.txt (the crash guard needs it).\n\nNothing was changed.", "Memory overclock"); return; }   // the guard marker first: a crash right after this counts against the setting
             if (!NvCurve.SetMemOffset(pick))
             {
-                c.MemMhz = 0; c.Pending = false; CurveStore.Save(c);
-                MessageBox.Show(_memForm, "Could not set the memory clock: " + NvCurve.LastError + ".\n\nNothing was changed.", "Memory overclock");
+                string err = NvCurve.LastError;
+                c.MemMhz = prevMem; c.Auto = prevAuto; c.Pending = false; CurveStore.Save(c);   // the setting saved before stays
+                int now, mn, mx, bs;
+                bool same = NvCurve.MemOffset(out now, out mn, out mx, out bs) && now == before;
+                MessageBox.Show(_memForm, "Could not set the memory clock: " + err + "." + (same ? "\n\nThe memory clock is as it was." : ""), "Memory overclock");
             }
             else { _guard.Stop(); _guard.Start(); }
             ReadMemory(); RefreshMemoryWindow();

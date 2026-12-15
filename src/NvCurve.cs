@@ -300,6 +300,8 @@ namespace GpuLab
         /// the range the driver allows and the P0 memory clock it applies to. False = can't be read or not editable here
         /// (then the GPU has no memory overclocking: many laptops lock it).
         /// </summary>
+        private static int _memType = 1;   // P0 memory clock entry's type as the driver reports it (MemOffset sets it)
+
         public static bool MemOffset(out int offsetMhz, out int minMhz, out int maxMhz, out int baseMhz)
         {
             offsetMhz = minMhz = maxMhz = baseMhz = 0;
@@ -322,7 +324,11 @@ namespace GpuLab
                             if (Marshal.ReadInt32(b, cb) != MemDomain) continue;
                             offsetMhz = Marshal.ReadInt32(b, cb + 12) / 1000;
                             minMhz = Marshal.ReadInt32(b, cb + 16) / 1000; maxMhz = Marshal.ReadInt32(b, cb + 20) / 1000;
-                            baseMhz = Marshal.ReadInt32(b, cb + 24) / 1000;
+                            // The clock after the delta: SINGLE (type 0) holds one frequency, RANGE (type 1) a min and a max
+                            // (the 5070 Ti laptop reports its memory as RANGE with min = max). The write repeats the type.
+                            _memType = Marshal.ReadInt32(b, cb + 4);
+                            int maxK = _memType == 1 ? Marshal.ReadInt32(b, cb + 28) : 0;
+                            baseMhz = (maxK > 0 ? maxK : Marshal.ReadInt32(b, cb + 24)) / 1000;
                             bool editable = (Marshal.ReadInt32(b, 4) & 1) != 0 && (Marshal.ReadInt32(b, pb + 4) & 1) != 0 && (Marshal.ReadInt32(b, cb + 8) & 1) != 0;
                             if (!editable) { LastError = "memory clock is locked on this GPU"; return false; }
                             return maxMhz > 0;
@@ -356,10 +362,10 @@ namespace GpuLab
                     // Only P0's memory entry: the core offset and every other pstate stay as they are.
                     Marshal.WriteInt32(b, 8, 1); Marshal.WriteInt32(b, 12, 1); Marshal.WriteInt32(b, 16, 0);
                     int cb = PsHead + 8;
-                    Marshal.WriteInt32(b, cb, MemDomain); Marshal.WriteInt32(b, cb + 4, 1);
+                    Marshal.WriteInt32(b, cb, MemDomain); Marshal.WriteInt32(b, cb + 4, _memType);   // the type the driver reported (read just above)
                     Marshal.WriteInt32(b, cb + 12, mhz * 1000);
                     int r = Fn<D_Buf>(ID_SetPstates20)(_gpu, b);
-                    if (r != 0) { LastError = "set memory offset " + r + (r == -5 ? " (run as Administrator)" : ""); return false; }
+                    if (r != 0) { LastError = "set memory offset " + r + (r == -137 ? " (run as Administrator)" : r == -5 ? " (the driver refused the values)" : ""); return false; }
                 }
                 catch (Exception ex) { LastError = ex.Message; return false; }
                 finally { Marshal.FreeHGlobal(b); }

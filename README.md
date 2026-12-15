@@ -75,8 +75,8 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
    - **Same speed, less power:** your usual full-load clock at the lowest voltage that held it. The safe default.
    - **Best efficiency:** the most MHz per mV among the proven results (the knee of the curve), which in practice is
      close to the most clock per watt.
-   - **Max OC:** the highest clock that passed (one 15 MHz bin taken off for safety), at the lowest voltage that ran
-     within one bin of it.
+   - **Max OC:** the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage
+     that ran within one bin of it.
 
    The **safety margin** (default 15 MHz) is how far every applied clock sits under what the scan proved; raise it
    if games crash on an applied curve. The optional **Point editor** lets you pull single points of the applied curve
@@ -114,7 +114,7 @@ and for as long as you use the lab's curve:
 | In the other tool | Set it to |
 | :--- | :--- |
 | Core clock offset | **0** |
-| Memory clock offset | **0** (the lab never touches memory) |
+| Memory clock offset | **0** (the lab's scans run the memory at stock, and its own Memory overclock (beta) sets the offset) |
 | Max clock / frequency limit, curve lock | **off** |
 | Apply at startup (Afterburner: *Apply overclocking at system startup*; saved profiles) | **off** |
 | Automatic tuning (NVIDIA app *Enable automatic tuning*, Afterburner OC Scanner curve) | **off** |
@@ -143,7 +143,7 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 
 ## Data and privacy
 
-Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `gpu-curve.txt`,
+Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `mem-journal.txt`, `gpu-curve.txt`,
 `power-limit.txt`, `settings.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `flat-load.txt` (laptops).
 Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with

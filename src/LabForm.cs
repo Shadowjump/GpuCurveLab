@@ -476,6 +476,15 @@ namespace GpuLab
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = c == Accent ? AccentHover : Hover;
             b.FlatAppearance.MouseDownBackColor = c == Accent ? AccentHover : Hover;
+            // Disabled, WinForms draws a flat button's text in a dark system grey (unreadable on these colours): grey
+            // button, dim text instead
+            b.Paint += delegate(object o, PaintEventArgs e)
+            {
+                if (b.Enabled) return;
+                using (var br = new SolidBrush(Line)) e.Graphics.FillRectangle(br, b.ClientRectangle);
+                TextRenderer.DrawText(e.Graphics, b.Text, b.Font, b.ClientRectangle, Dim,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            };
             Round(b, 6);
             return b;
         }
@@ -483,20 +492,34 @@ namespace GpuLab
         {
             return new NumericUpDown { Location = at, Size = new Size(72, 24), Minimum = min, Maximum = max, Value = v, BackColor = Bg, ForeColor = Txt, BorderStyle = BorderStyle.FixedSingle, Increment = 5 };
         }
+        private static readonly Color SelectedRow = Color.FromArgb(44, 62, 96);   // selected list row (List)
         private ListView List(Point at, Size s, string[] cols, int[] widths)
         {
             var lv = new ListView { Location = at, Size = s, View = View.Details, FullRowSelect = true, Scrollable = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, BackColor = Bg, ForeColor = Txt, BorderStyle = BorderStyle.None };
             for (int i = 0; i < cols.Length; i++) lv.Columns.Add(cols[i], widths[i]);
-            // Dark header instead of the white system one; the rows keep the default drawing.
+            // Dark header instead of the white system one; the rows keep the default drawing, except the selected one: the
+            // dark theme paints it navy with the row's dark system text (unreadable), so it is drawn here in its own colours.
             lv.OwnerDraw = true;
             lv.DrawColumnHeader += delegate(object o, DrawListViewColumnHeaderEventArgs e)
             {
                 using (var b = new SolidBrush(Line)) e.Graphics.FillRectangle(b, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, e.Header.Text, HeaderFont, Rectangle.Inflate(e.Bounds, -5, 0), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             };
-            lv.DrawItem += delegate(object o, DrawListViewItemEventArgs e) { e.DrawDefault = true; };
+            lv.DrawItem += delegate(object o, DrawListViewItemEventArgs e) { e.DrawDefault = !e.Item.Selected; };
             lv.HandleCreated += delegate { try { SetWindowTheme(lv.Handle, "DarkMode_Explorer", null); } catch { } };   // dark scroll bars (Windows 10 1809+)
-            lv.DrawSubItem += delegate(object o, DrawListViewSubItemEventArgs e) { e.DrawDefault = true; };
+            lv.DrawSubItem += delegate(object o, DrawListViewSubItemEventArgs e)
+            {
+                if (!e.Item.Selected) { e.DrawDefault = true; return; }
+                using (var b = new SolidBrush(SelectedRow)) e.Graphics.FillRectangle(b, e.Bounds);
+                bool own = !e.Item.UseItemStyleForSubItems;
+                Color fc = own ? e.SubItem.ForeColor : e.Item.ForeColor;
+                HorizontalAlignment al = e.Header != null ? e.Header.TextAlign : HorizontalAlignment.Left;
+                TextFormatFlags f = TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix
+                    | (al == HorizontalAlignment.Right ? TextFormatFlags.Right : al == HorizontalAlignment.Center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left);
+                Rectangle r = e.Bounds;
+                if (e.ColumnIndex == 0) r.Width = lv.Columns[0].Width;   // column 0's bounds span the whole row
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, own ? e.SubItem.Font : e.Item.Font, Rectangle.Inflate(r, -6, 0), fc, f);
+            };
             return lv;
         }
 
@@ -846,7 +869,7 @@ namespace GpuLab
                 _guard.Stop();
                 CurveStore.Save(new SavedCurve { Auto = _chkAuto.Checked });
             }
-            ReadCurve();
+            ReadCurve(); ReadMemory();
             RefreshScanList();
         }
 
@@ -873,7 +896,7 @@ namespace GpuLab
             _phases = Profile.Plan(); _phaseIdx = -1; _tuner = null;
             KeepAwake.On();
             if (LoadMix.Load() == null && !GlLoad.UseFlat) _phases.Insert(0, new Phase { Name = TunePhase, Intensity = 1.0, Seconds = LoadTuner.Seconds });
-            _btnProfile.Enabled = false; _btnStopProfile.Enabled = true; _lvPhases.Items.Clear();
+            _btnProfile.Enabled = false; _btnStopProfile.Enabled = true; _btnPoints.Enabled = false; _lvPhases.Items.Clear();
             NextPhase();
         }
 
@@ -926,7 +949,7 @@ namespace GpuLab
             int idx = _phaseIdx; _phaseIdx = -1; _tuner = null;
             KeepAwake.Off();
             if (_load != null) { var l = _load; _load = null; l.Close(); }
-            _btnProfile.Enabled = !(_scan != null && _scan.Running); _btnStopProfile.Enabled = false;
+            _btnProfile.Enabled = !(_scan != null && _scan.Running); _btnStopProfile.Enabled = false; _btnPoints.Enabled = true;   // the editor waits for the profile
             _lblProfile.Text = why;
             if (idx >= 0 && _phases != null && idx < _phases.Count) { Profile.Summarize(_phases[idx]); ShowPhases(); }
         }
@@ -1055,10 +1078,10 @@ namespace GpuLab
             int left = _plan.Count(p => !p.Finished), cold = _plan.Count(p => p.NeedsCold);
             if (left == 0 && cold == 0) { _lblScan.Text = "Every voltage is already tested and cold-checked. Start over to scan again."; RefreshScanList(); return; }
             if (left == 0 && ask && !_dry && MessageBox.Show(this, string.Format("Cold-check the {0} voltages found so far? Takes about {1}–{2} minutes: the GPU cools down, then each found clock runs briefly on the cool GPU, where it really reaches that clock.\n\n" +
-                "A clock that fails is searched again lower (a short black screen is possible). The curve is stock when it ends.", cold, cold * 1, cold * 2), "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                "A clock that fails is searched again lower (a short black screen is possible). The curve and the memory clock are stock when it ends.", cold, cold * 1, cold * 2), "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             if (left > 0 && ask && !_dry && MessageBox.Show(this, string.Format("Scan {0} voltages? It takes roughly {1}–{2} minutes with the GPU at full load and the fans loud, plus a short cold check of each result at the end.\n\n" +
                 "Games or the driver may crash during it (black screen for a few seconds, rarely a freeze). That's how it finds the limit. Progress is saved, so just open this app again and press Continue.\n\n" +
-                "Close games and other GPU apps first, and leave the PC alone meanwhile. Any curve you applied is removed: the curve is stock when the scan ends.{3}", left, left * 4, left * 7,
+                "Close games and other GPU apps first, and leave the PC alone meanwhile. Any curve or memory overclock you applied is removed: both are stock when the scan ends (Apply them again, or they come back at the next startup / wake if reapply is on).{3}", left, left * 4, left * 7,
                 _maxAbove > Search.DefaultMaxAboveStockMhz ? string.Format("\n\nYou set the ceiling to stock +{0} MHz{1}. Far above stock a failed step is more likely to freeze the whole PC (hard reset needed) than to give a short black screen. The scan climbs in the smallest steps up there, but the risk is yours.", _maxAbove, Ceiling < _maxAbove ? " (the driver allows +" + Ceiling + ")" : "") : ""),
                 "Auto-tuner", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
@@ -1096,7 +1119,7 @@ namespace GpuLab
         private static readonly Color GoodDark = Color.FromArgb(30, 120, 56);
         private void MarkUse(Button b, string name, Smart.Pick p, SavedCurve on)
         {
-            bool active = p != null && on != null && on.Mv == p.Mv && on.Mhz == p.Mhz;
+            bool active = IsApplied(p, on);
             b.Text = active ? "✓ " + name + " (active)" : "Apply: " + name;
             b.BackColor = active ? GoodDark : Line;
             b.FlatAppearance.MouseOverBackColor = b.FlatAppearance.MouseDownBackColor = active ? Good : Hover;
@@ -1108,7 +1131,7 @@ namespace GpuLab
         {
             string s = string.Format("{0} MHz @ {1} mV", p.Mhz, p.Mv);
             SavedCurve a = AppliedLabCurve();
-            string on = a != null && a.Mv == p.Mv && a.Mhz == p.Mhz ? "  ✓ applied" : "";
+            string on = IsApplied(p, a) ? "  ✓ applied" : "";
             double pw = Smart.PowerVs(p.Mv, p.Mhz, _typicalMv, _typicalMhz);
             if (pw <= 0) return s + "." + on;
             int dMhz = p.Mhz - _typicalMhz, dPw = (int)Math.Round((pw - 1) * 100);

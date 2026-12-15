@@ -127,7 +127,7 @@ namespace GpuLab
             int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax);
             // The driver's offsets stop at -1000 MHz: a flat clock far under the top of the curve leaves the top points
             // above it (still below their own stock clocks), and a GPU clock cap at the flat clock keeps them unused.
-            bool cap = Smart.Clamp(offsets, rmin, rmax);
+            bool cap = Smart.Clamp(offsets, rmin, rmax) && Smart.AboveFlat(stock, offsets, mhz);
             if (!NvCurve.WriteOffsets(offsets, true)) { problem = NvCurve.LastError; NvCurve.ResetToStock(); return false; }
             Thread.Sleep(200);
             List<CurvePoint> back = NvCurve.Read();

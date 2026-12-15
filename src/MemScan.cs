@@ -140,7 +140,7 @@ namespace GpuLab
 
         private void Run()
         {
-            Mutex gate = null; bool owned = false, locked = false; Nvml nv = null; VramTest vt = null;
+            Mutex gate = null; bool owned = false, locked = false, touched = false; Nvml nv = null; VramTest vt = null;
             try
             {
                 KeepAwake.On();
@@ -153,10 +153,11 @@ namespace GpuLab
                 if (!NvCurve.MemOffset(out cur, out min, out _driverMax, out _baseMhz)) { Say("This GPU does not allow memory overclocking (" + NvCurve.LastError + "). Nothing was changed."); return; }
                 _baseMhz -= cur;   // the driver reports the P0 clock with the offset in it
                 int mm = Array.IndexOf(Environment.GetCommandLineArgs(), "--memmax");   // debug: test no higher than this
-                if (mm > 0) _driverMax = Math.Min(_driverMax, int.Parse(Environment.GetCommandLineArgs()[mm + 1]));
+                int mmv; if (mm > 0 && mm + 1 < Environment.GetCommandLineArgs().Length && int.TryParse(Environment.GetCommandLineArgs()[mm + 1], out mmv)) _driverMax = Math.Min(_driverMax, mmv);
                 int pauseC = nv.PauseAtC(), resumeC = pauseC - 15;
                 Say("Preparing: core curve and memory back to stock, taking the video memory…");
                 // The core at stock: a wrong result can then only come from the memory.
+                touched = true;   // from here on the curve / memory may differ from before: the window puts them back when the scan ends
                 if (!DryRun && (!NvCurve.ResetToStock() || !NvCurve.SetMemOffset(0))) { Say("Can't write the GPU settings: " + NvCurve.LastError + ". Run as Administrator."); return; }
                 // Under steady compute work the driver drops to P2 (slower memory, no offset): hold the core high and pin
                 // the memory to P0's clock + the offset being tested, every step (see Nvml.LockMemClock).
@@ -174,8 +175,8 @@ namespace GpuLab
                 // pin (both unlocks are harmless when nothing is pinned). It used to be set after both, leaving the core
                 // held at a fixed clock until a reboot on cards whose driver refuses the memory pin.
                 locked = true;
-                if (!DryRun && _corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out lerr)) { Say("Can't hold the GPU clock for the test: " + lerr + ". Nothing was changed."); return; }
-                if (!DryRun && !Nvml.LockMemClock(_baseMhz, out lerr)) { Say("Can't hold the memory at full speed for the test: " + lerr + ". Nothing was changed."); return; }
+                if (!DryRun && _corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out lerr)) { Say("Can't hold the GPU clock for the test: " + lerr + ". The scan did not start; your settings go back."); return; }
+                if (!DryRun && !Nvml.LockMemClock(_baseMhz, out lerr)) { Say("Can't hold the memory at full speed for the test: " + lerr + ". The scan did not start; your settings go back."); return; }
                 vt = new VramTest();
                 if (!vt.Open(0.85)) { Say("Can't start the memory test: " + vt.Error); return; }
                 _journal.Replay(State, false);
@@ -201,7 +202,7 @@ namespace GpuLab
             finally
             {
                 try { if (vt != null) vt.Dispose(); } catch { }
-                try { if (!DryRun && owned) NvCurve.SetMemOffset(0); } catch { }
+                try { if (!DryRun && owned && touched) NvCurve.SetMemOffset(0); } catch { }
                 if (locked && !DryRun) { Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }
                 try { if (owned) _journal.Write("STOP", 0, 0, ""); } catch { }
                 try { if (nv != null) nv.Dispose(); } catch { }
@@ -253,7 +254,7 @@ namespace GpuLab
                     else Say(string.Format("GPU at {0} °C: pausing until {1} °C…", s.TempC, resumeC));
                     Func<bool> hotNow = () => nv.Read().TempC > resumeC || NvCurve.MemoryTempC() > MemPauseC - 15;
                     while (!_stop && hotNow()) Thread.Sleep(1000);
-                    StepEnds = DateTime.Now.AddSeconds(seconds); bw.Clear(); clocks.Clear();
+                    StepEnds = DateTime.Now.AddSeconds(seconds); bw.Clear(); clocks.Clear(); cores.Clear(); watts.Clear();   // throttled readings from the hot spell don't count
                     continue;
                 }
                 double g; long bad;

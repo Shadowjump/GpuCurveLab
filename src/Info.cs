@@ -68,7 +68,7 @@ namespace GpuLab
             line("test load: " + (GlLoad.UseFlat ? "flat shader (laptop GPU), " + FlatLoadForm.StoredPasses + " pass(es) per frame" : "furry donut"));
             line("scan ceiling setting: stock +" + LabSettings.LoadMaxAboveStockMhz() + " MHz");
             line("reapply task installed: " + (StartupTask.InstalledExe() != null) + ", scan running elsewhere: " + ScanLock.HeldElsewhere());
-            foreach (string f in new[] { "profile.txt", "load-mix.txt", "settings.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt" })
+            foreach (string f in new[] { "profile.txt", "load-mix.txt", "settings.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt", "mem-journal.txt" })
             {
                 string p = Path.Combine(LabPaths.Dir, f);
                 line("");

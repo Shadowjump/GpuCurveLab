@@ -130,6 +130,16 @@ static class Sim {
                 prevL = tl;
             }
             if (!Smart.Flatten(stock, 935, 2895, plan, margin, new SortedDictionary<int, int>()).SequenceEqual(d0)) Fail("lowered: empty map changed the curve");
+            // a hand-lowered point past the driver's offset limit is clamped, but needs no clock cap (it stays under the
+            // flat clock); a flat clock far under the curve's top does need one
+            // (the offset limit is set so the top of this curve still reaches 2895 MHz: only the lowered point is clamped)
+            int s880 = stockAt(880), rmin = -(stock.Max(p => p.BaseMhz) - 2895 + 50);
+            Dictionary<int, int> deep = Smart.Flatten(stock, 935, 2895, plan, margin, new SortedDictionary<int, int> { { 880, s880 + rmin - 100 } });
+            if (!Smart.Clamp(deep, rmin, 1000)) Fail("cap: lowered point was not clamped");
+            if (Smart.AboveFlat(stock, deep, 2895)) Fail("cap: a clamped point under the anchor asked for a cap");
+            int top = stock.Max(p => p.BaseMhz), low2 = top - 500;
+            Dictionary<int, int> far = Smart.Flatten(stock, 935, low2, plan, margin);
+            if (!Smart.Clamp(far, -300, 1000) || !Smart.AboveFlat(stock, far, low2)) Fail("cap: flat clock 500 MHz under the top needs a cap");
         }
         Console.WriteLine("curve-shape failures " + (bad - bad0));
     }

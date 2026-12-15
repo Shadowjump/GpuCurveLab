@@ -11,7 +11,7 @@ namespace GpuLab
         {
             int mv = int.Parse(a[0]), mhz = int.Parse(a[1]);
             string problem;
-            bool ok = CurveApply.Write(mv, mhz, null, out problem);
+            bool ok = CurveApply.Write(new SavedCurve { Mv = mv, Mhz = mhz }, null, out problem);
             Console.WriteLine("write " + mv + " mV / " + mhz + " MHz: " + (ok ? "OK" : "FAILED: " + problem));
             var back = NvCurve.Read();
             if (back != null)

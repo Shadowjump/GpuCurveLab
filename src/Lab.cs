@@ -463,6 +463,17 @@ namespace GpuLab
             }
             return needCap;
         }
+
+        /// <summary>
+        /// After Clamp: true when a point really stays above the flat clock (only those need the GPU clock cap). A point
+        /// under the anchor that Clamp stopped at rmin (a hand-lowered point after the stock clocks drift) sits at or
+        /// below its own stock clock and under the flat clock: no cap, so a card that refuses clock locks still applies.
+        /// </summary>
+        public static bool AboveFlat(List<CurvePoint> curve, Dictionary<int, int> d, int mhz)
+        {
+            foreach (CurvePoint p in curve) { int o; if (d.TryGetValue(p.Slot, out o) && p.BaseMhz + o > mhz) return true; }
+            return false;
+        }
     }
 
     /// <summary>
