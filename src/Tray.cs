@@ -53,6 +53,7 @@ namespace GpuLab
         private readonly Form _form;
         private readonly NotifyIcon _icon;
         private bool _hinted;
+        public event Action Restored;
 
         public Tray(Form form, Icon icon)
         {
@@ -71,7 +72,7 @@ namespace GpuLab
                 if (!_hinted)
                 {
                     _hinted = true;
-                    _icon.ShowBalloonTip(4000, LabPaths.AppName, "Still running here. Click the icon to open it again.", ToolTipIcon.None);
+                    _icon.ShowBalloonTip(4000, LabPaths.AppName, "The window is here. (Applied settings never need it open: they stay in the driver.)", ToolTipIcon.None);
                 }
             };
         }
@@ -85,6 +86,7 @@ namespace GpuLab
             if (_form.WindowState == FormWindowState.Minimized) _form.WindowState = FormWindowState.Normal;
             _form.Activate();
             _icon.Visible = false;
+            var h = Restored; if (h != null) h();
         }
 
         /// <summary>Hover text: a status line (Windows allows 63 characters).</summary>

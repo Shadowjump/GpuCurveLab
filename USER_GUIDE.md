@@ -70,8 +70,10 @@ frame-rate cap and profile again.
   when you report a problem.
 - **Power limit** (only on cards that allow it, mostly desktops): percent of the card's default. Set it before
   profiling.
-- **Reapply at startup / wake**: puts your curve back after every reboot and sleep. When the scan has results this
-  tick box sits next to the result buttons instead.
+- **Memory overclock…**: opens the memory window (see *Memory overclock* below). The label next to it shows the
+  memory setting now in the driver.
+- **Reapply at startup / wake**: puts your curve (and memory setting) back after every reboot and sleep. When the
+  scan has results this tick box sits next to the result buttons instead.
 
 ### 3. Auto-tuner
 - **Start scan / Continue scan**: starts, or carries on after a stop or crash.
@@ -80,6 +82,9 @@ frame-rate cap and profile again.
 - **Ceiling: stock + N MHz**: how far above the stock clock it may try (default 300). Higher values are allowed but
   raise the risk of a hard freeze; above 300 it climbs one clock step at a time.
 - **Start N mV below the usual voltage**: how far down it scans (default and maximum 200). Smaller = shorter scan.
+- **Finer voltage steps (~12 mV)**: off by default. Normally it tests every ~25 mV; ticked, it also tests the real
+  curve point halfway between, so the applied curve follows your GPU more closely. The scan takes 1.5–2× longer.
+  Results already found are kept when you switch it either way (rows that were tested stay visible).
 
 The **table** has one row per tested voltage:
 
@@ -103,6 +108,27 @@ The three **Apply** buttons under the results apply a ready-made curve (you conf
   one bin of it.
 
 The applied one turns green and says *(active)*.
+
+### Memory overclock
+
+Optional, after the profile. **Start memory scan** first measures the memory at stock, then raises it 200 MHz at a
+time (then 50 MHz steps near the limit). Each step runs a minute: the test fills most of the video memory, checks every
+bit, and measures the real speed. During the scan the app holds the GPU clock high and pins the memory clock, because
+under a steady compute load NVIDIA drivers drop to a slower memory state where an offset doesn't apply. The window
+lists each offset with its speed and result:
+
+| Result | Meaning |
+| :--- | :--- |
+| passed | no wrong data, faster than the step below |
+| slower | no errors, but the speed dropped: the memory is repeating bad transfers (too high) |
+| ERRORS | wrong data: unstable (the "artifacts before a freeze") |
+| not reached | the driver or power limit kept the memory below the asked clock |
+
+The best offset is the lowest one within 0.5 % of the top speed; it's confirmed with a 5-minute run, and
+**Apply +X MHz** uses one 50 MHz step under it. **Memory to stock** removes it. The scan takes 10–25 minutes; your
+curve runs at stock meanwhile and comes back when it ends or you stop it. Stop / crash / close: progress is kept,
+**Continue** carries on (a crash counts as errors at that step). On laptops faster memory takes a little of the power
+limit, so compare your FPS before and after.
 
 ## 4. During a scan
 
@@ -130,6 +156,10 @@ start with a stock GPU.
 
 **Will this damage my GPU?** It doesn't raise the GPU's maximum voltage; it moves clocks to lower voltages. The usual risk is crashes during
 the scan, not damage. Still: experimental software, your own risk.
+
+**Do I need to keep the app open?** No. Apply writes into the NVIDIA driver and it stays after you close the app,
+until a reboot, sleep or driver reset; **Reapply at startup / wake** brings it back after those. Minimize sends the
+window to the tray (click the tray icon to bring it back).
 
 **Does it change the power limit or fans?** Fans: no. Power limit: only if you change it yourself, on cards that
 allow it.

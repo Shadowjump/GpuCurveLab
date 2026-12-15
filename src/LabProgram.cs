@@ -62,11 +62,12 @@ namespace GpuLab
                 {
                     SavedCurve c = CurveStore.Load();
                     int plMw = PowerStore.LoadMw();
-                    if (!c.Auto || (c.Mv <= 0 && plMw <= 0)) return 0;
+                    if (!c.Auto || (c.Mv <= 0 && plMw <= 0 && c.MemMhz == 0)) return 0;
                     if (c.Pending)
                     {
                         c.Auto = false; c.Pending = false;
-                        c.Note = string.Format("the PC went down within {0} s of applying {1} MHz @ {2} mV ({3:yyyy-MM-dd HH:mm}).", CurveStore.GuardSeconds, c.Mhz, c.Mv, DateTime.Now);
+                        c.Note = string.Format("the PC went down within {0} s of applying {1}{2} ({3:yyyy-MM-dd HH:mm}).", CurveStore.GuardSeconds,
+                            c.Mv > 0 ? string.Format("{0} MHz @ {1} mV", c.Mhz, c.Mv) : "", c.MemMhz != 0 ? (c.Mv > 0 ? " + " : "") + string.Format("memory {0:+0;-0} MHz", c.MemMhz) : "", DateTime.Now);
                         CurveStore.Save(c);
                         // Off means off: the task goes too, or it keeps starting (and exiting) at every logon and wake (audit N-06).
                         // Ticking "Reapply at startup / wake" again installs it again.
@@ -91,20 +92,36 @@ namespace GpuLab
                             else say("power limit: NOT set (" + perr + ")");
                         }
                     }
-                    if (c.Mv <= 0) return 0;
-                    List<CurvePoint> cur = NvCurve.Read();
-                    if (cur == null || cur.Count == 0) { say("could not read the curve (GPU off?): " + NvCurve.LastError); return 1; }
-                    if (cur.Any(p => p.OffsetMhz != 0)) { say("a curve is already applied: nothing to do"); return 0; }
+                    bool needCore = false, needMem = false;
+                    if (c.Mv > 0)
+                    {
+                        List<CurvePoint> cur = NvCurve.Read();
+                        if (cur == null || cur.Count == 0) { say("could not read the curve (GPU off?): " + NvCurve.LastError); return 1; }
+                        if (cur.Any(p => p.OffsetMhz != 0)) say("a curve is already applied: nothing to do");
+                        else needCore = true;
+                    }
+                    if (c.MemMhz != 0)
+                    {
+                        int mo, mmin, mmax, mbase;
+                        if (!NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase)) say("memory: not adjustable now (" + NvCurve.LastError + "), skipped");
+                        else if (mo == c.MemMhz) say("memory: already " + c.MemMhz.ToString("+0;-0") + " MHz");
+                        else needMem = true;
+                    }
+                    if (!needCore && !needMem) return 0;
                     c.Pending = true;
                     if (!CurveStore.Save(c)) { say("could not write the guard marker: not applied"); return 1; }
-                    string problem;
-                    if (!CurveApply.Write(c.Mv, c.Mhz, null, out problem))
+                    string problem; bool any = false;
+                    if (needCore)
                     {
-                        CurveStore.ClearPending();
-                        say("NOT applied: " + problem);
-                        return 4;
+                        if (CurveApply.Write(c.Mv, c.Mhz, null, out problem)) { any = true; say(string.Format("applied {0} MHz @ {1} mV", c.Mhz, c.Mv)); }
+                        else say("curve NOT applied: " + problem);
                     }
-                    say(string.Format("applied {0} MHz @ {1} mV", c.Mhz, c.Mv));
+                    if (needMem)
+                    {
+                        if (NvCurve.SetMemOffset(c.MemMhz)) { any = true; say("memory: set to " + c.MemMhz.ToString("+0;-0") + " MHz"); }
+                        else say("memory NOT set: " + NvCurve.LastError);
+                    }
+                    if (!any) { CurveStore.ClearPending(); return 4; }
                     // Guard window: a clean shutdown / logoff inside it is not a crash.
                     Microsoft.Win32.SystemEvents.SessionEnding += delegate { CurveStore.ClearPending(); };
                     var t = new System.Windows.Forms.Timer { Interval = CurveStore.GuardSeconds * 1000 };

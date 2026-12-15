@@ -72,6 +72,48 @@ namespace GpuLab
             catch { }
         }
 
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceSetMemoryLockedClocks(IntPtr dev, uint minMhz, uint maxMhz);
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceResetMemoryLockedClocks(IntPtr dev);
+
+        /// <summary>
+        /// Pins the memory clock (like nvidia-smi -lmc f,f). The memory scan needs it: under steady compute work a GeForce
+        /// driver drops to P2 after a few seconds, where the memory runs slower and a memory offset does not apply (RTX 5070
+        /// Ti laptop: P0 14001, P2 11001 MHz). Pinned at P0's clock + offset, with the core clock held high too (LockClocks),
+        /// it stays in P0. Lasts until UnlockMemClock, a driver reset or a reboot.
+        /// </summary>
+        public static bool LockMemClock(int mhz, out string error)
+        {
+            error = null;
+            try
+            {
+                int r = nvmlInit_v2();
+                if (r != 0) { error = "NVML init failed (" + r + ")"; return false; }
+                try
+                {
+                    IntPtr d;
+                    r = nvmlDeviceGetHandleByIndex_v2(0, out d);
+                    if (r == 0) r = nvmlDeviceSetMemoryLockedClocks(d, (uint)mhz, (uint)mhz);
+                    if (r != 0) error = r == 3 ? "the driver doesn't allow pinning the memory clock on this card" : r == 4 ? "no permission to pin the memory clock (run as Administrator)" : "memory clock pin failed (NVML " + r + ")";
+                    return r == 0;
+                }
+                finally { nvmlShutdown(); }
+            }
+            catch (DllNotFoundException) { error = "NVML not found"; return false; }
+            catch (EntryPointNotFoundException) { error = "this driver can't pin the memory clock"; return false; }
+        }
+
+        /// <summary>Removes the memory clock pin (harmless when none is set).</summary>
+        public static void UnlockMemClock()
+        {
+            try
+            {
+                if (nvmlInit_v2() != 0) return;
+                try { IntPtr d; if (nvmlDeviceGetHandleByIndex_v2(0, out d) == 0) nvmlDeviceResetMemoryLockedClocks(d); }
+                finally { nvmlShutdown(); }
+            }
+            catch { }
+        }
+
         [StructLayout(LayoutKind.Sequential)] private struct Util { public uint Gpu, Mem; }
 
         private IntPtr _dev;

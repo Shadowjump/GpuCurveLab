@@ -77,12 +77,25 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
      close to the most clock per watt.
    - **Max OC:** the highest clock that passed (one 15 MHz bin taken off for safety), at the lowest voltage that ran
      within one bin of it.
+5. **Memory overclock** (optional, its own window). Raises the video-memory clock step by step while a test fills
+   most of the video memory and checks every bit, and measures the memory's real bandwidth. Wrong data = unstable;
+   on GDDR6X / GDDR7 a too-high clock also shows up as *lower* bandwidth (the memory repeats bad transfers), so it
+   recommends where the speed stops rising, not the highest clock that doesn't crash. Confirmed with a 5-minute run;
+   Apply uses one 50 MHz step under it.
+
+**Finer voltage steps** (off by default): the auto-tuner tests every ~25 mV; ticked, it also tests the curve point
+halfway between (about 12 mV apart), for a closer fit at the cost of a 1.5–2× longer scan. Results already found are
+kept either way.
 
 ![Curve and profile](docs/screenshots/curve-and-profile.png)
 
 The applied curve is not a single point. Your pick is its top, and below it every point uses the clock the scan
 proved at that voltage (stock where nothing was scanned). So one curve fits every power mode: with fewer watts the
 GPU simply sits on a lower, also-tested point.
+
+**The app doesn't need to stay open.** Apply writes the curve into the NVIDIA driver; it stays there after you close
+the app, until a reboot, sleep or driver reset. **Reapply at startup / wake** puts it back after those (a Windows
+scheduled task, no window). Minimizing sends the window to the tray, e.g. to keep an eye on a long scan.
 
 **Crash safety.** Each step is written to disk before it runs. If the PC crashes during a step, that clock counts as
 unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds

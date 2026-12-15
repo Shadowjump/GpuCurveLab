@@ -13,6 +13,7 @@ namespace GpuLab
         public bool Auto;          // reapply at startup / wake (the scheduled task exists only while this is on)
         public bool Pending;       // an apply is inside its 60 s crash-guard window
         public string Note = "";   // why Auto was switched off, if the guard did it
+        public int MemMhz;         // memory clock offset applied from the lab (0 = stock); reapplied with the curve
     }
 
     /// <summary>
@@ -40,6 +41,7 @@ namespace GpuLab
                     else if (k == "auto") { if (bool.TryParse(v, out b)) c.Auto = b; }
                     else if (k == "pending") { if (bool.TryParse(v, out b)) c.Pending = b; }
                     else if (k == "note") c.Note = v;
+                    else if (k == "memmhz") int.TryParse(v, out c.MemMhz);
                 }
             }
             catch { }
@@ -50,7 +52,7 @@ namespace GpuLab
         {
             try
             {
-                string text = "mv=" + c.Mv + "\r\nmhz=" + c.Mhz + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\n";
+                string text = "mv=" + c.Mv + "\r\nmhz=" + c.Mhz + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + c.MemMhz + "\r\n";
                 LabPaths.WriteAtomic(FilePath, text);   // flushed to disk before the curve is written; never half-written (N-11)
                 return true;
             }

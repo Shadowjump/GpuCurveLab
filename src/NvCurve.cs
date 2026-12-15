@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace GpuLab
@@ -31,7 +32,8 @@ namespace GpuLab
 
         private const uint ID_Initialize = 0x0150E828, ID_Enum = 0xE5AC921F,
             ID_VfInfo = 0x507B4B59, ID_VfGetControl = 0x23F1B133, ID_VfSetControl = 0x0733E009, ID_VfStatus = 0x21537AD4,
-            ID_VoltStatus = 0x465F9BCF, ID_PerfDecrease = 0x7F7F4600, ID_ClkRanges = 0x64B43A6A;
+            ID_VoltStatus = 0x465F9BCF, ID_PerfDecrease = 0x7F7F4600, ID_ClkRanges = 0x64B43A6A,
+            ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B;
 
         private const int InfoSize = 6188, InfoVer = 0x0001182C, InfoStride = 24;
         private const int CtrlSize = 9248, CtrlVer = 0x00012420, CtrlStride = 36, CtrlOffsetField = 0x14;
@@ -39,6 +41,10 @@ namespace GpuLab
         private const int VoltSize = 76, VoltVer = 0x0001004C;
         private const int RangeSize = 2344, RangeVer = 0x00010928;
         private const int Points = 0x44, Slots = 255;
+        // NV_GPU_PERF_PSTATES20_INFO_V2 (public nvapi.h): header 20 B, 16 pstates × 456 B (id, flags, 8 clocks × 44 B,
+        // 4 base voltages × 24 B), then the over-volt block. Clock entry: domain, type, flags, delta {value, min, max} kHz,
+        // then the clock itself. Checked on an RTX 5070 Ti laptop: P0 memory = domain 4, editable, delta range -1000..+3000.
+        private const int PsSize = 0x1CF8, PsVer = 0x00021CF8, PsHead = 20, PsEntry = 456, PsClock = 44, MemDomain = 4;
 
         private static readonly object Gate = new object();
         private static IntPtr _gpu;
@@ -221,6 +227,101 @@ namespace GpuLab
         }
 
         /// <summary>Allowed core offset range in MHz (min, max); (0,0) if unknown.</summary>
+        /// <summary>
+        /// The memory clock offset at full speed (P0), in the driver's MHz (the unit NVML and the Memory tile show), with
+        /// the range the driver allows and the P0 memory clock it applies to. False = can't be read or not editable here
+        /// (then the GPU has no memory overclocking: many laptops lock it).
+        /// </summary>
+        public static bool MemOffset(out int offsetMhz, out int minMhz, out int maxMhz, out int baseMhz)
+        {
+            offsetMhz = minMhz = maxMhz = baseMhz = 0;
+            if (!Init()) return false;
+            lock (Gate)
+            {
+                IntPtr b = Alloc(PsSize, PsVer);
+                try
+                {
+                    int r = Fn<D_Buf>(ID_GetPstates20)(_gpu, b);
+                    if (r != 0) { LastError = "pstates " + r; return false; }
+                    int np = Math.Min(16, Marshal.ReadInt32(b, 8)), nc = Math.Min(8, Marshal.ReadInt32(b, 12));
+                    for (int p = 0; p < np; p++)
+                    {
+                        int pb = PsHead + p * PsEntry;
+                        if (Marshal.ReadInt32(b, pb) != 0) continue;   // P0 only
+                        for (int c = 0; c < nc; c++)
+                        {
+                            int cb = pb + 8 + c * PsClock;
+                            if (Marshal.ReadInt32(b, cb) != MemDomain) continue;
+                            offsetMhz = Marshal.ReadInt32(b, cb + 12) / 1000;
+                            minMhz = Marshal.ReadInt32(b, cb + 16) / 1000; maxMhz = Marshal.ReadInt32(b, cb + 20) / 1000;
+                            baseMhz = Marshal.ReadInt32(b, cb + 24) / 1000;
+                            bool editable = (Marshal.ReadInt32(b, 4) & 1) != 0 && (Marshal.ReadInt32(b, pb + 4) & 1) != 0 && (Marshal.ReadInt32(b, cb + 8) & 1) != 0;
+                            if (!editable) { LastError = "memory clock is locked on this GPU"; return false; }
+                            return maxMhz > 0;
+                        }
+                    }
+                    LastError = "no P0 memory clock"; return false;
+                }
+                catch (Exception ex) { LastError = ex.Message; return false; }
+                finally { Marshal.FreeHGlobal(b); }
+            }
+        }
+
+        /// <summary>
+        /// Sets the P0 memory clock offset (MHz, 0 = stock) and reads it back. Needs admin; lost on reboot / driver reset.
+        /// TRAP (seen on an RTX 5070 Ti laptop, driver 2026-12): every pstates write clears the core V/F curve offsets, even a
+        /// write that changes nothing. So the curve is read first and written back right after, then checked.
+        /// </summary>
+        public static bool SetMemOffset(int mhz)
+        {
+            if (!Init()) return false;
+            int cur, min, max, bas;
+            if (!MemOffset(out cur, out min, out max, out bas)) return false;
+            List<CurvePoint> keep = Read();
+            if (keep == null) return false;   // can't promise to keep the curve: don't touch anything
+            if (mhz < min || mhz > max) { LastError = string.Format("memory offset {0:+0;-0} MHz is outside what the driver allows ({1:+0;-0}..{2:+0;-0})", mhz, min, max); return false; }
+            lock (Gate)
+            {
+                IntPtr b = Alloc(PsSize, PsVer);
+                try
+                {
+                    // Only P0's memory entry: the core offset and every other pstate stay as they are.
+                    Marshal.WriteInt32(b, 8, 1); Marshal.WriteInt32(b, 12, 1); Marshal.WriteInt32(b, 16, 0);
+                    int cb = PsHead + 8;
+                    Marshal.WriteInt32(b, cb, MemDomain); Marshal.WriteInt32(b, cb + 4, 1);
+                    Marshal.WriteInt32(b, cb + 12, mhz * 1000);
+                    int r = Fn<D_Buf>(ID_SetPstates20)(_gpu, b);
+                    if (r != 0) { LastError = "set memory offset " + r + (r == -5 ? " (run as Administrator)" : ""); return false; }
+                }
+                catch (Exception ex) { LastError = ex.Message; return false; }
+                finally { Marshal.FreeHGlobal(b); }
+            }
+            string memErr = null;
+            if (!MemOffset(out cur, out min, out max, out bas)) memErr = LastError;
+            else if (cur != mhz) memErr = string.Format("the driver did not take the memory offset (asked {0:+0;-0}, it shows {1:+0;-0} MHz)", mhz, cur);
+            if (!KeepCurve(keep)) return false;
+            if (memErr != null) { LastError = memErr; return false; }
+            LastError = ""; return true;
+        }
+
+        /// <summary>Puts the core curve offsets back as they were before a pstates write. False = the curve could not be restored.</summary>
+        private static bool KeepCurve(List<CurvePoint> keep)
+        {
+            if (!keep.Any(p => p.OffsetMhz != 0)) return true;
+            Func<bool> same = () =>
+            {
+                List<CurvePoint> now = Read();
+                if (now == null) return false;
+                var by = now.ToDictionary(p => p.Slot, p => p.OffsetMhz);
+                return keep.All(p => { int o; return by.TryGetValue(p.Slot, out o) && Math.Abs(o - p.OffsetMhz) <= 1; });
+            };
+            if (same()) return true;
+            var offsets = keep.ToDictionary(p => p.Slot, p => p.OffsetMhz);
+            if (WriteOffsets(offsets, true) && same()) return true;
+            LastError = "the memory clock was changed, but the GPU curve could not be put back (it is stock now): " + LastError;
+            return false;
+        }
+
         public static void CoreRange(out int minMhz, out int maxMhz)
         {
             minMhz = maxMhz = 0;

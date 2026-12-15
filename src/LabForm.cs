@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace GpuLab
 {
-    internal sealed class LabForm : Form
+    internal sealed partial class LabForm : Form
     {
         static readonly Color Bg = Color.FromArgb(18, 18, 22), Card = Color.FromArgb(28, 28, 34), Line = Color.FromArgb(48, 48, 58),
             Txt = Color.FromArgb(230, 230, 235), Dim = Color.FromArgb(140, 140, 150), Accent = Color.FromArgb(225, 29, 72),
@@ -44,6 +44,7 @@ namespace GpuLab
         private static readonly Color Hover = Color.FromArgb(62, 62, 74), AccentHover = Color.FromArgb(240, 60, 98);
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+        [System.Runtime.InteropServices.DllImport("uxtheme.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
 
         protected override void OnHandleCreated(EventArgs e)
         {
@@ -129,7 +130,12 @@ namespace GpuLab
                 else if (!string.IsNullOrEmpty(_nvml.Name)) Text = LabPaths.AppName + " " + Updater.Text(Updater.Current) + " — " + _nvml.Name;
                 StartUpdateCheck();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--profile") > 0) StartProfile();
-                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);   // with --profile: does nothing yet, FinishProfile starts it
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "--memory") > 0)   // debug: open the memory window (+ --memscan: start its scan)
+                {
+                    OpenMemory();
+                    if (_memForm != null && Array.IndexOf(Environment.GetCommandLineArgs(), "--memscan") > 0) StartMemScan();
+                }   // with --profile: does nothing yet, FinishProfile starts it
                 int ca = Array.IndexOf(Environment.GetCommandLineArgs(), "--closeafter");   // debug: close the window after N seconds
                 if (ca > 0) { var ct = new Timer { Interval = 1000 * int.Parse(Environment.GetCommandLineArgs()[ca + 1]) }; ct.Tick += delegate { ct.Stop(); Close(); }; ct.Start(); }
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--shot") > 0)
@@ -141,6 +147,9 @@ namespace GpuLab
                         try
                         {
                             using (var bmp = new Bitmap(Width, Height)) { DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height)); bmp.Save(Path.Combine(_dir, "lab-shot.png")); }
+                            Form mf = _memForm;
+                            if (mf != null && !mf.IsDisposed && mf.Visible)
+                                using (var bmp = new Bitmap(mf.Width, mf.Height)) { mf.DrawToBitmap(bmp, new Rectangle(0, 0, mf.Width, mf.Height)); bmp.Save(Path.Combine(_dir, "mem-shot.png")); }
                             File.AppendAllText(Path.Combine(_dir, "lab-log.txt"), DateTime.Now.ToString("HH:mm:ss") + " " + _lblProfile.Text + " | load=" +
                                 (_load == null ? "none" : (_load.Error ?? "ok") + " frames=" + _load.Frames + " " + _load.Renderer) + "\r\n");
                         }
@@ -151,6 +160,7 @@ namespace GpuLab
             };
             Icon = AppIcon.Make(32);
             _tray = new Tray(this, AppIcon.Make(SystemInformation.SmallIconSize.Width));
+            _tray.Restored += delegate { if (_memForm != null && !_memForm.IsDisposed && !_memForm.Visible) { _memForm.Show(this); _memForm.Activate(); } };
             FormClosed += delegate { _tray.Dispose(); };
             FormClosing += delegate
             {
@@ -158,6 +168,8 @@ namespace GpuLab
                 // Let the scan write its STOP line and put the curve back before the window (or the process) goes:
                 // a step left open in the journal would be read as a crash, i.e. a permanent false "unstable".
                 if (_scan != null && _scan.Running) { _scan.Stop(); _scan.Join(12000); }
+                if (_memScan != null && _memScan.Running) { _memScan.Stop(); _memScan.Join(15000); }
+                if (_memScan != null && !_memScan.Running) RestoreAfterMemScan();   // the scan's Changed callback is dropped while closing
                 _timer.Stop(); _phaseIdx = -1;
                 if (_guard.Enabled) { _guard.Stop(); CurveStore.ClearPending(); }   // clean close: not a crash
                 if (_load != null) { _load.Close(); _load = null; }
@@ -216,6 +228,7 @@ namespace GpuLab
                 catch (Exception ex) { MessageBox.Show(this, "Could not write the report: " + ex.Message, LabPaths.AppName); }
             };
             cur.Controls.Add(_btnApply); cur.Controls.Add(_btnReset); cur.Controls.Add(_btnRead); cur.Controls.Add(_btnInfo);
+            BuildMemoryRow(cur);
             _lblUndo = Note("", new Point(320, 124), 130, 20); _lblUndo.Visible = false; cur.Controls.Add(_lblUndo);
             SavedCurve saved = CurveStore.Load();
             // The tick box IS the scheduled task (StartupTask): on = task installed for this exe, off = no task.
@@ -351,16 +364,26 @@ namespace GpuLab
             x = pad;
             foreach (Control c in new Control[] { _btnApply, _btnReset, _btnRead, _btnInfo }) { c.Top = y; c.Left = x; x = c.Right + gap; }
             // last row: power limit (when the card allows it), then the reapply tick box
+            // memory row (button + what is applied), then the power limit, then the tick box; a group that doesn't fit
+            // starts a new row
             y = _btnApply.Bottom + gap; x = pad;
-            if (_plDefaultMw > 0)
-                foreach (Control c in new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl })
+            int right = _cardCurve.ClientSize.Width - pad, bottom = y;
+            var groups = new List<Control[]> { new Control[] { _btnMem, _lblMem } };
+            if (_plDefaultMw > 0) groups.Add(new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl });
+            groups.Add(new Control[] { _chkAuto });
+            foreach (Control[] grp in groups)
+            {
+                int wgrp = grp.Sum(c => c.Width) + gap / 2 * (grp.Length - 1);
+                if (x > pad && x + wgrp > right) { x = pad; y = bottom + gap; }
+                foreach (Control c in grp)
                 {
-                    c.Left = x;
-                    c.Top = c is Label ? y + (_btnPl.Height - c.Height) / 2 : y + (_btnPl.Height - c.Height) / 2;
-                    x = c.Right + (c == _btnPl ? gap * 3 : gap / 2);
+                    c.Left = x; c.Top = y + (_btnMem.Height - c.Height) / 2;
+                    x = c.Right + gap / 2;
+                    bottom = Math.Max(bottom, Math.Max(c.Bottom, y + _btnMem.Height));
                 }
-            _chkAuto.Left = x; _chkAuto.Top = y + (_btnPl.Height - _chkAuto.Height) / 2;
-            _cardCurve.Height = Math.Max(_cardCurve.Height, Math.Max(_chkAuto.Bottom, _btnPl.Top + _btnPl.Height) + pad);
+                x += gap * 2;
+            }
+            _cardCurve.Height = Math.Max(_cardCurve.Height, bottom + pad);
             // A taller curve card (wrapped text, the power-limit row, large text scaling) pushes the scan card down and the
             // window grows with it, instead of the two cards overlapping (audit N-10).
             // Only once the window is scaled (_scanTop0 is taken in Load), and only for a real overlap.
@@ -465,6 +488,7 @@ namespace GpuLab
                 TextRenderer.DrawText(e.Graphics, e.Header.Text, HeaderFont, Rectangle.Inflate(e.Bounds, -5, 0), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             };
             lv.DrawItem += delegate(object o, DrawListViewItemEventArgs e) { e.DrawDefault = true; };
+            lv.HandleCreated += delegate { try { SetWindowTheme(lv.Handle, "DarkMode_Explorer", null); } catch { } };   // dark scroll bars (Windows 10 1809+)
             lv.DrawSubItem += delegate(object o, DrawListViewSubItemEventArgs e) { e.DrawDefault = true; };
             return lv;
         }
@@ -661,7 +685,9 @@ namespace GpuLab
             bool profiling = _phaseIdx >= 0;
             if (_profWasRunning && !profiling) _tray.Note("Profile ended", _lblProfile.Text);
             _profWasRunning = profiling;
-            _tray.SetText(scanning && _scan.Current != null ? string.Format("Scan: {0} MHz @ {1} mV · {2} °C", _scan.CurrentMhz, _scan.Current.VoltageMv, s.TempC)
+            MemoryTick();
+            _tray.SetText(MemScanRunning ? string.Format("Memory scan: {0} · {1:F0} GB/s · {2} °C", _memScan.Step == "BASE" ? "stock" : _memScan.StepMhz.ToString("+0") + " MHz", _memScan.LiveGbps, s.TempC)
+                        : scanning && _scan.Current != null ? string.Format("Scan: {0} MHz @ {1} mV · {2} °C", _scan.CurrentMhz, _scan.Current.VoltageMv, s.TempC)
                         : profiling ? string.Format("Profiling · {0} MHz · {1} °C", s.CoreMhz, s.TempC)
                         : string.Format("{0} · {1} MHz · {2} °C · {3:F0} W", LabPaths.AppName, s.CoreMhz, s.TempC, s.PowerW));
             _chart.Invalidate();
@@ -741,6 +767,8 @@ namespace GpuLab
 
         private bool Blocked()
         {
+            // the memory window is open: it owns the GPU until it closes (bring it forward instead)
+            if (_memForm != null && !_memForm.IsDisposed) { _memForm.Show(); _memForm.Activate(); return true; }
             if (_blocked == null) return false;
             MessageBox.Show(this, _blocked, LabPaths.AppName);
             return true;
@@ -793,7 +821,7 @@ namespace GpuLab
             ReadCurve();
             if (!ok) { MessageBox.Show(this, "Could not apply: " + problem + ".\n\nNothing was applied: the curve is stock.", "Apply curve"); return; }
             // Remember it for the startup / wake reapply; the guard window starts now.
-            CurveStore.Save(new SavedCurve { Mv = mv, Mhz = mhz, Auto = _chkAuto.Checked, Pending = true });
+            CurveStore.Save(new SavedCurve { Mv = mv, Mhz = mhz, Auto = _chkAuto.Checked, Pending = true, MemMhz = CurveStore.Load().MemMhz });
             _guard.Stop(); _guard.Start();
             _lblCurve.Text = string.Format("Applied {0} MHz @ {1} mV.{2}", mhz, at.VoltageMv, _chkAuto.Checked ? " It comes back after a reboot or wake." : " It is gone after a reboot.");
             RefreshScanList();   // moves the "applied" mark
@@ -802,7 +830,9 @@ namespace GpuLab
         private void ResetCurve()
         {
             if (_blocked != null || (_scan != null && _scan.Running)) return;
+            if (_memForm != null && !_memForm.IsDisposed) { _memForm.Activate(); return; }
             if (!NvCurve.ResetToStock()) MessageBox.Show(this, "Could not reset: " + NvCurve.LastError, "Reset");
+            else if (_memOk && _memNow != 0 && !NvCurve.SetMemOffset(0)) MessageBox.Show(this, "The curve is stock, but the memory clock could not be reset: " + NvCurve.LastError, "Reset");
             else
             {
                 // Stock is now the user's choice: nothing to bring back at the next startup. The tick box is kept.
@@ -1038,6 +1068,7 @@ namespace GpuLab
         {
             if (_scan != null && _scan.Running) return;
             if (ScanLock.HeldElsewhere()) return;
+            if (Blocked()) return;
             if (!_journal.HasEntries) return;
             if (MessageBox.Show(this, "Forget all scan results and start from scratch?", "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             _journal.Write("RESET", 0, 0, "start over");

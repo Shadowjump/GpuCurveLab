@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
     $exe = Join-Path $tmp "sim.exe"
     & "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /nowarn:649 /codepage:65001 /out:"$exe" /r:System.Core.dll `
-        (Join-Path $src "Lab.cs") (Join-Path $src "NvCurve.cs") (Join-Path $src "Nvml.cs") (Join-Path $dir "SearchSim.cs")
+        (Join-Path $src "Lab.cs") (Join-Path $src "NvCurve.cs") (Join-Path $src "Nvml.cs") (Join-Path $src "MemScan.cs") (Join-Path $src "VramTest.cs") (Join-Path $dir "SearchSim.cs")
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
     & $exe $tmp
     if ($LASTEXITCODE -ne 0) { throw "Simulator FAILED" }

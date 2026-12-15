@@ -149,6 +149,65 @@ static class Sim {
         Console.WriteLine("cold-check failures " + (bad - bad0));
     }
 
+    // Memory scan search (MemScan.Next + MemJournal.Apply/Replay) against modeled memory: errors from 'edge' up,
+    // bandwidth rising with the clock up to 'peak', then falling (the memory repeating bad transfers), and a confirm that
+    // fails 'confDrop' MHz below the edge (a longer run finds what a short one missed).
+    static string MemDump(MemState s) { return s.BaseGbps.ToString("F1") + "/" + s.PassMhz + "/" + s.FailMhz + "/" + s.SlowMhz + "/" + s.LimitMhz + "/" + s.ConfirmedMhz + "/" + s.Done + "/" + string.Join(",", s.Result.Select(kv => kv.Key + kv.Value).ToArray()); }
+    static void MemSim(string dir) {
+        int bad0 = bad, runs = 0; const int driverMax = 3000;
+        foreach (int edge in new[] { 30, 120, 450, 990, 1370, 2210, 2980, 3500 })
+            foreach (int peak in new[] { 0, 300, 800, 1500, 2600, 9999 })
+                foreach (int confDrop in new[] { 0, 60, 260 })
+                    foreach (int reach in new[] { 9999, 700 }) {
+                        runs++;
+                        string tag = string.Format("mem edge {0} peak {1} conf-{2} reach {3}", edge, peak, confDrop, reach);
+                        Func<int, double> bw = f => 500 * (1 + Math.Min(f, peak) / 14001.0) * (f > peak ? 1 - (f - peak) / 100.0 * 0.03 : 1);
+                        string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+                        var j = new MemJournal(dir, false); var st = new MemState(); int steps = 0;
+                        Action<string, int, double> rec = (k, f, g) => { j.Write(k, f, g, ""); MemJournal.Apply(st, k, f, g); };
+                        while (true) {
+                            var n = MemScan.Next(st, driverMax);
+                            if (n.Key == "DONE") { rec("DONE", n.Value, 0); break; }
+                            if (++steps > 60) { Fail(tag + " no end"); break; }
+                            int f = n.Value;
+                            if (f > driverMax || f < 0) Fail(tag + " tested " + f);
+                            rec(n.Key, f, 0);
+                            if (n.Key == "BASE") { rec("BASE", 0, bw(0)); continue; }
+                            if (f >= edge || (n.Key == "CONFIRM" && f >= edge - confDrop)) { rec("FAIL", f, 0); continue; }
+                            if (f > reach) { rec("LIMIT", f, bw(f)); continue; }
+                            double below = st.Gbps.Where(kv => kv.Key < f).Select(kv => kv.Value).DefaultIfEmpty(st.BaseGbps).Max();
+                            if (n.Key == "TEST" && bw(f) < below * 0.98) { rec("SLOW", f, bw(f)); continue; }
+                            rec(n.Key == "CONFIRM" ? "CONFIRMED" : "PASS", f, bw(f));
+                        }
+                        int best = st.Best();
+                        // never recommend a clock with errors, nor one not confirmed
+                        if (best >= edge - confDrop && best > 0) Fail(tag + " best " + best + " at/over the edge");
+                        if (best > 0 && st.ConfirmedMhz != best) Fail(tag + " best " + best + " not confirmed (" + st.ConfirmedMhz + ")");
+                        if (best > reach) Fail(tag + " best " + best + " not reachable");
+                        // near the true sweet spot: the lowest clock within 0.5 % of the best bandwidth below every limit
+                        int top = Math.Min(Math.Min(edge - confDrop - 1, reach), driverMax);
+                        if (top >= 50) {
+                            double peakBw = Enumerable.Range(0, top / 50 + 1).Select(i => bw(i * 50)).Max();
+                            int ideal = Enumerable.Range(0, top / 50 + 1).Select(i => i * 50).First(x => bw(x) >= peakBw * 0.995);
+                            if (ideal >= 100 && Math.Abs(best - ideal) > 100) Fail(tag + " best " + best + " far from " + ideal);
+                        }
+                        var rp = new MemState(); j.Replay(rp, false);
+                        if (MemDump(rp) != MemDump(st)) Fail(tag + " replay differs: " + MemDump(rp) + " vs " + MemDump(st));
+                    }
+        // a crash mid-step = FAIL at that offset, and the scan continues below it
+        {
+            string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            var j = new MemJournal(dir, false);
+            j.Write("BASE", 0, 0, ""); j.Write("BASE", 0, 500, ""); j.Write("TEST", 200, 0, ""); j.Write("PASS", 200, 507, ""); j.Write("TEST", 400, 0, "");
+            var st = new MemState(); string msg = j.Replay(st, true);
+            if (msg == null || st.FailMhz != 400 || st.PassMhz != 200) Fail("mem crash replay: " + MemDump(st));
+            var n = MemScan.Next(st, 3000); if (n.Key != "TEST" || n.Value != 300) Fail("mem after crash: " + n.Key + " " + n.Value);
+            if (j.Replay(new MemState(), true) != null) Fail("mem crash counted twice");
+            File.Delete(jp);
+        }
+        Console.WriteLine("memory scenarios " + runs + ", failures " + (bad - bad0));
+    }
+
     static int Main(string[] a) {
         string dir = a[0]; const int mv = 900;
         foreach (int stock in new[] { 2010, 2467 })   // on a clock bin, and off one (real curves have both)
@@ -202,6 +261,7 @@ static class Sim {
         }
         CurveShape(dir);
         Cold(dir);
+        MemSim(dir);
         Console.WriteLine(bad == 0 ? "ALL OK" : "FAILED " + bad);
         return bad == 0 ? 0 : 1;
     }

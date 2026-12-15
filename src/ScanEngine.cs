@@ -94,6 +94,9 @@ namespace GpuLab
                 PauseAtC = _nvml.PauseAtC(); ResumeAtC = PauseAtC - 15;
                 Say("Preparing: curve back to stock, starting the loads…");
                 if (!DryRun && !NvCurve.ResetToStock()) { Say("Can't write the curve: " + NvCurve.LastError + ". Run as Administrator."); return; }
+                // Memory at stock too: a memory overclock's errors would be counted against the core clock being tested.
+                int mo, mmin, mmax, mbase;
+                if (!DryRun && NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) && mo != 0 && !NvCurve.SetMemOffset(0)) { Say("Can't put the memory clock back to stock: " + NvCurve.LastError + ". Run as Administrator."); return; }
                 Thread.Sleep(1000);
                 _stock = NvCurve.Read();
                 if (_stock == null || _stock.Count == 0) { Say("Can't read the curve: " + NvCurve.LastError); return; }
