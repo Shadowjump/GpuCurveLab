@@ -82,7 +82,9 @@ namespace GpuLab
         public volatile string Step = "";        // what runs now, for the window
         public DateTime StepEnds;
         public volatile int StepMhz;
-        public double LiveGbps; public volatile int LiveMemMhz;
+        public double LiveGbps; public volatile int LiveMemMhz, LiveMemC;
+        /// <summary>Memory junction temperature that pauses the scan (GDDR6X throttles itself near 110 °C), on cards that report it.</summary>
+        public const int MemPauseC = 100;
 
         private readonly MemJournal _journal;
         private int _driverMax, _baseMhz;
@@ -239,11 +241,14 @@ namespace GpuLab
             while (DateTime.Now < StepEnds && !_stop)
             {
                 Sample s = nv.Read();
-                if (s.TempC >= pauseC)
+                int hot, memC; NvCurve.ExtraTemps(out hot, out memC); LiveMemC = memC;
+                if (s.TempC >= pauseC || memC >= MemPauseC)
                 {
                     // Too hot: idle until it cools, then this step starts again (nothing counted)
-                    Say(string.Format("GPU at {0} °C: pausing until {1} °C…", s.TempC, resumeC));
-                    while (!_stop && nv.Read().TempC > resumeC) Thread.Sleep(1000);
+                    if (memC >= MemPauseC) Say(string.Format("Memory at {0} °C: pausing until {1} °C…", memC, MemPauseC - 15));
+                    else Say(string.Format("GPU at {0} °C: pausing until {1} °C…", s.TempC, resumeC));
+                    Func<bool> hotNow = () => { int h2, m2; NvCurve.ExtraTemps(out h2, out m2); return nv.Read().TempC > resumeC || m2 > MemPauseC - 15; };
+                    while (!_stop && hotNow()) Thread.Sleep(1000);
                     StepEnds = DateTime.Now.AddSeconds(seconds); bw.Clear(); clocks.Clear();
                     continue;
                 }

@@ -222,7 +222,8 @@ namespace GpuLab
                     _memStatus.ForeColor = Txt;
                     _memStatus.Text = string.Format("{0} · {1:F0} GB/s{2} · no errors so far · {3} s left{4}",
                         step == "BASE" ? "Measuring stock speed" : (step == "CONFIRM" ? "Confirming " : "Testing ") + _memScan.StepMhz.ToString("+0") + " MHz",
-                        _memScan.LiveGbps, _memScan.LiveMemMhz > 0 ? " · memory " + _memScan.LiveMemMhz + " MHz" : "", left, _dry ? " · DRY RUN" : "");
+                        _memScan.LiveGbps, (_memScan.LiveMemMhz > 0 ? " · memory " + _memScan.LiveMemMhz + " MHz" : "") + (_memScan.LiveMemC > 0 ? " " + _memScan.LiveMemC + " °C" : ""),
+                        left, _dry ? " · DRY RUN" : "");
                 }
             }
             else if (_memStatus.ForeColor == Txt) _memStatus.ForeColor = Dim;

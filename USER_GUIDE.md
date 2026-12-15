@@ -36,6 +36,10 @@ Lab finds your chip's limit by testing it, and only uses what it proved.
 holds the GPU back right now (power limit, temperature, voltage, or *idle* with the power state, e.g. P0 = full
 speed, P8 = idle).
 
+**Temp** shows the GPU temperature and, when the GPU reports it, the **hot spot** (the hottest point on the chip,
+usually 10–15 °C above). **Memory** adds the video memory's own temperature on cards that have a sensor for it (mostly
+desktop GDDR6X cards; many laptops, e.g. the RTX 5070 Ti laptop, have none). The memory scan pauses at 100 °C memory.
+
 **Load %** is how busy the GPU is, not how hard it works: a light load that runs in short bursts can still read 98 %.
 Watts and clock are the honest numbers.
 

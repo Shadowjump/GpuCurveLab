@@ -33,7 +33,8 @@ namespace GpuLab
         private List<Phase> _phases; private int _phaseIdx = -1; private DateTime _phaseStart; private GlLoad _load;
         private LoadTuner _tuner;   // set while the first profile looks for the heaviest load for this GPU
 
-        private readonly Dictionary<string, Label> _tile = new Dictionary<string, Label>();
+        private readonly Dictionary<string, Label> _tile = new Dictionary<string, Label>(), _tileHead = new Dictionary<string, Label>();
+        private void TileHead(string tile, string text) { if (_tileHead[tile].Text != text) _tileHead[tile].Text = text; }
         private Panel _chart;
         private Label _lblProfile, _lblCurve, _lblScan, _lblReco;
         private Button _btnProfile, _btnStopProfile, _btnScan, _btnApply, _btnReset, _btnStopScan, _btnRestart, _btnUseSame, _btnUseBest, _btnUseMax;
@@ -186,7 +187,8 @@ namespace GpuLab
             {
                 int w = i == tiles.Length - 1 ? 304 : tiles[i] == "Power" || tiles[i] == "Memory" ? 170 : 132;
                 var p = new Panel { Location = new Point(x, 12), Size = new Size(w, 68), BackColor = Card };
-                p.Controls.Add(new Label { Text = tiles[i].ToUpperInvariant(), ForeColor = Dim, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true });
+                var head = new Label { Text = tiles[i].ToUpperInvariant(), ForeColor = Dim, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true };
+                p.Controls.Add(head); _tileHead[tiles[i]] = head;
                 var v = new Label { Text = "—", ForeColor = Txt, Font = new Font("Segoe UI Semibold", i == tiles.Length - 1 ? 11f : 16f), Location = new Point(9, 30), Size = new Size(w - 14, 34), AutoEllipsis = true };
                 p.Controls.Add(v); _tile[tiles[i]] = v; Controls.Add(p); Round(p, 8); x += w + 8;
             }
@@ -661,8 +663,13 @@ namespace GpuLab
             _last = s;
             _tile["Core"].Text = s.CoreMhz + " MHz";
             _tile["Voltage"].Text = s.VoltageMv > 0 ? s.VoltageMv + " mV" : "—";
-            _tile["Temp"].Text = s.TempC + " °C";
+            int hot, memC; NvCurve.ExtraTemps(out hot, out memC);
+            // hot spot next to the GPU temperature, and the memory's own temperature on cards that report one
+            _tile["Temp"].Text = hot > 0 ? s.TempC + " / " + hot + " °C" : s.TempC + " °C";
             _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
+            TileHead("Temp", hot > 0 ? "TEMP / HOT SPOT" : "TEMP");
+            TileHead("Memory", memC > 0 ? "MEMORY · " + memC + " °C" : "MEMORY");
+            _tileHead["Memory"].ForeColor = memC >= MemScan.MemPauseC ? Accent : memC >= MemScan.MemPauseC - 10 ? Warn : Dim;
             _tile["Power"].Text = s.PowerW.ToString("F0") + (s.PowerLimitW > 0 ? " / " + s.PowerLimitW.ToString("F0") : "") + " W";
             _tile["Load"].Text = s.LoadPct >= 0 ? s.LoadPct + " %" : "—";
             RefreshUpdateCard();

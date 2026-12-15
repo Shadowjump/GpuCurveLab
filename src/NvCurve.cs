@@ -33,7 +33,10 @@ namespace GpuLab
         private const uint ID_Initialize = 0x0150E828, ID_Enum = 0xE5AC921F,
             ID_VfInfo = 0x507B4B59, ID_VfGetControl = 0x23F1B133, ID_VfSetControl = 0x0733E009, ID_VfStatus = 0x21537AD4,
             ID_VoltStatus = 0x465F9BCF, ID_PerfDecrease = 0x7F7F4600, ID_ClkRanges = 0x64B43A6A,
-            ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B;
+            ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B, ID_ThermalSensors = 0x65FE3AAD;
+        // Private thermal sensor list: version, mask, 8 reserved ints, 32 temperatures in 1/256 °C (absent = 255 °C).
+        private const int ThermSize = 168, ThermVer = 0x000200A8, ThermTemps = 40, HotSpotSlot = 2, MemSlot = 9;
+        private static int _thermBits = -1;
 
         private const int InfoSize = 6188, InfoVer = 0x0001182C, InfoStride = 24;
         private const int CtrlSize = 9248, CtrlVer = 0x00012420, CtrlStride = 36, CtrlOffsetField = 0x14;
@@ -196,6 +199,51 @@ namespace GpuLab
                 IntPtr b = Alloc(VoltSize, VoltVer);
                 try { return Fn<D_Buf>(ID_VoltStatus)(_gpu, b) == 0 ? Marshal.ReadInt32(b, 0x28) / 1000 : 0; }
                 catch { return 0; }
+                finally { Marshal.FreeHGlobal(b); }
+            }
+        }
+
+        /// <summary>
+        /// Hot spot and memory (junction) temperature in °C, 0 = not reported. Slot 1 is the GPU temperature (matches NVML),
+        /// slot 2 the hot spot (an RTX 5070 Ti laptop: GPU + 10 °C idle, + 14 °C under load), slot 9 the memory junction:
+        /// filled on cards with a memory sensor (GDDR6X desktop cards), 255 = none (the 5070 Ti laptop's GDDR7 reports none).
+        /// </summary>
+        public static void ExtraTemps(out int hotSpotC, out int memoryC)
+        {
+            hotSpotC = memoryC = 0;
+            if (_thermBits == 0 || !Init()) return;
+            lock (Gate)
+            {
+                IntPtr b = Alloc(ThermSize, ThermVer);
+                try
+                {
+                    D_Buf f = Fn<D_Buf>(ID_ThermalSensors);
+                    if (_thermBits < 0)
+                    {
+                        // how many sensors this GPU has: the call fails for a mask bit past the last one
+                        int n = 0;
+                        for (; n < 32; n++)
+                        {
+                            for (int i = 0; i < ThermSize; i += 4) Marshal.WriteInt32(b, i, 0);
+                            Marshal.WriteInt32(b, 0, ThermVer); Marshal.WriteInt32(b, 4, 1 << n);
+                            if (f(_gpu, b) != 0) break;
+                        }
+                        _thermBits = n;
+                        if (n == 0) return;
+                        for (int i = 0; i < ThermSize; i += 4) Marshal.WriteInt32(b, i, 0);
+                        Marshal.WriteInt32(b, 0, ThermVer);
+                    }
+                    Marshal.WriteInt32(b, 4, (int)((1L << _thermBits) - 1));
+                    if (f(_gpu, b) != 0) return;
+                    Func<int, int> at = slot =>
+                    {
+                        if (slot >= _thermBits) return 0;
+                        int c = (int)Math.Round(Marshal.ReadInt32(b, ThermTemps + 4 * slot) / 256.0);
+                        return c > 0 && c < 150 ? c : 0;
+                    };
+                    hotSpotC = at(HotSpotSlot); memoryC = at(MemSlot);
+                }
+                catch { _thermBits = 0; }   // function missing on this driver: stop asking
                 finally { Marshal.FreeHGlobal(b); }
             }
         }
