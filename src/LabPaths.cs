@@ -61,7 +61,8 @@ namespace GpuLab
                     {
                         foreach (string f in done) try { File.Move(Path.Combine(keep, f), Path.Combine(dir, f)); } catch { }
                         try { if (Directory.Exists(keep) && Directory.GetFileSystemEntries(keep).Length <= 1) Directory.Delete(keep, true); } catch { }
-                        return null;
+                        return "A different GPU is installed, but the earlier GPU's results could not be set aside (a file is in use). "
+                             + "What is shown belongs to the other card: don't apply it. Close other lab windows and start the lab again.";
                     }
                 }
                 WriteAtomic(idFile, id);
