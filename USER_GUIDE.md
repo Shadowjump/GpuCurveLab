@@ -98,8 +98,9 @@ efficiency.
 
 The three **Apply** buttons under the results apply a ready-made curve (you confirm first):
 - **same speed**: your usual full-load clock at the lowest voltage that held it. Best default for laptops.
-- **best efficiency**: the most clock per watt.
-- **max OC**: the highest clock that passed.
+- **best efficiency**: the most MHz per mV among the proven results (the knee), close to the most clock per watt.
+- **max OC**: the highest clock that passed, minus one 15 MHz bin for safety, at the lowest voltage that ran within
+  one bin of it.
 
 The applied one turns green and says *(active)*.
 

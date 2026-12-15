@@ -51,11 +51,7 @@ namespace GpuLab
             try
             {
                 string text = "mv=" + c.Mv + "\r\nmhz=" + c.Mhz + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\n";
-                using (var fs = new FileStream(FilePath, FileMode.Create, FileAccess.Write, FileShare.Read))
-                {
-                    byte[] b = System.Text.Encoding.UTF8.GetBytes(text);
-                    fs.Write(b, 0, b.Length); fs.Flush(true);   // on disk before the curve is written
-                }
+                LabPaths.WriteAtomic(FilePath, text);   // flushed to disk before the curve is written; never half-written (N-11)
                 return true;
             }
             catch { return false; }

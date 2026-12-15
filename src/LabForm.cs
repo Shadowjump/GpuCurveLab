@@ -105,6 +105,7 @@ namespace GpuLab
             _timer.Tick += delegate { Tick(); };
             Load += delegate
             {
+                _scanTop0 = _cardScan.Top; _clientH0 = ClientSize.Height;   // scaled by now: Relayout compares against these
                 // After DPI scaling: ListView columns don't scale, and wrapped notes must stay inside their card.
                 foreach (ListView lv in new[] { _lvPhases, _lvScan })
                 {
@@ -147,6 +148,7 @@ namespace GpuLab
             };
             FormClosing += delegate
             {
+                _closing = true;   // from here on, work queued by other threads (update, scan status) is dropped
                 // Let the scan write its STOP line and put the curve back before the window (or the process) goes:
                 // a step left open in the journal would be read as a crash, i.e. a permanent false "unstable".
                 if (_scan != null && _scan.Running) { _scan.Stop(); _scan.Join(12000); }
@@ -340,6 +342,18 @@ namespace GpuLab
                 }
             _chkAuto.Left = x; _chkAuto.Top = y + (_btnPl.Height - _chkAuto.Height) / 2;
             _cardCurve.Height = Math.Max(_cardCurve.Height, Math.Max(_chkAuto.Bottom, _btnPl.Top + _btnPl.Height) + pad);
+            // A taller curve card (wrapped text, the power-limit row, large text scaling) pushes the scan card down and the
+            // window grows with it, instead of the two cards overlapping (audit N-10).
+            // Only once the window is scaled (_scanTop0 is taken in Load), and only for a real overlap.
+            if (_scanTop0 > 0)
+            {
+                int scanTop = Math.Max(_scanTop0, _cardCurve.Bottom + gap / 2);
+                if (_cardScan.Top != scanTop)
+                {
+                    _cardScan.Top = scanTop;
+                    ClientSize = new Size(ClientSize.Width, Math.Max(_clientH0, scanTop + _cardScan.Height + (_clientH0 - _scanTop0 - _cardScan.Height)));
+                }
+            }
 
             // scan card: buttons → description → recommendations → "Use" buttons at the bottom
             FitHeight(_lblScan, _cardScan);
@@ -357,8 +371,24 @@ namespace GpuLab
             _btnUseSame.Top = _btnUseBest.Top = _btnUseMax.Top = _cardScan.ClientSize.Height - _btnUseSame.Height - pad;
             _btnUseBest.Left = _btnUseSame.Right + gap; _btnUseMax.Left = _btnUseBest.Right + gap;
             _chkAuto2.Left = _btnUseMax.Right + gap * 2; _chkAuto2.Top = _btnUseMax.Top + (_btnUseMax.Height - _chkAuto2.Height) / 2;
+            FitAuto2();
             _lblReco.Top = _lblScan.Bottom + gap;
             FitReco();
+        }
+
+        private int _scanTop0, _clientH0;   // scan card top and window height as designed, after DPI scaling
+
+        /// <summary>The tick box next to the result buttons stays inside the card: a wide active button ("✓ best
+        /// efficiency (active)") at large text scaling leaves less room, so the label gets shorter (audit N-10).</summary>
+        private void FitAuto2()
+        {
+            if (_chkAuto2 == null || _cardScan == null) return;
+            int right = _cardScan.ClientSize.Width - _lblProfNote.Left;
+            foreach (string t in new[] { _chkAuto.Text, "Reapply at startup", "Reapply" })
+            {
+                _chkAuto2.Text = t;
+                if (_chkAuto2.Right <= right) break;
+            }
         }
 
         /// <summary>The recommendations reach down to the "Use" buttons, or to the card's edge while those are hidden.</summary>
@@ -466,9 +496,20 @@ namespace GpuLab
             {
                 UpdateInfo u = null;
                 try { System.Threading.Thread.Sleep(3000); u = Updater.Check(); } catch { }   // offline / rate limited: say nothing
-                if (u != null) try { BeginInvoke((MethodInvoker)delegate { OfferUpdate(u); }); } catch { }
+                if (u != null) Ui(delegate { OfferUpdate(u); });
             }) { IsBackground = true, Name = "UpdateCheck" };
             t.Start();
+        }
+
+        private volatile bool _closing;
+
+        /// <summary>Runs m on the UI thread unless the window is closing or gone (audit N-05): checked when queued and
+        /// again when it runs, since a close can come in between.</summary>
+        private void Ui(MethodInvoker m)
+        {
+            if (_closing || IsDisposed || Disposing || !IsHandleCreated) return;
+            try { BeginInvoke((MethodInvoker)delegate { if (!_closing && !IsDisposed && !Disposing) m(); }); }
+            catch (InvalidOperationException) { }   // includes ObjectDisposedException: the window went away
         }
 
         private bool LabBusy { get { return _phaseIdx >= 0 || (_scan != null && _scan.Running); } }
@@ -528,17 +569,18 @@ namespace GpuLab
                 {
                     string file = Updater.Download(u, pct =>
                     {
-                        try { BeginInvoke((MethodInvoker)delegate { _updBar.Width = full * pct / 100; _updText.Text = "Downloading… " + pct + " %"; }); } catch { }
+                        Ui(delegate { _updBar.Width = full * pct / 100; _updText.Text = "Downloading… " + pct + " %"; });
                     });
-                    BeginInvoke((MethodInvoker)delegate { Install(file, u); });
+                    Ui(delegate { Install(file, u); });
                 }
-                catch (Exception ex) { try { BeginInvoke((MethodInvoker)delegate { UpdateFailed(ex.Message); }); } catch { } }
+                catch (Exception ex) { string m = ex.Message; Ui(delegate { UpdateFailed(m); }); }
             }) { IsBackground = true, Name = "UpdateDownload" };
             t.Start();
         }
 
         private void Install(string file, UpdateInfo u)
         {
+            if (_closing || IsDisposed) { try { File.Delete(file); } catch { } return; }   // the user closed the lab meanwhile: no swap, no relaunch
             if (LabBusy) { try { File.Delete(file); } catch { } UpdateFailed("a profile or scan was started"); return; }
             _updBar.Width = _updTrack.ClientSize.Width;
             _updText.Text = "Checked. Restarting…";
@@ -574,7 +616,7 @@ namespace GpuLab
             _tile["Temp"].Text = s.TempC + " °C";
             _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
             _tile["Power"].Text = s.PowerW.ToString("F0") + (s.PowerLimitW > 0 ? " / " + s.PowerLimitW.ToString("F0") : "") + " W";
-            _tile["Load"].Text = s.LoadPct + " %";
+            _tile["Load"].Text = s.LoadPct >= 0 ? s.LoadPct + " %" : "—";
             RefreshUpdateCard();
             _tile["Memory"].Text = s.MemMhz + " MHz";
             _tile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL) + (s.PState >= 0 ? "  · P" + s.PState : "");
@@ -837,17 +879,17 @@ namespace GpuLab
                 int oldMv = _typicalMv, oldMhz = _typicalMhz; _typicalMv = 0; _typicalMhz = 0;
                 try
                 {
-                    if (File.Exists(ProfilePath))
-                        foreach (string l in File.ReadAllLines(ProfilePath))
+                    foreach (string l in LabPaths.ReadLinesShared(ProfilePath) ?? new string[0])
                         { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out _typicalMv); int.TryParse(f[2], out _typicalMhz); } }
                 }
                 catch { }
+                FlatLoadForm.ForgetPasses();
                 string msg = string.Format("Profile not saved: {0} ({1} MHz @ {2} mV, {3:F0} W), so that is not its real full-load clock.", problem, oldMhz, oldMv, full.MedW);
                 _lblProfile.Text = msg;
                 MessageBox.Show(this, msg + "\n\nOn a laptop: switch to discrete GPU / dGPU-only mode (MUX, in the maker's app or BIOS), plug in the charger, and close games, video and other GPU apps. Check that no frame-rate cap is set in the NVIDIA app or Control Panel. Then profile again.\n\nIf it still happens, please add the GPU info report to a GitHub issue.", "Profile");
                 return;
             }
-            SaveProfile();
+            if (!SaveProfile()) { _typicalMv = 0; _typicalMhz = 0; return; }
             PrefillSafe();
             RebuildPlan(); RefreshScanList();
             // "--profile --autoscan" (started on purpose with those words): carry on with the scan, no question asked.
@@ -866,20 +908,25 @@ namespace GpuLab
 
         private string ProfilePath { get { return Path.Combine(_dir, "profile.txt"); } }
 
-        private void SaveProfile()
+        private bool SaveProfile()
         {
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("typical " + _typicalMv + " " + _typicalMhz + " " + DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
             foreach (Phase p in _phases)
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "phase {0} {1} {2} {3:F1} {4} {5} {6} {7}", p.Name, p.MedMhz, p.MedMv, p.MedW, p.MedTempC, p.MaxTempC, p.MainLimit.Replace(' ', '_'), p.MedLoadPct));
-            File.WriteAllText(ProfilePath, sb.ToString());
+            try { LabPaths.WriteAtomic(ProfilePath, sb.ToString()); return true; }   // never half-written (audit N-11)
+            catch (Exception ex) { _lblProfile.Text = "The profile could not be saved: " + ex.Message; return false; }
         }
 
         private void LoadProfile()
         {
-            if (!File.Exists(ProfilePath)) { _lblProfile.Text = "Not profiled yet."; return; }
+            // Read shared and never throw: this runs in Shown, before the live timer starts (audit N-11).
+            string[] lines;
+            try { lines = LabPaths.ReadLinesShared(ProfilePath); }
+            catch (Exception ex) { _lblProfile.Text = "The saved profile could not be read: " + ex.Message; return; }
+            if (lines == null) { _lblProfile.Text = "Not profiled yet."; return; }
             _phases = new List<Phase>();
-            foreach (string l in File.ReadAllLines(ProfilePath))
+            foreach (string l in lines)
             {
                 string[] f = l.Split(' ');
                 if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out _typicalMv); int.TryParse(f[2], out _typicalMhz); }
@@ -949,8 +996,8 @@ namespace GpuLab
             Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
             _scan = new ScanEngine(_journal, _plan) { DryRun = _dry, MaxAboveStockMhz = _maxAbove, IdleTempC = idle != null ? idle.MedTempC : 0 };
             if (_dry) { _scan.StepSeconds = 4; _scan.ConfirmSeconds = 6; }
-            _scan.Status += msg => { try { BeginInvoke((MethodInvoker)delegate { _lblScan.Text = msg; }); } catch (InvalidOperationException) { } };
-            _scan.Changed += () => { try { BeginInvoke((MethodInvoker)delegate { RefreshScanList(); }); } catch (InvalidOperationException) { } };
+            _scan.Status += msg => Ui(delegate { _lblScan.Text = msg; });
+            _scan.Changed += () => Ui(delegate { RefreshScanList(); });
             _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _numMax.Enabled = false; _numBelow.Enabled = false;
             _scanWasRunning = true;
             _scan.Start();
@@ -1041,7 +1088,7 @@ namespace GpuLab
                 // The Stable column is what is PROVEN at this real voltage (2-minute runs at this voltage or lower), not
                 // the row's own search result, which the GPU may have run at a higher voltage.
                 int proven = Smart.ProvenAt(_plan, p.VoltageMv);
-                bool own = p.Proofs.Any(q => q.Mhz == proven && q.Mv <= p.VoltageMv);
+                bool own = p.ProofList.Any(q => q.Mhz == proven && q.Mv <= p.VoltageMv);
                 if (p.Finished && proven > 0)
                 {
                     if (!own) state = "same as lower voltage";
@@ -1077,7 +1124,7 @@ namespace GpuLab
                 SavedCurve on = AppliedLabCurve();
                 MarkUse(_btnUseSame, "same speed", same, on); MarkUse(_btnUseBest, "best efficiency", best, on); MarkUse(_btnUseMax, "max OC", max, on);
                 int g = _btnUseBest.Left - _btnUseSame.Right; if (g < 4) g = 8;   // keep the spacing when a label got longer
-                _btnUseBest.Left = _btnUseSame.Right + g; _btnUseMax.Left = _btnUseBest.Right + g; _chkAuto2.Left = _btnUseMax.Right + g * 2;
+                _btnUseBest.Left = _btnUseSame.Right + g; _btnUseMax.Left = _btnUseBest.Right + g; _chkAuto2.Left = _btnUseMax.Right + g * 2; FitAuto2();
             }
             FitReco();
         }
@@ -1086,11 +1133,15 @@ namespace GpuLab
         private void PaintChart(object sender, PaintEventArgs e)
         {
             Graphics g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle r = new Rectangle(58, 34, _chart.Width - 78, _chart.Height - 74);
+            // Margins from the real text size, not fixed 96-dpi pixels: at 150 % the fonts grow and would run into the
+            // plot, the legend items into each other (audit N-10).
             Font f = ChartFont;
+            float k = g.DpiX / 96f, th = f.GetHeight(g);
+            int left = (int)(g.MeasureString("4000", f).Width + 16 * k), top = (int)(26 * k + th);
+            Rectangle r = new Rectangle(left, top, _chart.Width - left - (int)(20 * k), _chart.Height - top - (int)(2 * th + 10 * k));
             using (var dim = new SolidBrush(Dim)) using (var grid = new Pen(Line))
             {
-                g.DrawString("VOLTAGE / FREQUENCY CURVE", ChartBold, dim, 12, 8);
+                g.DrawString("VOLTAGE / FREQUENCY CURVE", ChartBold, dim, 12 * k, 8 * k);
                 // Axes come from this GPU's own curve; the fixed numbers only draw an empty grid when no curve was read.
                 int vMin = 500, vMax = 1300, fMin = 0, fMax = 3500;
                 if (_curve != null && _curve.Count > 1)
@@ -1101,9 +1152,9 @@ namespace GpuLab
                 }
                 Func<int, float> X = v => r.Left + (float)(v - vMin) / (vMax - vMin) * r.Width;
                 Func<int, float> Y = mhz => r.Bottom - (float)(mhz - fMin) / (fMax - fMin) * r.Height;
-                for (int v = vMin; v <= vMax; v += 50) { g.DrawLine(grid, X(v), r.Top, X(v), r.Bottom); if (v % 100 == 0) g.DrawString(v + "", f, dim, X(v) - 12, r.Bottom + 4); }
-                for (int m = 0; m <= fMax; m += 500) { g.DrawLine(grid, r.Left, Y(m), r.Right, Y(m)); g.DrawString(m + "", f, dim, 12, Y(m) - 7); }
-                g.DrawString("mV", f, dim, r.Right - 24, r.Bottom + 19);
+                for (int v = vMin; v <= vMax; v += 50) { g.DrawLine(grid, X(v), r.Top, X(v), r.Bottom); if (v % 100 == 0) g.DrawString(v + "", f, dim, X(v) - g.MeasureString(v + "", f).Width / 2, r.Bottom + 3 * k); }
+                for (int m = 0; m <= fMax; m += 500) { g.DrawLine(grid, r.Left, Y(m), r.Right, Y(m)); g.DrawString(m + "", f, dim, r.Left - 6 * k - g.MeasureString(m + "", f).Width, Y(m) - th / 2); }
+                g.DrawString("mV", f, dim, r.Right - g.MeasureString("mV", f).Width, r.Bottom + 3 * k + th);
 
                 if (_curve != null && _curve.Count > 1)
                 {
@@ -1127,22 +1178,26 @@ namespace GpuLab
                 if (now != null)
                     using (var pen = new Pen(Warn, 2f)) g.DrawEllipse(pen, X(now.VoltageMv) - 7, Y(_scan.CurrentMhz) - 7, 14, 14);
                 if (_typicalMv > 0)
-                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5, Y(_typicalMhz) - 5, 10, 10); g.DrawString("usual full load", f, b, X(_typicalMv) + 8, Y(_typicalMhz) - 18); }
+                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5, Y(_typicalMhz) - 5, 10, 10); g.DrawString("usual full load", f, b, X(_typicalMv) + 8, Y(_typicalMhz) - th); }
                 using (var b = new SolidBrush(Color.FromArgb(70, Accent)))
                     foreach (Sample s in _history) if (s.VoltageMv >= vMin) g.FillEllipse(b, X(s.VoltageMv) - 2.5f, Y(s.CoreMhz) - 2.5f, 5, 5);
                 if (_last != null && _last.VoltageMv >= vMin)
                     using (var b = new SolidBrush(Accent)) g.FillEllipse(b, X(_last.VoltageMv) - 6, Y(_last.CoreMhz) - 6, 12, 12);
 
-                // legend
-                float lx = r.Right - 405, ly = r.Top + 6;
-                Legend(g, f, lx, ly, Color.FromArgb(110, 110, 125), "stock"); Legend(g, f, lx + 72, ly, Blue, "current curve");
-                Legend(g, f, lx + 204, ly, Accent, "live"); Legend(g, f, lx + 266, ly, Good, "stable (scan)");
+                // legend: on the title row, right-aligned, each item as wide as its text
+                var items = new[] { new KeyValuePair<Color, string>(Color.FromArgb(110, 110, 125), "stock"), new KeyValuePair<Color, string>(Blue, "current curve"),
+                                    new KeyValuePair<Color, string>(Accent, "live"), new KeyValuePair<Color, string>(Good, "stable (scan)") };
+                float gap = 14 * k, total = 0;
+                foreach (var it in items) total += 13 * k + g.MeasureString(it.Value, f).Width + gap;
+                float lx = r.Right - total + gap, ly = 8 * k;
+                foreach (var it in items) { Legend(g, f, k, lx, ly, it.Key, it.Value); lx += 13 * k + g.MeasureString(it.Value, f).Width + gap; }
             }
         }
 
-        private static void Legend(Graphics g, Font f, float x, float y, Color c, string t)
+        private static void Legend(Graphics g, Font f, float k, float x, float y, Color c, string t)
         {
-            using (var b = new SolidBrush(c)) { g.FillRectangle(b, x, y + 5, 10, 4); g.DrawString(t, f, b, x + 13, y); }
+            float h = f.GetHeight(g);
+            using (var b = new SolidBrush(c)) { g.FillRectangle(b, x, y + h / 2 - 2 * k, 10 * k, 4 * k); g.DrawString(t, f, b, x + 13 * k, y); }
         }
     }
 }

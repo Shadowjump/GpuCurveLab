@@ -266,8 +266,9 @@ namespace GpuLab
         {
             why = ""; liveMv = 0;
             Current = sp; CurrentMhz = f; StepKind = kind;
-            Record(sp, kind, f, DryRun ? "dry run" : "", 0);
             Changed_();
+            // The TEST / CONFIRM line is written just before the clock under test goes on the GPU, not here: a crash
+            // during the stock-curve reset / warm-up below would otherwise be blamed on a clock that never ran (audit N-01).
 
             // Loads (and the CUDA reference result) must come up on the stock curve, never on the clock under test.
             if (!DryRun)
@@ -292,6 +293,7 @@ namespace GpuLab
                 CurvePoint anchor = Smart.Anchor(_stock, sp.VoltageMv);
                 if (anchor == null || offsets.Count == 0) { why = "no curve point at " + sp.VoltageMv + " mV."; return Outcome.Abort; }
                 bool cap = Smart.Clamp(offsets, _rmin, _rmax); capped = cap;
+                Record(sp, kind, f, "", 0);   // write-ahead: from here on a crash counts against f
                 if (!NvCurve.WriteOffsets(offsets, true)) { why = "can't write the curve: " + NvCurve.LastError + "."; return Outcome.Abort; }
                 string capErr;
                 if (cap && !Nvml.LockMaxClock(f, out capErr)) { NvCurve.ResetToStock(); why = capErr + "."; return Outcome.Abort; }
@@ -305,6 +307,7 @@ namespace GpuLab
                     return Outcome.Limit;
                 }
             }
+            else Record(sp, kind, f, "dry run", 0);
 
             Interlocked.Exchange(ref _cuda.Mismatches, 0);
             if (!_cuda.Running) _cuda.Start();
@@ -326,7 +329,7 @@ namespace GpuLab
                 if (pulse) { double ph = t % 10; SetLoad(ph < 7 ? 1.0 : 0.35); settled = t > 4 && ph >= 1.5 && ph < 7; }
 
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
-                if (settled) { if (s.VoltageMv > 0) volts.Add(s.VoltageMv); if (s.CoreMhz > 0) clocks.Add(s.CoreMhz); loads.Add(s.LoadPct); reasons |= s.Reasons; }
+                if (settled) { if (s.VoltageMv > 0) volts.Add(s.VoltageMv); if (s.CoreMhz > 0) clocks.Add(s.CoreMhz); if (s.LoadPct >= 0) loads.Add(s.LoadPct); reasons |= s.Reasons; }
 
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
@@ -376,7 +379,7 @@ namespace GpuLab
             }
             // A pass only counts if the GPU really ran this clock under real load for the step.
             if (clocks.Count < 4) { why = "the GPU clock could not be read during the test."; return Outcome.Abort; }
-            if (load < 60) { why = "the test only loaded the GPU to " + load + "% (another app in the way, or, on a laptop, the screen is not driven by the NVIDIA GPU?)."; return Outcome.Abort; }
+            if (loads.Count > 0 && load < 60) { why = "the test only loaded the GPU to " + load + "% (another app in the way, or, on a laptop, the screen is not driven by the NVIDIA GPU?)."; return Outcome.Abort; }
             if (liveMhz < f - ColdBelowMhz) { why = string.Format("GPU ran only {0} MHz", liveMhz); return Outcome.Cold; }
             if (liveMhz < f - ReachToleranceMhz)
             {
@@ -408,7 +411,7 @@ namespace GpuLab
             {
                 if (_stop) return false;
                 Current = sp; Changed_();
-                int tries = 0;
+                int tries = 0, stalls = 0;
                 while (true)
                 {
                     if (!ColdWait()) { Record(sp, "STOP", sp.StableMhz, "stopped by user", 0); return false; }
@@ -430,7 +433,17 @@ namespace GpuLab
                         if (++tries >= 2) { AbortScan(sp, sp.StableMhz, "something else keeps resetting the curve (another tuning tool or a mode switch?)."); return false; }
                         Record(sp, "PAUSE", sp.StableMhz, why + ", cold check repeats", 0); continue;
                     }
-                    // Fail / FailRestart / Stall: unstable on a cool GPU
+                    // One stall (the 3D window froze, e.g. a desktop hiccup) says nothing about the clock: restart the
+                    // loads and repeat, as a hot step does. Only a second one in a row counts as a fail (audit N-09).
+                    if (o == Outcome.Stall && ++stalls < 2)
+                    {
+                        Record(sp, "PAUSE", sp.StableMhz, why + ", loads restarted, cold check repeats", 0);
+                        if (!DryRun) NvCurve.ResetToStock();
+                        string re = RestartLoads(); if (re != null) { AbortScan(sp, sp.StableMhz, re); return false; }
+                        continue;
+                    }
+                    if (o == Outcome.Stall) why = "3D load froze twice at this clock";
+                    // Fail / FailRestart / second Stall: unstable on a cool GPU
                     int f = sp.StableMhz;
                     Record(sp, "FAIL", f, "cold: " + why);
                     Say(string.Format("Cold check: {0} MHz @ {1} mV failed on a cool GPU ({2}). That voltage gets searched again below it.", f, sp.VoltageMv, why));

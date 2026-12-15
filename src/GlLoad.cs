@@ -365,11 +365,35 @@ void main() {
             {
                 if (_flat < 0)
                 {
-                    try { string n = new Nvml().Name ?? ""; _flat = n.IndexOf("Laptop", StringComparison.OrdinalIgnoreCase) >= 0 ? 1 : 0; }
+                    try
+                    {
+                        string n; using (var nv = new Nvml()) n = nv.Name ?? "";   // disposed: no leaked NVML init (audit N-12)
+                        _flat = IsLaptopName(n) || HasBattery() ? 1 : 0;
+                    }
                     catch { _flat = 0; }
                 }
                 return _flat == 1;
             }
+        }
+
+        /// <summary>Recent drivers say "Laptop GPU"; RTX 20 laptops often say "Max-Q" / "Mobile", or nothing (then HasBattery).</summary>
+        public static bool IsLaptopName(string n)
+        {
+            foreach (string k in new[] { "Laptop", "Max-Q", "Mobile" })
+                if (n.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        /// <summary>A system battery = a laptop. (A desktop on a USB UPS can report one too: it then gets the flat load,
+        /// which only means its profile settles a little higher; nothing unsafe.)</summary>
+        private static bool HasBattery()
+        {
+            try
+            {
+                BatteryChargeStatus b = SystemInformation.PowerStatus.BatteryChargeStatus;
+                return (b & BatteryChargeStatus.NoSystemBattery) == 0 && b != BatteryChargeStatus.Unknown;
+            }
+            catch { return false; }
         }
 
         /// <summary>False in hybrid mode when Windows gave the window to the integrated GPU: then it loads the wrong chip.</summary>

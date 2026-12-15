@@ -42,20 +42,64 @@ namespace GpuLab
                 if (old.Length > 0)
                 {
                     string keep = Path.Combine(dir, "previous-gpu-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
-                    foreach (string f in PerGpuFiles)
+                    // All or nothing (audit N-11): a file that stays locked puts back the ones already moved and leaves
+                    // gpu-id.txt as it was, so the next start tries again instead of splitting the data in two.
+                    var done = new System.Collections.Generic.List<string>();
+                    try
                     {
-                        string src = Path.Combine(dir, f);
-                        if (!File.Exists(src)) continue;
-                        Directory.CreateDirectory(keep);
-                        File.Move(src, Path.Combine(keep, f));
-                        moved = keep;
+                        foreach (string f in PerGpuFiles)
+                        {
+                            string src = Path.Combine(dir, f);
+                            if (!File.Exists(src)) continue;
+                            Directory.CreateDirectory(keep);
+                            Retry(delegate { File.Move(src, Path.Combine(keep, f)); });
+                            done.Add(f); moved = keep;
+                        }
+                        if (moved != null) File.WriteAllText(Path.Combine(keep, "gpu-id.txt"), old);
                     }
-                    if (moved != null) File.WriteAllText(Path.Combine(keep, "gpu-id.txt"), old);
+                    catch
+                    {
+                        foreach (string f in done) try { File.Move(Path.Combine(keep, f), Path.Combine(dir, f)); } catch { }
+                        try { if (Directory.Exists(keep) && Directory.GetFileSystemEntries(keep).Length <= 1) Directory.Delete(keep, true); } catch { }
+                        return null;
+                    }
                 }
-                File.WriteAllText(idFile, id);
+                WriteAtomic(idFile, id);
                 return moved == null ? null : "A different GPU is installed now, so the earlier profile, scan results and saved curve were set aside (" + moved + "). Profile this GPU to start.";
             }
             catch { return null; }
+        }
+
+        private static void Retry(Action a)
+        {
+            for (int i = 0; ; i++)
+            {
+                try { a(); return; }
+                catch (IOException) { if (i >= 9) throw; System.Threading.Thread.Sleep(200); }   // antivirus / backup holding it
+            }
+        }
+
+        /// <summary>Writes a state file so that a crash or power loss leaves either the old or the new content, never a
+        /// half-written file: temp file flushed to disk, then swapped in (audit N-11).</summary>
+        public static void WriteAtomic(string path, string text)
+        {
+            string tmp = path + ".tmp";
+            byte[] b = new System.Text.UTF8Encoding(false).GetBytes(text);
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) { fs.Write(b, 0, b.Length); fs.Flush(true); }
+            Retry(delegate
+            {
+                if (File.Exists(path)) File.Replace(tmp, path, null, true);
+                else File.Move(tmp, path);
+            });
+        }
+
+        /// <summary>All lines of a text file, shared with writers (another lab window, antivirus); null if missing.</summary>
+        public static string[] ReadLinesShared(string path)
+        {
+            if (!File.Exists(path)) return null;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(fs, System.Text.Encoding.UTF8))
+                return sr.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
         }
 
         /// <summary>
@@ -167,7 +211,7 @@ namespace GpuLab
                         if (i > 0 && l.Substring(0, i).Trim() != key) lines.Add(l);
                     }
                 lines.Add(key + "=" + value.ToString(CultureInfo.InvariantCulture));
-                File.WriteAllLines(FilePath, lines.ToArray());
+                LabPaths.WriteAtomic(FilePath, string.Join("\r\n", lines.ToArray()) + "\r\n");
             }
             catch { }
         }

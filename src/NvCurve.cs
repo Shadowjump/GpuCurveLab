@@ -142,12 +142,17 @@ namespace GpuLab
             if (!Init()) return false;
             lock (Gate)
             {
-                IntPtr info = Alloc(InfoSize, InfoVer), ctrl = Alloc(CtrlSize, CtrlVer);
+                IntPtr info = Alloc(InfoSize, InfoVer), stat = Alloc(StatSize, StatVer), ctrl = Alloc(CtrlSize, CtrlVer);
                 try
                 {
                     int r = Fn<D_Buf>(ID_VfInfo)(_gpu, info);
                     if (r != 0) { LastError = "VF info " + r; return false; }
                     uint[] mask = ReadMask(info);
+                    // Same filter as Read: memory-domain points can pass the info check, and the lab never touches
+                    // memory (audit N-07). Without the status table we can't tell them apart: write nothing.
+                    WriteMask(stat, mask);
+                    r = Fn<D_Buf>(ID_VfStatus)(_gpu, stat);
+                    if (r != 0) { LastError = "VF status " + r; return false; }
                     WriteMask(ctrl, mask);
                     r = Fn<D_Buf>(ID_VfGetControl)(_gpu, ctrl);
                     if (r != 0) { LastError = "VF control " + r; return false; }
@@ -156,6 +161,7 @@ namespace GpuLab
                         if (!Bit(mask, i)) continue;
                         int ib = Points + i * InfoStride;
                         if (Marshal.ReadInt32(info, ib) != 0 || Marshal.ReadByte(info, ib + 4) != 1) continue;
+                        if (Marshal.ReadInt32(stat, Points + i * StatStride) != 0) continue;   // memory domain
                         int at = Points + i * CtrlStride + CtrlOffsetField;
                         int mhz;
                         if (offsetMhzBySlot != null && offsetMhzBySlot.TryGetValue(i, out mhz)) Marshal.WriteInt32(ctrl, at, mhz * 1000);
@@ -168,7 +174,7 @@ namespace GpuLab
                     return true;
                 }
                 catch (Exception ex) { LastError = ex.Message; return false; }
-                finally { Marshal.FreeHGlobal(info); Marshal.FreeHGlobal(ctrl); }
+                finally { Marshal.FreeHGlobal(info); Marshal.FreeHGlobal(stat); Marshal.FreeHGlobal(ctrl); }
             }
         }
 

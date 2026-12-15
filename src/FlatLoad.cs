@@ -163,7 +163,10 @@ void main() {
                 var win = Stopwatch.StartNew();
                 double busy = 50 * _intensity;
                 while (win.Elapsed.TotalMilliseconds < busy && !IsDisposed) DrawFrame();
-                double rest = 50 - win.Elapsed.TotalMilliseconds;
+                // One frame can take longer than the whole 50 ms window on a slow GPU: rest in proportion to what was
+                // really drawn, or Light / Medium would run at 100 % (audit N-08).
+                double drew = win.Elapsed.TotalMilliseconds;
+                double rest = Math.Max(50 - drew, Math.Min(500, drew * (1 - _intensity) / _intensity));
                 if (rest >= 1) System.Threading.Thread.Sleep((int)rest);
                 if (!AppIdle()) break;
             }
@@ -201,7 +204,8 @@ void main() {
         // Full intensity must keep the GPU busy, or the profile records a clock the GPU only shows half idle. Every
         // 2 s the load reads NVML utilisation; under TargetBusyPct it doubles the passes per frame (more work per
         // present, so the present / copy gap counts for less), up to MaxPasses and a frame no longer than MaxFrameMs.
-        // It only ever raises; the result is kept per GPU (flat-load.txt) so the next profile and the scan start there.
+        // It halves again when a frame takes longer than MaxFrameMs; the result is kept per GPU (flat-load.txt) so the
+        // next profile and the scan start there. A rejected profile forgets it (ForgetPasses).
         public const int TargetBusyPct = 95, MaxPasses = 8;
         private const double MaxFrameMs = 80;
         private int _passes = SavedPasses();
@@ -217,13 +221,19 @@ void main() {
             if (_tuneClock.Elapsed.TotalSeconds < 2) return;
             double avgMs = _frameMsSum / Math.Max(1, _frameCount);
             _tuneClock.Restart(); _frameMsSum = 0; _frameCount = 0;
+            if (avgMs > MaxFrameMs && _passes > 1)
+            {
+                // Too much work per frame now (slower GPU state, other mode than when it was raised): step back down
+                // so the value saved per GPU can't stay stuck high (audit N-08).
+                _passes = Math.Max(1, _passes / 2); SavePasses(_passes); return;
+            }
             if (_passes >= MaxPasses || avgMs * 2 > MaxFrameMs) return;
             try
             {
                 if (_util == null) _util = new Nvml();
                 if (!_util.Ok) return;
                 int busy = _util.Read().LoadPct;
-                if (busy >= TargetBusyPct) return;
+                if (busy < 0 || busy >= TargetBusyPct) return;   // unreadable: leave the work as it is
                 _passes = Math.Min(MaxPasses, _passes * 2);
                 SavePasses(_passes);
             }
@@ -231,6 +241,10 @@ void main() {
         }
 
         private static string PassesFile { get { return System.IO.Path.Combine(LabPaths.Dir, "flat-load.txt"); } }
+
+        /// <summary>After a rejected profile: the passes were tuned in a state that gave a wrong result (hybrid mode,
+        /// battery, a frame cap), so the next run starts from 1 again (audit N-08).</summary>
+        public static void ForgetPasses() { try { System.IO.File.Delete(PassesFile); } catch { } }
         private static int SavedPasses()
         {
             try

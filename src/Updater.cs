@@ -62,14 +62,18 @@ namespace GpuLab
             if (string.IsNullOrEmpty(tag) || !Version.TryParse(tag.TrimStart('v', 'V'), out v)) return null;
             v = Norm(v);
             if (v <= Current) return null;
-            var info = new UpdateInfo { Version = v, Tag = tag, PageUrl = Str(rel, "html_url") ?? ReleasesPage };
+            // Links from the response are only used if they are https on GitHub's own hosts (audit N-02): the page link
+            // is opened through Explorer from an elevated process, the asset link is downloaded.
+            string page = Str(rel, "html_url");
+            var info = new UpdateInfo { Version = v, Tag = tag, PageUrl = SafeUrl(page, false) ? page : ReleasesPage };
             var assets = rel.ContainsKey("assets") ? rel["assets"] as IEnumerable : null;
             if (assets != null)
                 foreach (object o in assets)
                 {
                     var a = o as Dictionary<string, object>;
                     if (a == null || !string.Equals(Str(a, "name"), AssetName, StringComparison.OrdinalIgnoreCase)) continue;
-                    info.AssetUrl = Str(a, "browser_download_url");
+                    string au = Str(a, "browser_download_url");
+                    info.AssetUrl = SafeUrl(au, true) ? au : null;
                     object size; if (a.TryGetValue("size", out size)) info.Size = Convert.ToInt64(size);
                     string d = Str(a, "digest");   // "sha256:<hex>" on assets GitHub hashed itself
                     if (d != null && d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) info.Sha256 = d.Substring(7).ToLowerInvariant();
@@ -82,6 +86,19 @@ namespace GpuLab
             }
             if (info.AssetUrl == null || info.Sha256 == null) return null;   // nothing we could verify: don't offer it
             return info;
+        }
+
+        /// <summary>https, a GitHub host (download: also its githubusercontent.com CDN), no quotes / spaces / control
+        /// characters that could break out of the Explorer argument.</summary>
+        public static bool SafeUrl(string url, bool download)
+        {
+            Uri u;
+            if (string.IsNullOrEmpty(url) || url.Length > 2000 || !Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
+            foreach (char c in url) if (c <= ' ' || c == '"' || c == '\\' || c == '<' || c == '>' || c == '^' || c == '|' || c == '`' || c == 127) return false;
+            if (u.Scheme != Uri.UriSchemeHttps || !u.IsDefaultPort || !string.IsNullOrEmpty(u.UserInfo)) return false;
+            string h = u.Host.ToLowerInvariant();
+            if (h == "github.com") return true;
+            return download && (h == "objects.githubusercontent.com" || h == "release-assets.githubusercontent.com" || h.EndsWith(".githubusercontent.com"));
         }
 
         private static string Str(Dictionary<string, object> d, string k) { object o; return d.TryGetValue(k, out o) ? o as string : null; }
@@ -97,23 +114,29 @@ namespace GpuLab
             if (string.IsNullOrEmpty(u.AssetUrl)) throw new InvalidOperationException("this release has no download");
             string tmp = DownloadPath;
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            var req = Request(u.AssetUrl); req.Accept = "application/octet-stream";
-            using (var resp = req.GetResponse())
-            using (var src = resp.GetResponseStream())
-            using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                long total = u.Size > 0 ? u.Size : resp.ContentLength, done = 0;
-                byte[] buf = new byte[65536]; int n, last = -1;
-                while ((n = src.Read(buf, 0, buf.Length)) > 0)
-                {
-                    dst.Write(buf, 0, n); done += n;
-                    if (done > 64L * 1024 * 1024) throw new InvalidOperationException("the download is far larger than the app");
-                    int pct = total > 0 ? (int)Math.Min(100, done * 100 / total) : 0;
-                    if (pct != last) { last = pct; progress(pct); }
-                }
-            }
+            // Everything from the first byte on is inside one try: a dropped connection, a timeout or a failed check
+            // never leaves a partial .download behind (audit N-13).
             try
             {
+                var req = Request(u.AssetUrl); req.Accept = "application/octet-stream";
+                using (var resp = req.GetResponse())
+                {
+                    // GitHub redirects the download to its CDN: the address it ends at must be GitHub's too (N-02).
+                    if (!SafeUrl(resp.ResponseUri.AbsoluteUri, true)) throw new InvalidOperationException("the download was redirected away from GitHub");
+                    using (var src = resp.GetResponseStream())
+                    using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        long total = u.Size > 0 ? u.Size : resp.ContentLength, done = 0;
+                        byte[] buf = new byte[65536]; int n, last = -1;
+                        while ((n = src.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            dst.Write(buf, 0, n); done += n;
+                            if (done > 64L * 1024 * 1024) throw new InvalidOperationException("the download is far larger than the app");
+                            int pct = total > 0 ? (int)Math.Min(100, done * 100 / total) : 0;
+                            if (pct != last) { last = pct; progress(pct); }
+                        }
+                    }
+                }
                 var fi = new FileInfo(tmp);
                 if (u.Size > 0 && fi.Length != u.Size) throw new InvalidOperationException("the download is incomplete");
                 string hash;

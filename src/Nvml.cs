@@ -89,7 +89,7 @@ namespace GpuLab
                 if (nvmlInit_v2() != 0) return;
                 Identity = "";
                 uint n; Count = nvmlDeviceGetCount_v2(out n) == 0 ? (int)n : 1;
-                if (nvmlDeviceGetHandleByIndex_v2(0, out _dev) != 0) return;
+                if (nvmlDeviceGetHandleByIndex_v2(0, out _dev) != 0) { try { nvmlShutdown(); } catch { } return; }   // init succeeded: undo it (N-12)
                 byte[] b = new byte[96];
                 if (nvmlDeviceGetName(_dev, b, (uint)b.Length) == 0) Name = System.Text.Encoding.ASCII.GetString(b).TrimEnd('\0');
                 byte[] u = new byte[96];
@@ -224,7 +224,8 @@ namespace GpuLab
     internal sealed class Sample
     {
         public DateTime Time;
-        public int CoreMhz, MemMhz, TempC, LoadPct, PState = -1;
+        public int CoreMhz, MemMhz, TempC, PState = -1;
+        public int LoadPct = -1;       // NVML utilisation; -1 = could not be read (never "0 % busy", audit N-04)
         public double PowerW, PowerLimitW;
         public int VoltageMv;          // from NvCurve (private NVAPI); 0 = unknown
         public ulong Reasons;

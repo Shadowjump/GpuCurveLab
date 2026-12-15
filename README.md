@@ -73,8 +73,10 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
    lower.
 4. **Three curves to choose from**, each with its own Apply button:
    - **Same speed, less power:** your usual full-load clock at the lowest voltage that held it. The safe default.
-   - **Best efficiency:** the most clock per watt.
-   - **Max OC:** the highest clock that passed, at a lower voltage than stock.
+   - **Best efficiency:** the most MHz per mV among the proven results (the knee of the curve), which in practice is
+     close to the most clock per watt.
+   - **Max OC:** the highest clock that passed (one 15 MHz bin taken off for safety), at the lowest voltage that ran
+     within one bin of it.
 
 ![Curve and profile](docs/screenshots/curve-and-profile.png)
 
@@ -125,7 +127,10 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 ## Data and privacy
 
 Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `gpu-curve.txt`,
-`power-limit.txt`, `settings.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`. Nothing is sent anywhere.
+`power-limit.txt`, `settings.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `flat-load.txt` (laptops).
+Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
+GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
+`--noupdate` to skip the check.
 Delete the folder to start from zero.
 
 Other tools may read (never write): `gpu-curve.txt` with `mv` > 0 means a lab curve is applied; the mutex

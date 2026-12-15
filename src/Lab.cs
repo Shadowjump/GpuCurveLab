@@ -42,7 +42,8 @@ namespace GpuLab
             p.MedTempC = Median(tail.Select(s => s.TempC));
             p.MaxTempC = tail.Max(s => s.TempC);
             p.MedW = MedianD(tail.Select(s => s.PowerW));
-            p.MedLoadPct = Median(tail.Select(s => s.LoadPct));
+            var busy = tail.Where(s => s.LoadPct >= 0).Select(s => s.LoadPct).ToList();
+            p.MedLoadPct = busy.Count > 0 ? Median(busy) : -1;   // unknown stays unknown: FullLoadProblem then uses the curve check only
             var reasons = tail.Select(s => Nvml.ReasonText(s.Reasons & ~0x400UL)).GroupBy(x => x).OrderByDescending(g => g.Count()).First();
             p.MainLimit = reasons.Key == "none" ? "no limit (voltage/boost)" : reasons.Key;
         }
@@ -84,7 +85,9 @@ namespace GpuLab
         public string StartedKind; public int StartedMhz;   // last TEST / CONFIRM started; survives a PAUSE (the step repeats)
         /// <summary>Every 2-minute confirm run that passed, with the voltage the GPU REALLY ran at. This, not the row's
         /// planned voltage, is what the recommendations, the Apply check and Flatten read (Smart.ProvenAt).</summary>
+        /// The scan thread changes it while the UI thread draws it: change it only under lock (Proofs), read ProofList (audit N-03).
         public readonly List<Proof> Proofs = new List<Proof>();
+        public Proof[] ProofList { get { lock (Proofs) return Proofs.ToArray(); } }
         public int LiveMv;                       // voltage the GPU really ran at in the best passing step
         public string Pending;                   // "TEST"/"CONFIRM" started, no result yet
         public string State = "planned";        // planned / testing / done / failed / limited
@@ -97,7 +100,7 @@ namespace GpuLab
         /// <summary>The voltage a result really holds for: the planned one, or the higher one the GPU ran at ("ran at X mV").</summary>
         public int ProvenMv { get { return Math.Max(VoltageMv, LiveMv); } }
         public double MhzPerMv { get { return StableMhz > 0 && VoltageMv > 0 ? (double)StableMhz / VoltageMv : 0; } }
-        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = 0; ColdReached = false; Pending = StartedKind = null; Proofs.Clear(); State = "planned"; }
+        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = 0; ColdReached = false; Pending = StartedKind = null; lock (Proofs) Proofs.Clear(); State = "planned"; }
     }
 
     /// <summary>A clock that survived the long confirm run, at the voltage the GPU really ran it.</summary>
@@ -203,7 +206,7 @@ namespace GpuLab
                     if (sp.Pending == "CONFIRM" || (sp.Pending == null && sp.StartedKind == "CONFIRM" && sp.StartedMhz == mhz))
                     {
                         sp.PassMhz = mhz; sp.ConfirmedMhz = mhz; if (liveMv > 0) sp.LiveMv = liveMv;
-                        sp.Proofs.Add(new Proof { Mv = liveMv > 0 ? liveMv : sp.VoltageMv, Mhz = mhz });
+                        lock (sp.Proofs) sp.Proofs.Add(new Proof { Mv = liveMv > 0 ? liveMv : sp.VoltageMv, Mhz = mhz });
                     }
                     sp.Pending = sp.StartedKind = null; break;
                 case "FAIL":
@@ -212,7 +215,7 @@ namespace GpuLab
                     if (sp.Pending == "COLD") { sp.State = "testing"; sp.StableMhz = 0; sp.ColdMhz = 0; sp.ColdReached = false; }
                     sp.FailMhz = MinNz(sp.FailMhz, mhz);
                     Drop(sp, mhz);   // a pass at or above an unstable clock no longer counts
-                    sp.Proofs.RemoveAll(p => p.Mhz >= mhz);
+                    lock (sp.Proofs) sp.Proofs.RemoveAll(p => p.Mhz >= mhz);
                     sp.Pending = sp.StartedKind = null; break;
                 case "LIMIT":
                     sp.LimitMhz = MinNz(sp.LimitMhz, mhz);
@@ -287,7 +290,7 @@ namespace GpuLab
             int best = 0;
             if (pts != null)
                 foreach (ScanPoint sp in pts)
-                    foreach (Proof p in sp.Proofs)
+                    foreach (Proof p in sp.ProofList)
                         if (p.Mv <= mv && p.Mhz > best) best = p.Mhz;
             return best;
         }

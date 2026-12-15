@@ -68,7 +68,10 @@ namespace GpuLab
                         c.Auto = false; c.Pending = false;
                         c.Note = string.Format("the PC went down within {0} s of applying {1} MHz @ {2} mV ({3:yyyy-MM-dd HH:mm}).", CurveStore.GuardSeconds, c.Mhz, c.Mv, DateTime.Now);
                         CurveStore.Save(c);
-                        say("GUARD: " + c.Note + " Reapply switched off, curve left stock.");
+                        // Off means off: the task goes too, or it keeps starting (and exiting) at every logon and wake (audit N-06).
+                        // Ticking "Reapply at startup / wake" again installs it again.
+                        try { StartupTask.Remove(); } catch { }
+                        say("GUARD: " + c.Note + " Reapply switched off, task removed, curve left stock.");
                         return 3;
                     }
                     if (ScanLock.HeldElsewhere()) { say("a scan is running: skipped"); return 0; }
