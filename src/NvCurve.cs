@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace GpuLab
 {
@@ -29,13 +31,14 @@ namespace GpuLab
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int D_Enum([Out] IntPtr[] handles, out int count);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int D_Buf(IntPtr h, IntPtr buf);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int D_UInt(IntPtr h, out uint v);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, CharSet = CharSet.Ansi)] private delegate int D_Name(IntPtr h, StringBuilder name);
 
         private const uint ID_Initialize = 0x0150E828, ID_Enum = 0xE5AC921F,
             ID_VfInfo = 0x507B4B59, ID_VfGetControl = 0x23F1B133, ID_VfSetControl = 0x0733E009, ID_VfStatus = 0x21537AD4,
             ID_VoltStatus = 0x465F9BCF, ID_PerfDecrease = 0x7F7F4600, ID_ClkRanges = 0x64B43A6A,
-            ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B, ID_ThermalSensors = 0x65FE3AAD;
+            ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B, ID_ThermalSensors = 0x65FE3AAD, ID_FullName = 0xCEEE8E9F;
         // Private thermal sensor list: version, mask, 8 reserved ints, 32 temperatures in 1/256 °C (absent = 255 °C).
-        private const int ThermSize = 168, ThermVer = 0x000200A8, ThermTemps = 40, MemSlot = 9;
+        private const int ThermSize = 168, ThermVer = 0x000200A8, ThermTemps = 40, MemSlot = 9, Rtx50MemSlot = 2;
         private static int _thermBits = -1;
 
         private const int InfoSize = 6188, InfoVer = 0x0001182C, InfoStride = 24;
@@ -204,13 +207,26 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// Memory (junction) temperature in °C, 0 = not reported. From the private thermal sensor list: slot 9 is the memory
-        /// junction on cards that have that sensor (monitoring tools read GDDR6X memory there); 255 = no sensor. The RTX
-        /// 5070 Ti laptop (GDDR7) reports none, and NVML / the public NvAPI thermal call expose only the GPU temperature.
-        /// Its only other live slot (2) is not shown: it did not move at all when the memory alone was loaded, sat flat at
-        /// 52 °C at idle and only rose under load, so it is not the memory and not a trustworthy hot spot (the RTX 50
-        /// series no longer reports a hot spot).
+        /// Memory (junction) temperature in °C, 0 = not reported, from the private thermal sensor list (1/256 °C, 255 = absent).
+        /// Which slot holds the memory depends on the generation: GDDR6X cards (RTX 30 / 40) use slot 9; on the RTX 50 series
+        /// slot 9 is empty and slot 2 is the memory junction: checked on an RTX 5070 Ti laptop, where it matched HWiNFO's
+        /// "GPU Memory Junction Temperature" to the degree (52 °C idle, 56 °C after a load). Slot 1 there is the GPU
+        /// temperature. NVML and the public NvAPI thermal call expose only the GPU temperature; HWiNFO's hot spot and per-chip
+        /// memory temperatures come from elsewhere (its own driver), not from this list.
         /// </summary>
+        private static int _rtx50 = -1;
+        /// <summary>An RTX 50 series GPU (Blackwell), from the driver's GPU name.</summary>
+        private static bool Rtx50()
+        {
+            if (_rtx50 < 0)
+            {
+                var name = new StringBuilder(64);
+                try { _rtx50 = Fn<D_Name>(ID_FullName)(_gpu, name) == 0 && Regex.IsMatch(name.ToString(), @"RTX\s*50\d0") ? 1 : 0; }
+                catch { _rtx50 = 0; }
+            }
+            return _rtx50 == 1;
+        }
+
         public static int MemoryTempC()
         {
             if (_thermBits == 0 || !Init()) return 0;
@@ -231,14 +247,21 @@ namespace GpuLab
                             if (f(_gpu, b) != 0) break;
                         }
                         _thermBits = n;
-                        if (n <= MemSlot) { _thermBits = 0; return 0; }   // no memory slot: stop asking
+                        if (n <= Rtx50MemSlot) { _thermBits = 0; return 0; }   // no memory slot: stop asking
                         for (int i = 0; i < ThermSize; i += 4) Marshal.WriteInt32(b, i, 0);
                         Marshal.WriteInt32(b, 0, ThermVer);
                     }
                     Marshal.WriteInt32(b, 4, (int)((1L << _thermBits) - 1));
                     if (f(_gpu, b) != 0) return 0;
-                    int c = (int)Math.Round(Marshal.ReadInt32(b, ThermTemps + 4 * MemSlot) / 256.0);
-                    return c > 0 && c < 150 ? c : 0;
+                    Func<int, int> at = slot =>
+                    {
+                        if (slot >= _thermBits) return 0;
+                        int c = (int)Math.Round(Marshal.ReadInt32(b, ThermTemps + 4 * slot) / 256.0);
+                        return c > 0 && c < 150 ? c : 0;
+                    };
+                    int mem = at(MemSlot);
+                    if (mem == 0 && Rtx50()) mem = at(Rtx50MemSlot);
+                    return mem;
                 }
                 catch { _thermBits = 0; return 0; }   // function missing on this driver: stop asking
                 finally { Marshal.FreeHGlobal(b); }
