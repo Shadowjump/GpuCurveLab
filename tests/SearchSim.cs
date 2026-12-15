@@ -32,7 +32,7 @@ static class Sim {
     // The applied curve (Smart.Flatten): the pick is the top; BELOW it every point gets the clock the scan proved at
     // that real voltage or lower (minus the margin), never a guess, so a GPU with a lower power limit lands on a tuned
     // point instead of the stock one.
-    static void CurveShape() {
+    static void CurveShape(string a0) {
         int bad0 = bad;
         var stock = new List<CurvePoint>();
         for (int mv = 600, slot = 0; mv <= 1100; mv += 5, slot++) { int f = 800 + (mv - 600) * 5; stock.Add(new CurvePoint { Slot = slot, VoltageMv = mv, FreqMhz = f, OffsetMhz = 0 }); }
@@ -40,6 +40,35 @@ static class Sim {
         var plan = Smart.PlanScan(stock, 1010, 150);
         if (plan.Count != 7 || plan[0].VoltageMv != 860 || plan[6].VoltageMv != 1010) Fail("shape: plan " + plan.Count);
         if (Smart.PlanScan(stock, 1010, 200).Count != 9) Fail("shape: wider plan " + Smart.PlanScan(stock, 1010, 200).Count);
+        // finer voltage steps: every normal point kept (same voltages = same journal rows), one real point between each pair
+        {
+            var fine = Smart.PlanScan(stock, 1010, 150, true);
+            if (fine.Count != 13) Fail("fine: plan " + fine.Count);
+            if (plan.Any(c => !fine.Any(f => f.VoltageMv == c.VoltageMv && f.Slot == c.Slot))) Fail("fine: lost a normal point");
+            for (int i = 1; i < fine.Count; i++) if (fine[i].VoltageMv <= fine[i - 1].VoltageMv) Fail("fine: not sorted at " + i);
+            if (fine[1].VoltageMv != 870) Fail("fine: midpoint of 860/885 is " + fine[1].VoltageMv + ", want 870 (tie goes low)");
+            if (Smart.PlanScan(stock, 1010, 150, false).Count != 7) Fail("fine off changed the plan");
+            // the real RTX 5070 Ti laptop curve: points 5-10 mV apart, unevenly
+            var real = new List<CurvePoint>(); int sl = 0;
+            foreach (int v in new[] { 785,790,795,800,810,815,820,825,835,840,845,850,860,865,870,875,885,890,895,900,910,915,920,925,935,940,945,950,960,965,970,975,985,990,995,1000,1010,1015 })
+                real.Add(new CurvePoint { Slot = sl++, VoltageMv = v, FreqMhz = 2000 + v, OffsetMhz = 0 });
+            var rc = Smart.PlanScan(real, 1010, 200); var rf = Smart.PlanScan(real, 1010, 200, true);
+            if (rf.Count != rc.Count * 2 - 1) Fail("fine real: " + rc.Count + " -> " + rf.Count);
+            for (int i = 1; i < rf.Count; i++) { int d = rf[i].VoltageMv - rf[i - 1].VoltageMv; if (d < 5 || d > 20) Fail("fine real: gap " + d + " mV at " + rf[i].VoltageMv); }
+            Console.WriteLine("fine plan (real curve): " + string.Join(" ", rf.Select(q => q.VoltageMv.ToString()).ToArray()));
+            // journal: a result at an in-between voltage is ignored when fine is off and back when it's on
+            string jp = Path.Combine(a0, "scan-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            var jj = new Journal(a0, false); int midMv = rf[1].VoltageMv;
+            jj.Write("TEST", midMv, 2800, ""); jj.Write("PASS", midMv, 2800, "live " + midMv + " mV 2800 MHz 97%");
+            jj.Write("TEST", rc[0].VoltageMv, 2700, ""); jj.Write("PASS", rc[0].VoltageMv, 2700, "");
+            var full = Smart.PlanScan(real, 1010, 200, true); jj.Replay(full, false);
+            var off = Smart.Visible(full, false); var on = Smart.Visible(full, true);
+            if (on.Count != rf.Count) Fail("fine journal: on shows " + on.Count);
+            // off: the normal rows + only the in-between row that holds a result (its proof must stay usable)
+            if (off.Count != rc.Count + 1 || off[1].VoltageMv != midMv || off[1].PassMhz != 2800 || off[0].PassMhz != 2700) Fail("fine journal: off shows " + off.Count + " rows");
+            if (Smart.Visible(Smart.PlanScan(real, 1010, 200, true), false).Count != rc.Count) Fail("fine off, nothing scanned: extra rows");
+            File.Delete(jp);
+        }
         // proofs at REAL voltages (a row often runs a little off its planned voltage)
         plan[0].Proofs.Add(new Proof { Mv = 855, Mhz = 2640 });
         plan[2].Proofs.Add(new Proof { Mv = 905, Mhz = 2715 });
@@ -171,7 +200,7 @@ static class Sim {
                 }
         Console.WriteLine("ceiling-change failures " + (bad - bad0));
         }
-        CurveShape();
+        CurveShape(dir);
         Cold(dir);
         Console.WriteLine(bad == 0 ? "ALL OK" : "FAILED " + bad);
         return bad == 0 ? 0 : 1;

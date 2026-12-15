@@ -224,5 +224,9 @@ namespace GpuLab
         /// <summary>How far below the usual full-load voltage the scan starts (mV).</summary>
         public static int LoadBelowUsualMv() { return Math.Min(Search.MaxBelowUsualMv, Math.Max(Search.MinBelowUsualMv, Get("belowusual", Search.DefaultBelowUsualMv))); }
         public static void SaveBelowUsualMv(int mv) { Set("belowusual", mv); }
+
+        /// <summary>Finer voltage steps for the scan (a voltage halfway between each normal 25 mV pair). Off by default.</summary>
+        public static bool LoadFineVolts() { return Get("finevolts", 0) == 1; }
+        public static void SaveFineVolts(bool on) { Set("finevolts", on ? 1 : 0); }
     }
 }

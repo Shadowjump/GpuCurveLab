@@ -38,7 +38,8 @@ namespace GpuLab
         private Label _lblProfile, _lblCurve, _lblScan, _lblReco;
         private Button _btnProfile, _btnStopProfile, _btnScan, _btnApply, _btnReset, _btnStopScan, _btnRestart, _btnUseSame, _btnUseBest, _btnUseMax;
         private ScanEngine _scan;
-        private bool _scanWasRunning;
+        private bool _scanWasRunning, _profWasRunning;
+        private Tray _tray;
         private static readonly Font ChartFont = new Font("Segoe UI", 10f), ChartBold = new Font("Segoe UI", 10f, FontStyle.Bold), HeaderFont = new Font("Segoe UI", 9f, FontStyle.Bold);
         private static readonly Color Hover = Color.FromArgb(62, 62, 74), AccentHover = Color.FromArgb(240, 60, 98);
 
@@ -73,6 +74,8 @@ namespace GpuLab
         private NumericUpDown _numMv, _numMhz, _numMax;
         private Label _lblMax, _lblMaxUnit, _lblPl, _lblPlUnit, _lblBelow, _lblBelowUnit;
         private NumericUpDown _numPl, _numBelow;
+        private CheckBox _chkFine;
+        private bool _fineVolts = LabSettings.LoadFineVolts();      // finer voltage steps (off by default)
         private int _belowMv = LabSettings.LoadBelowUsualMv();        // the scan starts this far below the usual full-load voltage
         private Button _btnPl;
         private int _plDefaultMw, _plMinMw, _plMaxMw;   // 0 = this GPU's power limit can't be changed (controls hidden)
@@ -146,6 +149,9 @@ namespace GpuLab
                     st.Start();
                 }
             };
+            Icon = AppIcon.Make(32);
+            _tray = new Tray(this, AppIcon.Make(SystemInformation.SmallIconSize.Width));
+            FormClosed += delegate { _tray.Dispose(); };
             FormClosing += delegate
             {
                 _closing = true;   // from here on, work queued by other threads (update, scan status) is dropped
@@ -217,7 +223,9 @@ namespace GpuLab
             if (saved.Auto)
             {
                 string taskExe = StartupTask.InstalledExe(), err;
-                auto = taskExe != null && (StartupTask.IsCurrent() || StartupTask.Install(out err));   // exe was moved: point the task here
+                // exe was moved: point the task here. Not in a --shot preview (a test build elsewhere must never take the task).
+                bool preview = Array.IndexOf(Environment.GetCommandLineArgs(), "--shot") > 0;
+                auto = taskExe != null && (StartupTask.IsCurrent() || preview || StartupTask.Install(out err));
                 if (!auto) { saved.Auto = false; CurveStore.Save(saved); }
             }
             _chkAuto = new CheckBox { Text = "Reapply at startup / wake", Checked = auto, AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Location = new Point(320, 122) };
@@ -268,6 +276,17 @@ namespace GpuLab
                 // Results are keyed by voltage, so nothing is lost: a wider range adds voltages to test, a narrower one
                 // only hides the lower ones.
                 _belowMv = (int)_numBelow.Value; LabSettings.SaveBelowUsualMv(_belowMv);
+                if (_scan == null || !_scan.Running) { RebuildPlan(); RefreshScanList(); }
+                _chart.Invalidate();
+            };
+            _chkFine = new CheckBox { Text = "Finer voltage steps (~12 mV)", Checked = _fineVolts, AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Location = new Point(912, 94) };
+            scan.Controls.Add(_chkFine);
+            new ToolTip { AutoPopDelay = 30000 }.SetToolTip(_chkFine, "Adds a voltage halfway between each pair of the normal ones (25 mV apart), so the results and the\n" +
+                "recommendations land closer to the best voltage. Off by default: the scan takes roughly 1.5-2x as long.\nResults you already have are kept; " +
+                "switching it off again only hides the in-between rows.");
+            _chkFine.CheckedChanged += delegate
+            {
+                _fineVolts = _chkFine.Checked; LabSettings.SaveFineVolts(_fineVolts);
                 if (_scan == null || !_scan.Running) { RebuildPlan(); RefreshScanList(); }
                 _chart.Invalidate();
             };
@@ -367,7 +386,12 @@ namespace GpuLab
                 c.Top = c is Label ? row2 + (_numMax.Height - c.Height) / 2 : row2;
                 x = c.Right + (c == _lblMaxUnit ? gap * 4 : gap / 2);
             }
-            _lblScan.Top = _numMax.Bottom + gap;
+            // next to the buttons (free space there; a row of its own would push the recommendations under the Apply
+            // buttons). Own row only if the card is too narrow for that.
+            _chkFine.Left = _btnRestart.Right + gap * 3; _chkFine.Top = _btnRestart.Top + (_btnRestart.Height - _chkFine.Height) / 2;
+            int below = _numMax.Bottom;
+            if (_chkFine.Right > _cardScan.ClientSize.Width - pad) { _chkFine.Left = _btnScan.Left; _chkFine.Top = _numMax.Bottom + gap / 2; below = _chkFine.Bottom; }
+            _lblScan.Top = below + gap;
             _btnUseSame.Top = _btnUseBest.Top = _btnUseMax.Top = _cardScan.ClientSize.Height - _btnUseSame.Height - pad;
             _btnUseBest.Left = _btnUseSame.Right + gap; _btnUseMax.Left = _btnUseBest.Right + gap;
             _chkAuto2.Left = _btnUseMax.Right + gap * 2; _chkAuto2.Top = _btnUseMax.Top + (_btnUseMax.Height - _chkAuto2.Height) / 2;
@@ -632,8 +656,14 @@ namespace GpuLab
                 if (_scanFont == null) _scanFont = new Font(Font, FontStyle.Bold);
                 _lblScan.Font = scanning ? _scanFont : Font;
             }
-            if (_scanWasRunning && !scanning) { ReadCurve(); RefreshScanList(); }   // scan over: curve is stock again, buttons back
+            if (_scanWasRunning && !scanning) { ReadCurve(); RefreshScanList(); _tray.Note("Scan ended", _lblScan.Text); }   // scan over: curve is stock again, buttons back
             _scanWasRunning = scanning;
+            bool profiling = _phaseIdx >= 0;
+            if (_profWasRunning && !profiling) _tray.Note("Profile ended", _lblProfile.Text);
+            _profWasRunning = profiling;
+            _tray.SetText(scanning && _scan.Current != null ? string.Format("Scan: {0} MHz @ {1} mV · {2} °C", _scan.CurrentMhz, _scan.Current.VoltageMv, s.TempC)
+                        : profiling ? string.Format("Profiling · {0} MHz · {1} °C", s.CoreMhz, s.TempC)
+                        : string.Format("{0} · {1} MHz · {2} °C · {3:F0} W", LabPaths.AppName, s.CoreMhz, s.TempC, s.PowerW));
             _chart.Invalidate();
         }
 
@@ -949,10 +979,11 @@ namespace GpuLab
         private string RebuildPlan()
         {
             if (_scan != null && _scan.Running) return null;
-            _plan = Smart.PlanScan(_curve, _typicalMv, _belowMv);
+            var full = Smart.PlanScan(_curve, _typicalMv, _belowMv, true);
             // A step still open in the journal is a crash only if nobody is scanning right now (a second lab window
             // shares the journal).
-            string crash = _journal.Replay(_plan, !ScanLock.HeldElsewhere());
+            string crash = _journal.Replay(full, !ScanLock.HeldElsewhere());
+            _plan = Smart.Visible(full, _fineVolts);
             if (crash != null) _lblScan.Text = crash;
             return crash;
         }
@@ -998,7 +1029,7 @@ namespace GpuLab
             if (_dry) { _scan.StepSeconds = 4; _scan.ConfirmSeconds = 6; }
             _scan.Status += msg => Ui(delegate { _lblScan.Text = msg; });
             _scan.Changed += () => Ui(delegate { RefreshScanList(); });
-            _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _numMax.Enabled = false; _numBelow.Enabled = false;
+            _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _numMax.Enabled = false; _numBelow.Enabled = false; _chkFine.Enabled = false;
             _scanWasRunning = true;
             _scan.Start();
         }
@@ -1065,6 +1096,7 @@ namespace GpuLab
                 _btnStopScan.Enabled = false; _btnRestart.Enabled = _journal.HasEntries; _btnProfile.Enabled = _phaseIdx < 0; _btnApply.Enabled = true; _btnReset.Enabled = true;
                 if (_numMax != null) _numMax.Enabled = true;
                 if (_numBelow != null) _numBelow.Enabled = true;
+                if (_chkFine != null) _chkFine.Enabled = true;
                 // "left" also counts finished voltages that a raised ceiling gives room again (StartScan reopens them).
                 bool any = _plan.Any(p => p.State != "planned");
                 bool left = _plan.Any(p => !p.Finished || p.NeedsCold || (p.State == "done" && p.PassMhz > 0 && Search.Next(p, 0, Ceiling, 0).Kind == "TEST"));

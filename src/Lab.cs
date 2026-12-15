@@ -95,6 +95,10 @@ namespace GpuLab
         /// the full curve clock (hot, it runs up to two bins under it). 0 = not checked. ColdReached false = the GPU did
         /// not get to the clock even cool and lightly loaded (nothing untested could run, but nothing was shown either).</summary>
         public int ColdMhz; public bool ColdReached;
+        /// <summary>An extra voltage of "finer voltage steps" (between two normal ones).</summary>
+        public bool InBetween;
+        /// <summary>The journal holds something for this voltage (a result, a proof or an open step).</summary>
+        public bool Touched { get { return State != "planned" || PassMhz > 0 || FailMhz > 0 || LimitMhz > 0 || Proofs.Count > 0 || Pending != null; } }
         public bool Finished { get { return State == "done" || State == "failed" || State == "limited"; } }
         public bool NeedsCold { get { return State == "done" && StableMhz > 0 && ColdMhz < StableMhz; } }
         /// <summary>The voltage a result really holds for: the planned one, or the higher one the GPU ran at ("ran at X mV").</summary>
@@ -263,7 +267,10 @@ namespace GpuLab
     /// </summary>
     internal static class Smart
     {
-        public static List<ScanPoint> PlanScan(List<CurvePoint> curve, int typicalMv, int belowMv)
+        /// <param name="fine">finer voltage steps (user setting, off by default): one more voltage halfway between each pair of
+        /// the normal ones. The normal ones stay exactly the same, so switching it on or off never loses a result (the
+        /// journal is keyed by voltage; switching off only hides the in-between rows).</param>
+        public static List<ScanPoint> PlanScan(List<CurvePoint> curve, int typicalMv, int belowMv, bool fine = false)
         {
             var plan = new List<ScanPoint>();
             if (curve == null || curve.Count == 0) return plan;
@@ -277,7 +284,29 @@ namespace GpuLab
                 plan.Add(new ScanPoint { Slot = p.Slot, VoltageMv = p.VoltageMv, StockMhz = p.BaseMhz });
                 last = p.VoltageMv;
             }
-            return plan;
+            if (!fine) return plan;
+            var all = new List<ScanPoint>();
+            for (int i = 0; i < plan.Count; i++)
+            {
+                all.Add(plan[i]);
+                if (i + 1 == plan.Count) break;
+                int a = plan[i].VoltageMv, b = plan[i + 1].VoltageMv, mid2 = a + b;   // 2 × the midpoint: no rounding
+                // the real curve point closest to halfway (points sit 5–10 mV apart); ties go to the lower voltage
+                CurvePoint m = curve.Where(p => p.VoltageMv > a && p.VoltageMv < b && all.All(q => q.VoltageMv != p.VoltageMv))
+                                    .OrderBy(p => Math.Abs(2 * p.VoltageMv - mid2)).ThenBy(p => p.VoltageMv).FirstOrDefault();
+                if (m != null) all.Add(new ScanPoint { Slot = m.Slot, VoltageMv = m.VoltageMv, StockMhz = m.BaseMhz, InBetween = true });
+            }
+            return all;
+        }
+
+        /// <summary>
+        /// The plan everyone uses: built WITH the in-between voltages and replayed from the journal, then, with finer steps
+        /// off, the in-between rows that hold nothing are dropped. So the setting decides what is scanned and listed, never
+        /// what is proven: a clock proven at an in-between voltage stays usable (Apply, reapply, picks) after switching off.
+        /// </summary>
+        public static List<ScanPoint> Visible(List<ScanPoint> replayedFullPlan, bool fine)
+        {
+            return fine ? replayedFullPlan : replayedFullPlan.Where(p => !p.InBetween || p.Touched).ToList();
         }
 
         // ----- what is really proven, and the three recommendations built on it -----
