@@ -13,6 +13,7 @@ namespace GpuLab
     {
         public string Name; public double Intensity; public int Seconds; public int SettleSeconds;
         public int MedMhz, MedMv, MedTempC, MaxTempC; public double MedW; public string MainLimit = "";
+        public int MedLoadPct = -1;   // NVML GPU utilisation, median of the settled tail; -1 = unknown (profiles before 2026-12-15)
         public List<Sample> Samples = new List<Sample>();
     }
 
@@ -41,8 +42,30 @@ namespace GpuLab
             p.MedTempC = Median(tail.Select(s => s.TempC));
             p.MaxTempC = tail.Max(s => s.TempC);
             p.MedW = MedianD(tail.Select(s => s.PowerW));
+            p.MedLoadPct = Median(tail.Select(s => s.LoadPct));
             var reasons = tail.Select(s => Nvml.ReasonText(s.Reasons & ~0x400UL)).GroupBy(x => x).OrderByDescending(g => g.Count()).First();
             p.MainLimit = reasons.Key == "none" ? "no limit (voltage/boost)" : reasons.Key;
+        }
+
+        /// <summary>The full phase must keep the GPU this busy, or its clock is not the GPU's real full-load clock: a GPU
+        /// left idle between frames clocks far below its curve with no limit reported (issue #1: RTX 5050 laptop,
+        /// 1410 MHz @ 825 mV, 24 of 55 W, stock curve 2212 MHz there).</summary>
+        public const int MinFullLoadPct = 90;
+        /// <summary>...or the clock must reach this share of the stock curve at the voltage it ran at (no limit reported).</summary>
+        public const double MinCurveShare = 0.85;
+
+        /// <summary>Why the full phase is not the GPU's real full-load point (null = fine). A power-, heat- or HW-limited
+        /// run is always fine: that limit is what it meets in games too. stockMhzAtMv: stock curve clock at the phase's
+        /// voltage (0 = unknown).</summary>
+        public static string FullLoadProblem(Phase full, int stockMhzAtMv)
+        {
+            string l = full.MainLimit ?? "";
+            if (l.Contains("power") || l.Contains("thermal") || l.Contains("HW slowdown")) return null;
+            if (full.MedLoadPct >= 0 && full.MedLoadPct < MinFullLoadPct)
+                return "the full load kept the GPU only " + full.MedLoadPct + "% busy";
+            if (stockMhzAtMv > 0 && full.MedMhz > 0 && full.MedMhz < stockMhzAtMv * MinCurveShare)
+                return "the GPU ran at " + full.MedMhz + " MHz, far below the " + stockMhzAtMv + " MHz its curve gives at " + full.MedMv + " mV, with nothing reported holding it back";
+            return null;
         }
 
         public static int Median(IEnumerable<int> v) { var a = v.OrderBy(x => x).ToList(); return a.Count == 0 ? 0 : a[a.Count / 2]; }

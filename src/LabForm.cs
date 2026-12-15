@@ -184,7 +184,7 @@ namespace GpuLab
             _btnStopProfile = Btn("Stop", new Point(168, 70), 70, Line); _btnStopProfile.Enabled = false; _btnStopProfile.Click += delegate { StopProfile("Stopped."); };
             prof.Controls.Add(_btnProfile); prof.Controls.Add(_btnStopProfile);
             _lblProfile = Note("", new Point(246, 74), 210, 20); prof.Controls.Add(_lblProfile);
-            _lvPhases = List(new Point(12, 104), new Size(480, 118), new[] { "Load", "MHz", "mV", "W", "°C (max)", "Held back by" }, new[] { 62, 56, 50, 46, 66, 150 });
+            _lvPhases = List(new Point(12, 104), new Size(480, 118), new[] { "Load", "Busy", "MHz", "mV", "W", "°C (max)", "Held back by" }, new[] { 62, 44, 52, 44, 40, 62, 150 });
             prof.Controls.Add(_lvPhases);
 
             // ---- Curve card
@@ -677,6 +677,25 @@ namespace GpuLab
             _typicalMv = full.MedMv; _typicalMhz = full.MedMhz;
             StopProfile(string.Format("Done. Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv));
             if (_typicalMv <= 0 || _typicalMhz <= 0) { _lblProfile.Text = "Profile failed: the GPU voltage or clock could not be read."; return; }
+            CurvePoint at = Smart.Anchor(_curve, _typicalMv);   // the profile runs on the stock curve (StartProfile)
+            string problem = Profile.FullLoadProblem(full, at != null ? at.BaseMhz : 0);
+            if (problem != null)
+            {
+                // Not saved: the scan would plan around a clock the GPU only showed because it was half idle.
+                // The table keeps showing this run (with its Busy %); the scan keeps the last saved profile, if any.
+                int oldMv = _typicalMv, oldMhz = _typicalMhz; _typicalMv = 0; _typicalMhz = 0;
+                try
+                {
+                    if (File.Exists(ProfilePath))
+                        foreach (string l in File.ReadAllLines(ProfilePath))
+                        { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out _typicalMv); int.TryParse(f[2], out _typicalMhz); } }
+                }
+                catch { }
+                string msg = string.Format("Profile not saved: {0} ({1} MHz @ {2} mV, {3:F0} W), so that is not its real full-load clock.", problem, oldMhz, oldMv, full.MedW);
+                _lblProfile.Text = msg;
+                MessageBox.Show(this, msg + "\n\nOn a laptop: switch to discrete GPU / dGPU-only mode (MUX, in the maker's app or BIOS), plug in the charger, and close games, video and other GPU apps. Check that no frame-rate cap is set in the NVIDIA app or Control Panel. Then profile again.\n\nIf it still happens, please add the GPU info report to a GitHub issue.", "Profile");
+                return;
+            }
             SaveProfile();
             PrefillSafe();
             RebuildPlan(); RefreshScanList();
@@ -691,7 +710,7 @@ namespace GpuLab
         {
             _lvPhases.Items.Clear();
             foreach (Phase p in _phases.Where(x => x.Samples.Count > 0))
-                _lvPhases.Items.Add(new ListViewItem(new[] { p.Name, p.MedMhz.ToString(), p.MedMv > 0 ? p.MedMv.ToString() : "—", p.MedW.ToString("F0"), p.MedTempC + " (" + p.MaxTempC + ")", p.MainLimit }));
+                _lvPhases.Items.Add(new ListViewItem(new[] { p.Name, p.MedLoadPct >= 0 ? p.MedLoadPct + "%" : "—", p.MedMhz.ToString(), p.MedMv > 0 ? p.MedMv.ToString() : "—", p.MedW.ToString("F0"), p.MedTempC + " (" + p.MaxTempC + ")", p.MainLimit }));
         }
 
         private string ProfilePath { get { return Path.Combine(_dir, "profile.txt"); } }
@@ -701,7 +720,7 @@ namespace GpuLab
             var sb = new System.Text.StringBuilder();
             sb.AppendLine("typical " + _typicalMv + " " + _typicalMhz + " " + DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
             foreach (Phase p in _phases)
-                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "phase {0} {1} {2} {3:F1} {4} {5} {6}", p.Name, p.MedMhz, p.MedMv, p.MedW, p.MedTempC, p.MaxTempC, p.MainLimit.Replace(' ', '_')));
+                sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "phase {0} {1} {2} {3:F1} {4} {5} {6} {7}", p.Name, p.MedMhz, p.MedMv, p.MedW, p.MedTempC, p.MaxTempC, p.MainLimit.Replace(' ', '_'), p.MedLoadPct));
             File.WriteAllText(ProfilePath, sb.ToString());
         }
 
@@ -719,6 +738,7 @@ namespace GpuLab
                     int.TryParse(f[2], out p.MedMhz); int.TryParse(f[3], out p.MedMv);
                     double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out p.MedW);
                     int.TryParse(f[5], out p.MedTempC); int.TryParse(f[6], out p.MaxTempC);
+                    if (f.Length >= 9) int.TryParse(f[8], out p.MedLoadPct);
                     p.Samples.Add(new Sample()); _phases.Add(p);
                 }
             }
