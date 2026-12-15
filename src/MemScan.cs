@@ -170,9 +170,12 @@ namespace GpuLab
                 // 140 W, the copy speed repeats to 0.1 %; a 1500 pin limits it).
                 _corePin = CoreMaxMhz * 88 / 100;
                 string lerr;
+                // Set BEFORE the pins: if the memory pin fails after the core pin took, 'finally' must still remove the core
+                // pin (both unlocks are harmless when nothing is pinned). It used to be set after both, leaving the core
+                // held at a fixed clock until a reboot on cards whose driver refuses the memory pin.
+                locked = true;
                 if (!DryRun && _corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out lerr)) { Say("Can't hold the GPU clock for the test: " + lerr + ". Nothing was changed."); return; }
                 if (!DryRun && !Nvml.LockMemClock(_baseMhz, out lerr)) { Say("Can't hold the memory at full speed for the test: " + lerr + ". Nothing was changed."); return; }
-                locked = true;
                 vt = new VramTest();
                 if (!vt.Open(0.85)) { Say("Can't start the memory test: " + vt.Error); return; }
                 _journal.Replay(State, false);
