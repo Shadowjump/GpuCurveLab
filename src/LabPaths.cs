@@ -228,5 +228,14 @@ namespace GpuLab
         /// <summary>Finer voltage steps for the scan (a voltage halfway between each normal 25 mV pair). Off by default.</summary>
         public static bool LoadFineVolts() { return Get("finevolts", 0) == 1; }
         public static void SaveFineVolts(bool on) { Set("finevolts", on ? 1 : 0); }
+
+        /// <summary>Safety margin (MHz under the scan's proofs) for the recommendations and the next Apply. An applied
+        /// curve keeps the margin it was applied with (SavedCurve.Margin), so changing this never changes it behind the user's back.</summary>
+        public static int LoadMarginMhz() { return Search.ClampMargin(Get("margin", Search.DefaultMarginMhz)); }
+        public static void SaveMarginMhz(int mhz) { Set("margin", Search.ClampMargin(mhz)); }
+
+        /// <summary>Point editor: lower single points of the applied curve by hand. Off by default.</summary>
+        public static bool LoadPointEditor() { return Get("pointedit", 0) == 1; }
+        public static void SavePointEditor(bool on) { Set("pointedit", on ? 1 : 0); }
     }
 }

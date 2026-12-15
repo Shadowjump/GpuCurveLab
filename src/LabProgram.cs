@@ -113,7 +113,7 @@ namespace GpuLab
                     string problem; bool any = false;
                     if (needCore)
                     {
-                        if (CurveApply.Write(c.Mv, c.Mhz, null, out problem)) { any = true; say(string.Format("applied {0} MHz @ {1} mV", c.Mhz, c.Mv)); }
+                        if (CurveApply.Write(c, null, out problem)) { any = true; say(string.Format("applied {0} MHz @ {1} mV (margin {2} MHz{3})", c.Mhz, c.Mv, c.Margin, c.Lowered.Count > 0 ? ", " + c.Lowered.Count + " point(s) lowered by hand" : "")); }
                         else say("curve NOT applied: " + problem);
                     }
                     if (needMem)
@@ -143,7 +143,7 @@ namespace GpuLab
         /// </summary>
         private static int PickTest()
         {
-            var log = new StringBuilder(); int rc = 1; const int Margin = 15;
+            var log = new StringBuilder(); int rc = 1; int Margin = LabSettings.LoadMarginMhz();
             Action<string> say = s => log.AppendLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + s);
             try
             {

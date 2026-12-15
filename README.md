@@ -77,7 +77,11 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
      close to the most clock per watt.
    - **Max OC:** the highest clock that passed (one 15 MHz bin taken off for safety), at the lowest voltage that ran
      within one bin of it.
-5. **Memory overclock** (optional, its own window). Raises the video-memory clock step by step while a test fills
+
+   The **safety margin** (default 15 MHz) is how far every applied clock sits under what the scan proved; raise it
+   if games crash on an applied curve. The optional **Point editor** lets you pull single points of the applied curve
+   down by hand, never above what the scan proved.
+5. **Memory overclock** (optional, its own window; **beta for now**). Raises the video-memory clock step by step while a test fills
    most of the video memory and checks every bit, and measures the memory's real bandwidth. Wrong data = unstable;
    on GDDR6X / GDDR7 a too-high clock also shows up as *lower* bandwidth (the memory repeats bad transfers), so it
    recommends where the speed stops rising, not the highest clock that doesn't crash. Confirmed with a 5-minute run;

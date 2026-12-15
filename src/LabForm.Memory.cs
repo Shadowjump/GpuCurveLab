@@ -27,7 +27,7 @@ namespace GpuLab
 
         private void BuildMemoryRow(Panel card)
         {
-            _btnMem = Btn("Memory overclock…", new Point(12, 160), 140, Line);
+            _btnMem = Btn("Memory overclock (beta)…", new Point(12, 160), 140, Line);
             _btnMem.Click += delegate { OpenMemory(); };
             _lblMem = Note("", new Point(160, 164), 200, 20); _lblMem.AutoSize = true;
             card.Controls.Add(_btnMem); card.Controls.Add(_lblMem);
@@ -93,19 +93,20 @@ namespace GpuLab
 
             var f = _memForm = new Form
             {
-                Text = "Memory overclock — " + LabPaths.AppName, BackColor = Bg, ForeColor = Txt, Font = Font, Icon = Icon,
+                Text = "Memory overclock (beta) — " + LabPaths.AppName, BackColor = Bg, ForeColor = Txt, Font = Font, Icon = Icon,
                 StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedSingle, MaximizeBox = false, MinimizeBox = true,
                 AutoScaleDimensions = new SizeF(96F, 96F), AutoScaleMode = AutoScaleMode.Dpi, ShowInTaskbar = false,
                 ClientSize = new Size(760, 600)
             };
             f.HandleCreated += delegate { try { int on = 1; DwmSetWindowAttribute(f.Handle, 20, ref on, 4); } catch { } };
             int pad = 16, w = 760 - 2 * pad;   // 96-dpi layout; MemLayout fits it after scaling
-            _memTitle = new Label { Text = "MEMORY OVERCLOCK", ForeColor = Dim, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Location = new Point(pad, 12), AutoSize = true };
+            _memTitle = new Label { Text = "MEMORY OVERCLOCK · BETA", ForeColor = Dim, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Location = new Point(pad, 12), AutoSize = true };
             _memInfo = new Label { ForeColor = Txt, Location = new Point(pad, 38), Size = new Size(w, 22) };
             _memHow = new Label
             {
                 ForeColor = Dim, Location = new Point(pad, 62), Size = new Size(w, 70),
-                Text = "Raises the video-memory clock step by step. Each step fills most of the video memory with test data, checks every " +
+                Text = "Beta feature for now: it has been tested on few GPUs, so check your games after applying it and report problems on GitHub. " +
+                       "Raises the video-memory clock step by step. Each step fills most of the video memory with test data, checks every " +
                        "bit of it for a minute and measures the memory's real speed. Too high a clock shows up as wrong data first (the " +
                        "artifacts you may see before a freeze) and, on GDDR6X / GDDR7, as lost speed: the memory repeats bad transfers. " +
                        "So the best setting is where the speed stops rising, not the highest clock that doesn't crash."
@@ -335,7 +336,7 @@ namespace GpuLab
                     string e; if (!Nvml.LockMaxClock(c.Mhz, out e)) problem = "your curve's clock cap could not be set again (" + e + "): Apply it again";
                 }
             }
-            else if (c != null && !CurveApply.Write(c.Mv, c.Mhz, _plan, out problem)) problem = "your curve could not be put back (" + problem + "): it is stock now, Apply it again";
+            else if (c != null && !CurveApply.Write(c, _plan, out problem)) problem = "your curve could not be put back (" + problem + "): it is stock now, Apply it again";
             if (mem != 0 && !NvCurve.SetMemOffset(mem)) problem = (problem != null ? problem + "; " : "") + "the memory offset could not be put back";
             if (_closing) CurveStore.ClearPending();   // app closing: a clean close is not a crash
             else { _guard.Stop(); _guard.Start(); }

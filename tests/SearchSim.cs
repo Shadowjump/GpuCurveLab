@@ -96,6 +96,41 @@ static class Sim {
         if (at(900) != 2625 || at(900) <= stockAt(900)) Fail("shape: 900 mV under max OC is " + at(900));
         if (at(910) != 2700) Fail("shape: 910 mV under max OC is " + at(910));
         if (at(850) != stockAt(850)) Fail("shape: 850 mV (nothing proven) is " + at(850));
+        // safety margin: every point under the anchor moves down with it, never under stock
+        foreach (int m in new[] { 30, 60 }) {
+            Dictionary<int, int> dm = Smart.Flatten(stock, 935, 2895, plan, m);
+            foreach (CurvePoint p in stock.Where(q => q.VoltageMv < 935)) {
+                int proven = Smart.ProvenAt(plan, p.VoltageMv), t = p.BaseMhz + dm[p.Slot];
+                int want = Math.Min(2895, Math.Max(p.BaseMhz, proven > 0 ? proven - m : 0));
+                if (t != want) Fail("margin " + m + ": " + p.VoltageMv + " mV got " + t + " want " + want);
+            }
+        }
+        if (Search.ClampMargin(0) != 15 || Search.ClampMargin(20) != 15 || Search.ClampMargin(23) != 30 || Search.ClampMargin(999) != Search.MaxMarginMhz) Fail("margin clamp");
+        // SameSpeed: the default margin keeps the old pick, a bigger one asks the voltage for more
+        {
+            var sp = new List<ScanPoint> { new ScanPoint { VoltageMv = 885, Slot = 1 }, new ScanPoint { VoltageMv = 910, Slot = 2 } };
+            sp[0].Proofs.Add(new Proof { Mv = 885, Mhz = 2730 }); sp[1].Proofs.Add(new Proof { Mv = 910, Mhz = 2760 });
+            Smart.Pick s15 = Smart.SameSpeed(sp, 2722, 15), s30 = Smart.SameSpeed(sp, 2722, 30), s60 = Smart.SameSpeed(sp, 2722, 60);
+            if (s15 == null || s15.Mv != 885) Fail("same speed m15: " + (s15 == null ? "none" : s15.Mv.ToString()));
+            if (s30 == null || s30.Mv != 910 || s30.Mhz != 2722) Fail("same speed m30: " + (s30 == null ? "none" : s30.Mv.ToString()));
+            if (s60 != null) Fail("same speed m60 should find nothing, got " + s60.Mv);
+        }
+        // point editor (lower only): an entry caps its point and every point under it, never raises one, and is
+        // ignored at or above the anchor
+        {
+            var low = new SortedDictionary<int, int> { { 905, 2500 }, { 880, 2900 }, { 950, 1000 } };
+            Dictionary<int, int> d0 = Smart.Flatten(stock, 935, 2895, plan, margin), dl = Smart.Flatten(stock, 935, 2895, plan, margin, low);
+            int prevL = 0;
+            foreach (CurvePoint p in stock) {
+                int t0 = p.BaseMhz + d0[p.Slot], tl = p.BaseMhz + dl[p.Slot];
+                int want = p.VoltageMv >= 935 ? t0 : p.VoltageMv <= 905 ? Math.Min(t0, 2500) : t0;
+                if (tl != want) Fail("lowered: " + p.VoltageMv + " mV got " + tl + " want " + want);
+                if (tl > t0) Fail("lowered raised " + p.VoltageMv + " mV");
+                if (tl < prevL) Fail("lowered: curve goes down at " + p.VoltageMv + " mV");
+                prevL = tl;
+            }
+            if (!Smart.Flatten(stock, 935, 2895, plan, margin, new SortedDictionary<int, int>()).SequenceEqual(d0)) Fail("lowered: empty map changed the curve");
+        }
         Console.WriteLine("curve-shape failures " + (bad - bad0));
     }
 

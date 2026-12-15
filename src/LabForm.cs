@@ -19,6 +19,7 @@ namespace GpuLab
         private readonly Timer _timer = new Timer { Interval = 500 };
         private readonly Timer _guard = new Timer { Interval = CurveStore.GuardSeconds * 1000 };   // crash-guard window after Apply
         private CheckBox _chkAuto, _chkAuto2;
+        private bool _autoInScan;   // the reapply tick box shows next to the results (its twin), not in the curve card
         private string _savedNote = "";
         private readonly string _dir = LabPaths.Dir;
         private Journal _journal;
@@ -71,7 +72,6 @@ namespace GpuLab
             set(c, EventArgs.Empty);
             c.SizeChanged += set;
         }
-        private const int MarginMhz = 15;   // applied curves sit one clock bin under what the scan confirmed
         private readonly bool _dry = Array.IndexOf(Environment.GetCommandLineArgs(), "--dryscan") > 0;
         private NumericUpDown _numMv, _numMhz, _numMax;
         private Label _lblMax, _lblMaxUnit, _lblPl, _lblPlUnit, _lblBelow, _lblBelowUnit;
@@ -231,6 +231,7 @@ namespace GpuLab
             };
             cur.Controls.Add(_btnApply); cur.Controls.Add(_btnReset); cur.Controls.Add(_btnRead); cur.Controls.Add(_btnInfo);
             BuildMemoryRow(cur);
+            BuildPointsControls(cur);   // safety margin (flat-curve row) + point editor (LabForm.Points.cs)
             _lblUndo = Note("", new Point(320, 124), 130, 20); _lblUndo.Visible = false; cur.Controls.Add(_lblUndo);
             SavedCurve saved = CurveStore.Load();
             // The tick box IS the scheduled task (StartupTask): on = task installed for this exe, off = no task.
@@ -355,12 +356,12 @@ namespace GpuLab
             FitHeight(_lblCurve, _cardCurve);
             y = _lblCurve.Bottom + gap;
             int x = pad;
-            foreach (Control c in new Control[] { _lblFlat, _numMv, _lblMvArrow, _numMhz, _lblMhzUnit })
+            foreach (Control c in new Control[] { _lblFlat, _numMv, _lblMvArrow, _numMhz, _lblMhzUnit, _lblMargin, _numMargin, _lblMarginUnit })
             {
                 if (c is Label) { c.AutoSize = true; }
                 c.Left = x;
                 c.Top = c is Label ? y + (_numMv.Height - c.Height) / 2 : y;
-                x = c.Right + gap / 2;
+                x = c.Right + (c == _lblMhzUnit ? gap * 3 : gap / 2);
             }
             y = _numMv.Bottom + gap;
             x = pad;
@@ -372,7 +373,8 @@ namespace GpuLab
             int right = _cardCurve.ClientSize.Width - pad, bottom = y;
             var groups = new List<Control[]> { new Control[] { _btnMem, _lblMem } };
             if (_plDefaultMw > 0) groups.Add(new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl });
-            groups.Add(new Control[] { _chkAuto });
+            groups.Add(_chkPoints.Checked ? new Control[] { _chkPoints, _btnPoints } : new Control[] { _chkPoints });
+            if (!_autoInScan) groups.Add(new Control[] { _chkAuto });   // hidden while its twin sits next to the results
             foreach (Control[] grp in groups)
             {
                 int wgrp = grp.Sum(c => c.Width) + gap / 2 * (grp.Length - 1);
@@ -710,7 +712,7 @@ namespace GpuLab
             CurvePoint knee = Smart.StockKnee(_curve);
             SavedCurve applied = AppliedLabCurve();
             _lblCurve.Text = string.Format("{0} points, {1}–{2} mV, top {3} MHz. {4}{5}", _curve.Count, _curve[0].VoltageMv, top.VoltageMv, top.FreqMhz,
-                applied != null ? string.Format("Applied by the lab: {0} MHz @ {1} mV. ", applied.Mhz, applied.Mv)
+                applied != null ? string.Format("Applied by the lab: {0} MHz @ {1} mV{2}{3}. ", applied.Mhz, applied.Mv, applied.Margin != Search.DefaultMarginMhz ? ", margin " + applied.Margin + " MHz" : "", applied.Lowered.Count > 0 ? ", " + applied.Lowered.Count + " point(s) lowered by hand" : "")
                 : edited > 0 ? edited + " points edited (curve is not stock, not by the lab). " : "Stock curve. ",
                 knee != null ? "Knee ≈ " + knee.VoltageMv + " mV / " + knee.BaseMhz + " MHz: above it, extra MHz cost much more voltage." : "");
         }
@@ -814,22 +816,19 @@ namespace GpuLab
             if (at == null) { MessageBox.Show(this, "The curve has no point at or below " + mv + " mV.", "Apply curve"); return; }
             int over = mhz - at.BaseMhz;
             bool tested = Smart.IsTested(_plan, at.VoltageMv, mhz);
+            SavedCurve saved = CurveStore.Load();
+            SortedDictionary<int, int> lowered = KeptLowered(saved, at.VoltageMv);
+            string under = string.Format("Under {0} mV: what the scan proved minus the {1} MHz margin, or stock.{2}", at.VoltageMv, _margin,
+                lowered.Count > 0 ? " " + lowered.Count + " point(s) you lowered by hand stay lowered (Edit points… changes them)." : "");
             string risk = over <= 0 ? "That is at or under the stock clock for this voltage, so it only caps the GPU."
                 : tested ? "TESTED: the auto-tuner ran this clock for 2 minutes at this voltage (or a lower one)."
                 : "NOT TESTED by the auto-tuner. Too low a voltage for the clock can crash games or the driver (screen goes black for a few seconds).";
-            if (MessageBox.Show(this, string.Format("Set the GPU to {0} MHz at {1} mV and never higher?\n\nStock at {1} mV is {2} MHz, so this is {3:+0;-0} MHz for the same voltage.\n{4}\n\nReset to stock undoes it.",
-                    mhz, at.VoltageMv, at.BaseMhz, over, risk),
+            if (MessageBox.Show(this, string.Format("Set the GPU to {0} MHz at {1} mV and never higher?\n\nStock at {1} mV is {2} MHz, so this is {3:+0;-0} MHz for the same voltage.\n{4}\n{5}\n\nReset to stock undoes it.",
+                    mhz, at.VoltageMv, at.BaseMhz, over, risk, under),
                 "Apply curve", MessageBoxButtons.OKCancel, over > 0 && !tested ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.OK) return;
 
-            string problem;
-            bool ok = CurveApply.Write(mv, mhz, _plan, out problem);
-            ReadCurve();
-            if (!ok) { MessageBox.Show(this, "Could not apply: " + problem + ".\n\nNothing was applied: the curve is stock.", "Apply curve"); return; }
-            // Remember it for the startup / wake reapply; the guard window starts now.
-            CurveStore.Save(new SavedCurve { Mv = mv, Mhz = mhz, Auto = _chkAuto.Checked, Pending = true, MemMhz = CurveStore.Load().MemMhz });
-            _guard.Stop(); _guard.Start();
-            _lblCurve.Text = string.Format("Applied {0} MHz @ {1} mV.{2}", mhz, at.VoltageMv, _chkAuto.Checked ? " It comes back after a reboot or wake." : " It is gone after a reboot.");
-            RefreshScanList();   // moves the "applied" mark
+            // Remembered for the startup / wake reapply with its margin and the points lowered by hand (ApplyCurve).
+            ApplyCurve(saved.WithFlat(mv, mhz, _margin, lowered), this);
         }
 
         private void ResetCurve()
@@ -1185,7 +1184,7 @@ namespace GpuLab
                 + "\nBest efficiency: " + PickText(best)
                 + "\nMax OC: " + PickText(max);
             _lblReco.Text = head + reco;
-            if (_btnUseSame != null) { _btnUseSame.Visible = same != null && !running; _btnUseBest.Visible = best != null && !running; _btnUseMax.Visible = max != null && !running; _chkAuto2.Visible = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible; _chkAuto.Visible = !_chkAuto2.Visible; }   // one tick box on screen: next to the results when there are any
+            if (_btnUseSame != null) { _btnUseSame.Visible = same != null && !running; _btnUseBest.Visible = best != null && !running; _btnUseMax.Visible = max != null && !running; _chkAuto2.Visible = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible; _chkAuto.Visible = !_chkAuto2.Visible; bool inScan = (same != null || best != null || max != null) && !running; if (inScan != _autoInScan) { _autoInScan = inScan; Relayout(); } }   // one tick box on screen: next to the results when there are any
             if (_btnUseSame != null)
             {
                 // The applied suggestion's button turns green and says so (a check mark in the text was too easy to miss).

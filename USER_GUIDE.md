@@ -67,14 +67,23 @@ frame-rate cap and profile again.
 
 ### 2. Curve
 - **Flat curve at [mV] → [MHz]** and **Apply**: set your own values. The app tells you whether the scan tested
-  that clock at that voltage before it writes anything.
+  that clock at that voltage before it writes anything. Under the flat voltage every point runs the clock the scan
+  proved there minus the margin, or its stock clock where nothing was tested.
+- **margin [MHz]** (safety margin, default 15 = one clock step): applied clocks sit this far under what the scan's
+  2-minute runs proved, at every voltage. If a game crashes on the applied curve, raise it to 30 or 45 and apply
+  again. It changes the three recommendations and the next Apply; the curve already applied keeps its own margin.
+- **Point editor** (off by default): adds **Edit points…**, a list of every point under the flat voltage with its
+  stock clock, what the scan proved and what the lab curve gives it. Pick a point and pull it **down**: never above
+  the lab curve, so nothing untested is added. A lowered point also caps the points under it. Use it when one
+  voltage crashes in a game while the rest is fine. Lowered points stay with the curve (reboot, wake, memory scan)
+  and are kept by a later Apply while the editor is on; with it off, the next Apply drops them.
 - **Reset to stock**: back to NVIDIA's factory curve, immediately.
 - **Re-read**: reads the curve from the GPU again (e.g. after another tool changed it).
 - **GPU info…**: writes a report (GPU, driver, curve, the app's files; no personal data) and opens it. Attach it
   when you report a problem.
 - **Power limit** (only on cards that allow it, mostly desktops): percent of the card's default. Set it before
   profiling.
-- **Memory overclock…**: opens the memory window (see *Memory overclock* below). The label next to it shows the
+- **Memory overclock (beta)…**: opens the memory window (see *Memory overclock* below). The label next to it shows the
   memory setting now in the driver.
 - **Reapply at startup / wake**: puts your curve (and memory setting) back after every reboot and sleep. When the
   scan has results this tick box sits next to the result buttons instead.
@@ -115,6 +124,8 @@ The applied one turns green and says *(active)*.
 
 ### Memory overclock
 
+**Beta for now:** it has been tested on few GPUs, so check your games after applying it and report problems.
+
 Optional, after the profile. **Start memory scan** first measures the memory at stock, then raises it 200 MHz at a
 time (then 50 MHz steps near the limit). Each step runs a minute: the test fills most of the video memory, checks every
 bit, and measures the real speed with a plain copy. During the scan the app pins the GPU clock a little under your
@@ -152,7 +163,8 @@ limit, so compare your FPS before and after.
 
 Play your usual games for a while. If a game crashes, freezes or shows glitches (rare, the scan already leaves a
 margin): press **Reset to stock**, then apply a less aggressive result (**same speed** is the safest), or set your own
-values a step lower.
+values a step lower. If it keeps happening, raise the **margin** to 30 or 45 MHz and apply again; if only one voltage
+is the problem, turn on the **Point editor** and lower that point.
 
 When you're happy, tick **Reapply at startup / wake**. It creates a Windows scheduled task named
 `GpuCurveLab Reapply`. If the PC ever crashes within 60 seconds of a reapply, the reapply switches itself off and you

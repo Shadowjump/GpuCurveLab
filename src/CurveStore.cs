@@ -14,6 +14,16 @@ namespace GpuLab
         public bool Pending;       // an apply is inside its 60 s crash-guard window
         public string Note = "";   // why Auto was switched off, if the guard did it
         public int MemMhz;         // memory clock offset applied from the lab (0 = stock); reapplied with the curve
+        public int Margin = Search.DefaultMarginMhz;   // safety margin the curve was applied with (missing = the old fixed 15)
+        public SortedDictionary<int, int> Lowered = new SortedDictionary<int, int>();   // point editor: mV → MHz, lower only
+
+        /// <summary>A copy of the curve part (what CurveApply.Write builds from), for a new Apply.</summary>
+        public SavedCurve WithFlat(int mv, int mhz, int margin, IDictionary<int, int> lowered)
+        {
+            var c = new SavedCurve { Mv = mv, Mhz = mhz, Auto = Auto, Pending = Pending, Note = Note, MemMhz = MemMhz, Margin = margin };
+            if (lowered != null) foreach (KeyValuePair<int, int> e in lowered) c.Lowered[e.Key] = e.Value;
+            return c;
+        }
     }
 
     /// <summary>
@@ -42,6 +52,13 @@ namespace GpuLab
                     else if (k == "pending") { if (bool.TryParse(v, out b)) c.Pending = b; }
                     else if (k == "note") c.Note = v;
                     else if (k == "memmhz") int.TryParse(v, out c.MemMhz);
+                    else if (k == "margin") { int m; if (int.TryParse(v, out m)) c.Margin = Search.ClampMargin(m); }
+                    else if (k == "lowered")
+                        foreach (string e in v.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                        {
+                            string[] f = e.Split(':'); int pmv, pmhz;
+                            if (f.Length == 2 && int.TryParse(f[0], out pmv) && int.TryParse(f[1], out pmhz) && pmv > 0 && pmhz > 0) c.Lowered[pmv] = pmhz;
+                        }
                 }
             }
             catch { }
@@ -52,7 +69,8 @@ namespace GpuLab
         {
             try
             {
-                string text = "mv=" + c.Mv + "\r\nmhz=" + c.Mhz + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + c.MemMhz + "\r\n";
+                string text = "mv=" + c.Mv + "\r\nmhz=" + c.Mhz + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + c.MemMhz +
+                    "\r\nmargin=" + c.Margin + "\r\nlowered=" + string.Join(",", c.Lowered.Select(e => e.Key + ":" + e.Value).ToArray()) + "\r\n";
                 LabPaths.WriteAtomic(FilePath, text);   // flushed to disk before the curve is written; never half-written (N-11)
                 return true;
             }
@@ -70,7 +88,6 @@ namespace GpuLab
     /// <summary>The one way a flat curve is written: the Apply button and the startup reapply both go through here.</summary>
     internal static class CurveApply
     {
-        public const int MarginMhz = 15;   // applied curves sit one clock bin under what the scan proved
 
         /// <summary>The scan plan with its proofs, rebuilt from profile.txt + the journal (read-only: no crash resolve).</summary>
         public static List<ScanPoint> LoadPlan(List<CurvePoint> stock)
@@ -90,12 +107,14 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// Flat curve 'mhz' from 'mv' up, built on the stock curve as it is right now (its clocks move ~20 MHz with
-        /// temperature). Read back and checked. False = nothing applied, the curve is stock, 'problem' says why.
-        /// 'plan' null = load it.
+        /// Flat curve c.Mhz from c.Mv up, built on the stock curve as it is right now (its clocks move ~20 MHz with
+        /// temperature), with the margin and the hand-lowered points it was applied with: Apply, the startup / wake
+        /// reapply and the put-back after a memory scan all build the same curve. Read back and checked. False = nothing
+        /// applied, the curve is stock, 'problem' says why. 'plan' null = load it.
         /// </summary>
-        public static bool Write(int mv, int mhz, List<ScanPoint> plan, out string problem)
+        public static bool Write(SavedCurve c, List<ScanPoint> plan, out string problem)
         {
+            int mv = c.Mv, mhz = c.Mhz;
             problem = null;
             if (!NvCurve.ResetToStock()) { problem = "could not write the curve: " + NvCurve.LastError; return false; }
             Thread.Sleep(300);
@@ -103,7 +122,7 @@ namespace GpuLab
             if (stock == null || stock.Count == 0 || stock.Any(p => p.OffsetMhz != 0)) { problem = "could not read the stock curve back: " + NvCurve.LastError; return false; }
             if (plan == null) plan = LoadPlan(stock);
             CurvePoint anchor = Smart.Anchor(stock, mv);
-            Dictionary<int, int> offsets = Smart.Flatten(stock, mv, mhz, plan, MarginMhz);
+            Dictionary<int, int> offsets = Smart.Flatten(stock, mv, mhz, plan, c.Margin, c.Lowered);
             if (anchor == null || offsets.Count == 0) { problem = "the curve has no point at or below " + mv + " mV"; return false; }
             int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax);
             // The driver's offsets stop at -1000 MHz: a flat clock far under the top of the curve leaves the top points

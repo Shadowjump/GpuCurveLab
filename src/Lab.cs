@@ -136,6 +136,9 @@ namespace GpuLab
         // The scan covers the voltages from this far below the usual full-load voltage up to it (user setting), one
         // point every PlanStepMv.
         public const int DefaultBelowUsualMv = 200, MinBelowUsualMv = 25, MaxBelowUsualMv = 200, PlanStepMv = 25;
+        // Safety margin (user setting): applied clocks sit this far under what the scan proved, in whole clock bins.
+        public const int DefaultMarginMhz = 15, MaxMarginMhz = 105;
+        public static int ClampMargin(int mhz) { return Math.Max(DefaultMarginMhz, Math.Min(MaxMarginMhz, (int)Math.Round(mhz / 15.0) * 15)); }
 
         public static int Bin(int mhz) { return (int)Math.Round(mhz / (double)FineMhz) * FineMhz; }
         private static int MinNz(int a, int b) { return a == 0 ? b : b == 0 ? a : Math.Min(a, b); }
@@ -344,12 +347,14 @@ namespace GpuLab
         /// <summary>
         /// Your usual clock at the lowest voltage whose confirmed clock is at least that. No extra margin: the clock is the
         /// usual one, already at or under what that voltage passed (seen in testing: 885 mV passed 2730, usual 2722, and the
-        /// margin had pushed the pick up to 935 mV). marginMhz is kept for the callers.
+        /// margin had pushed the pick up to 935 mV). Only a safety margin set ABOVE the default one asks for more: the
+        /// voltage must have passed the usual clock plus the extra (margin 30 → usual + 15).
         /// </summary>
         public static Pick SameSpeed(List<ScanPoint> pts, int typicalMhz, int marginMhz)
         {
             if (typicalMhz <= 0) return null;   // "same speed" means nothing before the GPU was profiled
-            Pick c = Candidates(pts, 0).FirstOrDefault(p => p.ProvenMhz >= typicalMhz);
+            int extra = Math.Max(0, marginMhz - Search.DefaultMarginMhz);
+            Pick c = Candidates(pts, 0).FirstOrDefault(p => p.ProvenMhz >= typicalMhz + extra);
             return c == null ? null : new Pick { Mv = c.Mv, Mhz = typicalMhz, ProvenMhz = c.ProvenMhz };
         }
 
@@ -415,8 +420,11 @@ namespace GpuLab
         /// already proved at a real voltage at or below it ('known' proofs, minus 'marginMhz'), capped at 'mhz'. So the only clock
         /// the GPU can run that was not tested is the one at the anchor itself. Empty map = no point at or below 'mv'.
         /// 'curve' must hold stock clocks in BaseMhz.
+        /// 'lowered' (point editor, mV → MHz, may be null): points under the anchor the user pulled DOWN by hand. Lower
+        /// only: an entry never raises a point, and it also caps every point under it, so the curve never goes down
+        /// with rising voltage. Entries at or above the anchor are ignored (the flat clock is set in the main window).
         /// </summary>
-        public static Dictionary<int, int> Flatten(List<CurvePoint> curve, int mv, int mhz, List<ScanPoint> known, int marginMhz)
+        public static Dictionary<int, int> Flatten(List<CurvePoint> curve, int mv, int mhz, List<ScanPoint> known, int marginMhz, IDictionary<int, int> lowered = null)
         {
             var d = new Dictionary<int, int>();
             CurvePoint anchor = Anchor(curve, mv);
@@ -430,6 +438,9 @@ namespace GpuLab
                     int proven = ProvenAt(known, p.VoltageMv);
                     if (proven > 0) good = Math.Max(good, proven - marginMhz);
                     target = Math.Min(mhz, good);
+                    if (lowered != null)
+                        foreach (KeyValuePair<int, int> e in lowered)
+                            if (e.Key >= p.VoltageMv && e.Key < anchor.VoltageMv && e.Value > 0) target = Math.Min(target, e.Value);
                 }
                 d[p.Slot] = target - p.BaseMhz;
             }
