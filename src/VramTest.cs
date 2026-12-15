@@ -30,6 +30,7 @@ namespace GpuLab
         [DllImport("nvcuda.dll", EntryPoint = "cuMemAlloc_v2")] private static extern int cuMemAlloc(out ulong dptr, UIntPtr size);
         [DllImport("nvcuda.dll", EntryPoint = "cuMemFree_v2")] private static extern int cuMemFree(ulong dptr);
         [DllImport("nvcuda.dll", EntryPoint = "cuMemcpyDtoH_v2")] private static extern int cuMemcpyDtoH(uint[] dst, ulong src, UIntPtr size);
+        [DllImport("nvcuda.dll", EntryPoint = "cuMemcpyDtoD_v2")] private static extern int cuMemcpyDtoD(ulong dst, ulong src, UIntPtr size);
         [DllImport("nvcuda.dll", EntryPoint = "cuMemsetD32_v2")] private static extern int cuMemsetD32(ulong dptr, uint value, UIntPtr n);
         [DllImport("nvcuda.dll")] private static extern int cuLaunchKernel(IntPtr f, uint gx, uint gy, uint gz, uint bx, uint by, uint bz,
                                                                             uint shared, IntPtr stream, IntPtr[] args, IntPtr extra);
@@ -119,8 +120,10 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// One pass: write the whole buffer, read it all back. Returns the number of 16-byte pieces that came back wrong;
-        /// gbps = bytes moved (written + read) per second. Throws on a CUDA / driver error (driver reset = a FAIL too).
+        /// One pass: write the whole buffer, read it all back, then copy one half onto the other. Returns the number of
+        /// 16-byte pieces that came back wrong. gbps = the copy's speed (bytes read + written per second): a plain copy is
+        /// limited by the memory, not by the core clock (the pattern check is: ~370 GB/s at a 1500 MHz core, ~580 at
+        /// 2700 on a 5070 Ti laptop, while +400 MHz memory moved it 0.3 %). Throws on a CUDA / driver error.
         /// </summary>
         public long Pass(out double gbps)
         {
@@ -130,13 +133,18 @@ namespace GpuLab
             {
                 uint seed = _seed++;
                 if ((e = cuMemsetD32(_err, 0, (UIntPtr)1)) != 0) throw new InvalidOperationException("CUDA error " + e);
-                var sw = Stopwatch.StartNew();
                 Launch(_fill, seed, false);
                 Launch(_check, seed, true);
                 if ((e = cuCtxSynchronize()) != 0) throw new InvalidOperationException("CUDA error " + e);
-                double s = sw.Elapsed.TotalSeconds;
-                gbps = s > 0 ? Bytes * 2 / s / 1e9 : 0;
                 if ((e = cuMemcpyDtoH(_errHost, _err, (UIntPtr)4)) != 0) throw new InvalidOperationException("CUDA copy error " + e);
+                // speed: copy the first half onto the second (the next pass writes it all again)
+                ulong half = (_n4 / 2) * 16;
+                var sw = Stopwatch.StartNew();
+                for (int i = 0; i < 2; i++)
+                    if ((e = cuMemcpyDtoD(_buf + half, _buf, (UIntPtr)half)) != 0) throw new InvalidOperationException("CUDA copy error " + e);
+                if ((e = cuCtxSynchronize()) != 0) throw new InvalidOperationException("CUDA error " + e);
+                double s = sw.Elapsed.TotalSeconds;
+                gbps = s > 0 ? half * 2.0 * 2 / s / 1e9 : 0;
                 return _errHost[0];
             }
             finally { IntPtr d; cuCtxPopCurrent(out d); }

@@ -48,6 +48,32 @@ namespace GpuLab
 
         private bool MemScanRunning { get { return _memScan != null && _memScan.Running; } }
 
+        /// <summary>
+        /// At start: a memory scan that died mid-step (app killed, driver hang, PC crash) may have left its offset and its
+        /// clock pins (core held high, memory pinned) behind. Clear them, count the step as errors, and put the applied curve
+        /// and memory setting back (rewriting the curve also re-sets its clock cap, which the unpin removed).
+        /// </summary>
+        private void RecoverMemoryCrash()
+        {
+            if (_dry || _blocked != null) return;
+            if (_memJournal == null) _memJournal = new MemJournal(_dir, _dry);
+            if (!_memJournal.HasEntries || ScanLock.HeldElsewhere()) return;
+            string crash = _memJournal.Replay(_memView, true);
+            if (crash == null) return;
+            Dictionary<int, int> raw = CurveOffsetsNow();   // after a reboot the reapply has already written the curve (cool: exact)
+            NvCurve.SetMemOffset(0); Nvml.UnlockMemClock(); Nvml.UnlockClocks();
+            SavedCurve saved = CurveStore.Load();
+            if (!saved.Pending)
+            {
+                _memRestore = saved.Mv > 0 ? saved : null;
+                _memRestoreOffsets = saved.Mv > 0 ? raw : null;
+                _memRestoreMem = saved.MemMhz;
+                RestoreAfterMemScan();
+            }
+            ReadCurve(); ReadMemory();
+            _lblCurve.Text = crash + (saved.Mv > 0 && !saved.Pending ? " Your applied curve was put back." : "");
+        }
+
         /// <summary>Called by the main timer (every 0.5 s): refresh the row now and then, and the window while it is open.</summary>
         private void MemoryTick()
         {
@@ -266,21 +292,43 @@ namespace GpuLab
         }
 
         private SavedCurve _memRestore;
+        private Dictionary<int, int> _memRestoreOffsets;
         private int _memRestoreMem;
+
+        /// <summary>The curve's offsets as the driver holds them now (slot -> MHz), or null when it is stock.</summary>
+        private static Dictionary<int, int> CurveOffsetsNow()
+        {
+            List<CurvePoint> now = NvCurve.Read();
+            if (now == null || !now.Any(p => p.OffsetMhz != 0)) return null;
+            return now.ToDictionary(p => p.Slot, p => p.OffsetMhz);
+        }
 
         /// <summary>
         /// After a memory scan (ended, stopped or the app closing): the curve and memory offset that were applied before it go
         /// back, with the same crash guard as Apply. Runs once per scan.
+        /// The curve goes back as the exact offsets it had, not recomputed: the stock clocks read ~7 MHz lower on a hot GPU,
+        /// so a curve recomputed right after the scan would sit a bin or two above its clock once the GPU cools.
         /// </summary>
         private void RestoreAfterMemScan()
         {
-            SavedCurve c = _memRestore; int mem = _memRestoreMem;
-            _memRestore = null; _memRestoreMem = 0;
-            if (c == null && mem == 0) return;
+            SavedCurve c = _memRestore; Dictionary<int, int> raw = _memRestoreOffsets; int mem = _memRestoreMem;
+            _memRestore = null; _memRestoreOffsets = null; _memRestoreMem = 0;
+            if (c == null && raw == null && mem == 0) return;
             SavedCurve cur = CurveStore.Load();
             cur.Pending = true; CurveStore.Save(cur);
             string problem = null;
-            if (c != null && !CurveApply.Write(c.Mv, c.Mhz, _plan, out problem)) problem = "your curve could not be put back (" + problem + "): it is stock now, Apply it again";
+            if (raw != null)
+            {
+                List<CurvePoint> back = NvCurve.WriteOffsets(raw, true) ? NvCurve.Read() : null;
+                if (back == null || back.Any(p => { int o; return raw.TryGetValue(p.Slot, out o) && Math.Abs(p.OffsetMhz - o) > 1; }))
+                    problem = "your curve could not be put back (" + NvCurve.LastError + "): Apply it again";
+                // a flat clock far under the curve's top also had a GPU clock cap (removed with the test's clock pins)
+                else if (c != null && c.Mhz > 0 && back.Max(p => p.BaseMhz + p.OffsetMhz) > c.Mhz + 30)
+                {
+                    string e; if (!Nvml.LockMaxClock(c.Mhz, out e)) problem = "your curve's clock cap could not be set again (" + e + "): Apply it again";
+                }
+            }
+            else if (c != null && !CurveApply.Write(c.Mv, c.Mhz, _plan, out problem)) problem = "your curve could not be put back (" + problem + "): it is stock now, Apply it again";
             if (mem != 0 && !NvCurve.SetMemOffset(mem)) problem = (problem != null ? problem + "; " : "") + "the memory offset could not be put back";
             if (_closing) CurveStore.ClearPending();   // app closing: a clean close is not a crash
             else { _guard.Stop(); _guard.Start(); }
@@ -308,6 +356,7 @@ namespace GpuLab
             SavedCurve saved = CurveStore.Load();
             List<CurvePoint> now = _dry ? null : NvCurve.Read();
             _memRestore = !_dry && saved.Mv > 0 && now != null && now.Any(p => p.OffsetMhz != 0) ? saved : null;
+            _memRestoreOffsets = _memRestore != null ? now.ToDictionary(p => p.Slot, p => p.OffsetMhz) : null;
             _memRestoreMem = _dry ? 0 : _memNow;
             _memScan = new MemScan(_memJournal) { DryRun = _dry, CoreMaxMhz = _typicalMhz };
             if (_dry) { _memScan.StepSeconds = MemScan.DryStepSeconds; _memScan.ConfirmSeconds = MemScan.DryConfirmSeconds; _memScan.BaseSeconds = MemScan.DryBaseSeconds; }

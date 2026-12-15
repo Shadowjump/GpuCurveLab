@@ -123,7 +123,7 @@ namespace GpuLab
                         if (c is Label && !c.AutoSize && c.Right > card.ClientSize.Width - 8) c.Width = card.ClientSize.Width - 8 - c.Left;
                 Relayout();
             };
-            Shown += delegate { ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) _lblCurve.Text = "Reapply was switched off: " + _savedNote; _timer.Start();
+            Shown += delegate { ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RecoverMemoryCrash(); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) _lblCurve.Text = "Reapply was switched off: " + _savedNote; _timer.Start();
                 InitPower(); Relayout();
                 if (_gpuNote != null) _lblScan.Text = _gpuNote;
                 if (_blocked != null) { _lblCurve.Text = _blocked; _lblScan.Text = _blocked; }

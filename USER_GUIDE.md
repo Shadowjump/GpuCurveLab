@@ -113,9 +113,11 @@ The applied one turns green and says *(active)*.
 
 Optional, after the profile. **Start memory scan** first measures the memory at stock, then raises it 200 MHz at a
 time (then 50 MHz steps near the limit). Each step runs a minute: the test fills most of the video memory, checks every
-bit, and measures the real speed. During the scan the app holds the GPU clock high and pins the memory clock, because
-under a steady compute load NVIDIA drivers drop to a slower memory state where an offset doesn't apply. The window
-lists each offset with its speed and result:
+bit, and measures the real speed with a plain copy. During the scan the app pins the GPU clock a little under your
+usual full-load clock and the memory at the clock under test: under a steady compute load NVIDIA drivers otherwise
+drop to a slower memory state where an offset doesn't apply, and one fixed core clock keeps the speeds comparable (a
+step where the core still drops, from power or heat, shows as "not reached"). The window lists each offset with its
+speed and result:
 
 | Result | Meaning |
 | :--- | :--- |

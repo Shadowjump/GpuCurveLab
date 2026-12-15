@@ -72,8 +72,9 @@ namespace GpuLab
         public const int DryStepSeconds = 4, DryConfirmSeconds = 8, DryBaseSeconds = 3;
         public static string Duration(int seconds) { return seconds >= 60 && seconds % 60 == 0 ? (seconds / 60) + " min" : seconds + " s"; }
         public bool DryRun = Array.IndexOf(Environment.GetCommandLineArgs(), "--dryscan") > 0;
-        /// <summary>Core clock range held during the test (0 = from the stock curve). The usual full-load clock is a good top.</summary>
+        /// <summary>The usual full-load core clock (0 = from the stock curve). The test pins the core a bit under it.</summary>
         public int CoreMaxMhz;
+        private int _corePin, _baseCore;
         public event Action<string> Status;
         public event Action Changed;
 
@@ -148,6 +149,8 @@ namespace GpuLab
                 int cur, min;
                 if (!NvCurve.MemOffset(out cur, out min, out _driverMax, out _baseMhz)) { Say("This GPU does not allow memory overclocking (" + NvCurve.LastError + "). Nothing was changed."); return; }
                 _baseMhz -= cur;   // the driver reports the P0 clock with the offset in it
+                int mm = Array.IndexOf(Environment.GetCommandLineArgs(), "--memmax");   // debug: test no higher than this
+                if (mm > 0) _driverMax = Math.Min(_driverMax, int.Parse(Environment.GetCommandLineArgs()[mm + 1]));
                 int pauseC = nv.PauseAtC(), resumeC = pauseC - 15;
                 Say("Preparing: core curve and memory back to stock, taking the video memory…");
                 // The core at stock: a wrong result can then only come from the memory.
@@ -159,13 +162,19 @@ namespace GpuLab
                     List<CurvePoint> stock = NvCurve.Read();
                     CoreMaxMhz = stock != null && stock.Count > 0 ? stock.Max(p => p.BaseMhz) * 9 / 10 : 0;
                 }
+                // One fixed core clock for every step: the copy speed then depends on the memory alone. High enough that the
+                // core doesn't limit the copy, low enough to stay under the power limit (5070 Ti laptop: pin 2400 = 110 of
+                // 140 W, the copy speed repeats to 0.1 %; a 1500 pin limits it).
+                _corePin = CoreMaxMhz * 88 / 100;
                 string lerr;
-                if (!DryRun && CoreMaxMhz > 0 && !Nvml.LockClocks(Math.Max(300, CoreMaxMhz - 300), CoreMaxMhz, out lerr)) { Say("Can't hold the GPU clock for the test: " + lerr + ". Nothing was changed."); return; }
+                if (!DryRun && _corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out lerr)) { Say("Can't hold the GPU clock for the test: " + lerr + ". Nothing was changed."); return; }
                 if (!DryRun && !Nvml.LockMemClock(_baseMhz, out lerr)) { Say("Can't hold the memory at full speed for the test: " + lerr + ". Nothing was changed."); return; }
                 locked = true;
                 vt = new VramTest();
                 if (!vt.Open(0.85)) { Say("Can't start the memory test: " + vt.Error); return; }
                 _journal.Replay(State, false);
+                // stock speed measured again at every start / continue: today's temperature and clocks are the reference
+                lock (State) if (!State.Done) State.BaseGbps = 0;
 
                 for (int guard = 0; guard < 80 && !_stop; guard++)
                 {
@@ -212,7 +221,9 @@ namespace GpuLab
             string err = null;
             if (!DryRun)
             {
-                if (!NvCurve.SetMemOffset(mhz)) err = NvCurve.LastError;
+                // the pins again every step: a driver reset (a failed step) drops them
+                if (_corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out err)) { }
+                else if (!NvCurve.SetMemOffset(mhz)) err = NvCurve.LastError;
                 else Nvml.LockMemClock(_baseMhz + mhz, out err);   // pin it to the new clock (P0 + offset)
             }
             if (err != null)
@@ -222,7 +233,7 @@ namespace GpuLab
                 return "ABORT";
             }
             Say(string.Format("{0} {1}…", kind == "BASE" ? "Measuring stock memory speed" : kind == "CONFIRM" ? "Confirming" : "Testing", kind == "BASE" ? "" : mhz.ToString("+0") + " MHz"));
-            var bw = new List<double>(); var clocks = new List<int>();
+            var bw = new List<double>(); var clocks = new List<int>(); var cores = new List<int>();
             long errors = 0; string cudaErr = null;
             StepEnds = DateTime.Now.AddSeconds(seconds);
             while (DateTime.Now < StepEnds && !_stop)
@@ -246,6 +257,7 @@ namespace GpuLab
                 if (bad != 0) { errors = bad; break; }
                 bw.Add(g); LiveGbps = g;
                 if (s.MemMhz > 0) { clocks.Add(s.MemMhz); LiveMemMhz = s.MemMhz; }
+                if (s.CoreMhz > 0) cores.Add(s.CoreMhz);
             }
             if (_stop) { Record("STOP", mhz, 0, "stopped"); return "STOP"; }
             if (errors != 0)
@@ -265,7 +277,14 @@ namespace GpuLab
             }
             double med = bw.Count == 0 ? 0 : bw.OrderBy(x => x).ElementAt(bw.Count / 2);
             int clk = clocks.Count == 0 ? 0 : clocks.OrderBy(x => x).ElementAt(clocks.Count / 2);
-            if (kind == "BASE") { Record("BASE", 0, med, string.Format("{0} MHz", clk)); return "PASS"; }
+            int core = cores.Count == 0 ? 0 : cores.OrderBy(x => x).ElementAt(cores.Count / 2);
+            if (kind == "BASE") { _baseCore = core; Record("BASE", 0, med, string.Format("{0} MHz core {1}", clk, core)); return "PASS"; }
+            // The core dropped under its pin (power / heat): the speed is not comparable with the other steps.
+            if (!DryRun && _baseCore > 0 && core > 0 && core < _baseCore - 30)
+            {
+                Record("LIMIT", mhz, med, string.Format("core held back at {0} MHz (power / heat), not {1}", core, _baseCore));
+                return "LIMIT";
+            }
             // Did the memory really run the clock? (a driver that ignores the offset would "pass" everything)
             if (!DryRun && clk > 0 && clk < _baseMhz + mhz - 25)
             {
@@ -278,7 +297,7 @@ namespace GpuLab
                 Record("SLOW", mhz, med, string.Format("{0:F0} GB/s, below the {1:F0} GB/s of a lower clock", med, bestBelow));
                 return "SLOW";
             }
-            Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, string.Format("{0} MHz", clk));
+            Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, string.Format("{0} MHz core {1}", clk, core));
             return "PASS";
         }
     }
@@ -364,7 +383,7 @@ namespace GpuLab
                     Apply(s, f[2], mhz, g);
                 }
                 if (s.Pending == null || !resolveCrash) return null;
-                if (s.Pending == "BASE") { Write("STOP", 0, 0, "crash while measuring stock (not counted)"); Apply(s, "STOP", 0, 0); return null; }
+                if (s.Pending == "BASE") { Write("STOP", 0, 0, "crash while measuring stock (not counted)"); Apply(s, "STOP", 0, 0); return "The last memory scan stopped while measuring the stock speed (nothing counted)."; }
                 int at = s.PendingMhz;
                 Write("FAIL", at, 0, "crash/freeze/driver reset during this step (found on restart)");
                 Apply(s, "FAIL", at, 0);
