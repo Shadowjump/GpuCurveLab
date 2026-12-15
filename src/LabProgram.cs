@@ -23,6 +23,7 @@ namespace GpuLab
                 File.WriteAllText(args[tx + 1], StartupTask.BuildXml(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName, System.Security.Principal.WindowsIdentity.GetCurrent().User.Value), Encoding.Unicode);
                 return 0;
             }
+            Updater.AfterUpdate(args);   // started by an update: let the old instance close, delete what it left
             // First start from an early build's folder: bring its data over, and keep "Reapply at startup / wake" on
             // (early builds reapplied from their host app, so no task exists yet and the form would switch it off).
             if (LabPaths.MigrateFromExeFolder() && CurveStore.Load().Auto && StartupTask.InstalledExe() == null)

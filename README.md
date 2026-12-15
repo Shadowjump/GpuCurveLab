@@ -32,6 +32,10 @@ Get **`GpuCurveLab.exe`** from [Releases](../../releases/latest), put it in a fo
   Windows).
 - Keep the exe where it is once you tick **Reapply at startup / wake**: the startup task points at that exact file.
   (Moved it? Open it once from the new place and it updates the task.)
+- Updates (0.2.1+): at start the lab checks this page's latest release. When there is a newer one, a card in the
+  chart offers **Update and restart**: it downloads the exe, checks its SHA-256 against the release, swaps it in
+  place and reopens. Nothing installs without that click, and not while a profile or scan runs. Your profile,
+  results and curve are kept. Start it with `--noupdate` to skip the check.
 
 📖 **New to this? Read the [User Guide](USER_GUIDE.md)**: every button, what the numbers mean, and what to do when
 something goes wrong.

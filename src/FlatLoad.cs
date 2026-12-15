@@ -172,19 +172,79 @@ void main() {
         private void DrawFrame()
         {
             if (_rc == IntPtr.Zero) return;
+            bool full = _intensity >= 0.999;
+            int passes = full ? _passes : 1;
+            var sw = Stopwatch.StartNew();
             glViewport(0, 0, ClientSize.Width, ClientSize.Height);
-            _u1f(_locT, (float)_clock.Elapsed.TotalSeconds);
             _u1f(_locIters, 400f);
-            glBegin(7);
-            glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(1, 1); glVertex2f(-1, 1);
-            glEnd();
+            for (int i = 0; i < passes; i++)
+            {
+                _u1f(_locT, (float)_clock.Elapsed.TotalSeconds + i * 0.37f);
+                glBegin(7);
+                glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(1, 1); glVertex2f(-1, 1);
+                glEnd();
+            }
             SwapBuffers(_dc);
-            glFinish();
+            // Partial loads need glFinish: the duty cycle only means something if "drawing" is the GPU really working.
+            // Full load must NOT wait: with glFinish the GPU idles while each frame is presented and the next one is sent,
+            // and on a hybrid (Optimus) laptop also while the frame is copied to the integrated GPU. That left an
+            // RTX 5050 laptop at 1410 MHz / 24 W with no limit reported (issue #1). The driver's frame queue paces it.
+            if (!full) glFinish();
             System.Threading.Interlocked.Increment(ref _frames);
+            if (full) TuneFull(sw.Elapsed.TotalMilliseconds);
         }
+
+        // ---- self-adjusting full load ----
+        // Full intensity must keep the GPU busy, or the profile records a clock the GPU only shows half idle. Every
+        // 2 s the load reads NVML utilisation; under TargetBusyPct it doubles the passes per frame (more work per
+        // present, so the present / copy gap counts for less), up to MaxPasses and a frame no longer than MaxFrameMs.
+        // It only ever raises; the result is kept per GPU (flat-load.txt) so the next profile and the scan start there.
+        public const int TargetBusyPct = 95, MaxPasses = 8;
+        private const double MaxFrameMs = 80;
+        private int _passes = SavedPasses();
+        private Nvml _util;
+        private readonly Stopwatch _tuneClock = new Stopwatch();
+        private double _frameMsSum; private int _frameCount;
+        public int Passes { get { return _passes; } }
+
+        private void TuneFull(double frameMs)
+        {
+            _frameMsSum += frameMs; _frameCount++;
+            if (!_tuneClock.IsRunning) { _tuneClock.Start(); return; }
+            if (_tuneClock.Elapsed.TotalSeconds < 2) return;
+            double avgMs = _frameMsSum / Math.Max(1, _frameCount);
+            _tuneClock.Restart(); _frameMsSum = 0; _frameCount = 0;
+            if (_passes >= MaxPasses || avgMs * 2 > MaxFrameMs) return;
+            try
+            {
+                if (_util == null) _util = new Nvml();
+                if (!_util.Ok) return;
+                int busy = _util.Read().LoadPct;
+                if (busy >= TargetBusyPct) return;
+                _passes = Math.Min(MaxPasses, _passes * 2);
+                SavePasses(_passes);
+            }
+            catch { }
+        }
+
+        private static string PassesFile { get { return System.IO.Path.Combine(LabPaths.Dir, "flat-load.txt"); } }
+        private static int SavedPasses()
+        {
+            try
+            {
+                int v;
+                if (System.IO.File.Exists(PassesFile) && int.TryParse(System.IO.File.ReadAllText(PassesFile).Trim(), out v)) return Math.Max(1, Math.Min(MaxPasses, v));
+            }
+            catch { }
+            return 1;
+        }
+        private static void SavePasses(int v) { try { System.IO.File.WriteAllText(PassesFile, v.ToString()); } catch { } }
+        /// <summary>For the GPU info report.</summary>
+        public static int StoredPasses { get { return SavedPasses(); } }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            if (_util != null) { _util.Dispose(); _util = null; }
             Application.Idle -= OnIdle;
             if (_timerRes) { timeEndPeriod(1); _timerRes = false; }
             if (_rc != IntPtr.Zero) { wglMakeCurrent(IntPtr.Zero, IntPtr.Zero); wglDeleteContext(_rc); _rc = IntPtr.Zero; }

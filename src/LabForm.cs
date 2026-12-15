@@ -122,7 +122,8 @@ namespace GpuLab
                 InitPower(); Relayout();
                 if (_gpuNote != null) _lblScan.Text = _gpuNote;
                 if (_blocked != null) { _lblCurve.Text = _blocked; _lblScan.Text = _blocked; }
-                else if (!string.IsNullOrEmpty(_nvml.Name)) Text = LabPaths.AppName + " — " + _nvml.Name;
+                else if (!string.IsNullOrEmpty(_nvml.Name)) Text = LabPaths.AppName + " " + Updater.Text(Updater.Current) + " — " + _nvml.Name;
+                StartUpdateCheck();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--profile") > 0) StartProfile();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);   // with --profile: does nothing yet, FinishProfile starts it
                 int ca = Array.IndexOf(Environment.GetCommandLineArgs(), "--closeafter");   // debug: close the window after N seconds
@@ -175,6 +176,7 @@ namespace GpuLab
             typeof(Panel).GetProperty("DoubleBuffered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(_chart, true, null);
             _chart.Paint += PaintChart;
             Controls.Add(_chart);
+            BuildUpdateCard();
 
             // ---- Profile card
             var prof = _cardProf = CardPanel("1. LEARN YOUR GPU", new Point(724, 92), new Size(504, 232));
@@ -413,6 +415,151 @@ namespace GpuLab
             return lv;
         }
 
+        // ---------------- updates ----------------
+        // A small card in the chart's lower-right corner (790-1240 mV, under ~1200 MHz): a V/F curve never goes there,
+        // and the window has no spare row (it already fills a 1080p screen at 125 %).
+        private Panel _updCard, _updStripe, _updTrack, _updBar;
+        private Label _updTitle, _updText, _updClose;
+        private Button _updGo, _updNotes;
+        private UpdateInfo _upd;
+        private volatile bool _updWorking;
+        private Timer _updHide;
+
+        private void BuildUpdateCard()
+        {
+            _updCard = new Panel { Location = new Point(316, 262), Size = new Size(362, 110), BackColor = Line, Visible = false };
+            _updStripe = new Panel { Location = new Point(0, 0), Size = new Size(4, 110), BackColor = Accent };
+            _updTitle = new Label { Location = new Point(18, 11), Size = new Size(300, 22), ForeColor = Txt, Font = new Font("Segoe UI Semibold", 10.5f), AutoEllipsis = true };
+            _updClose = new Label { Text = "✕", Location = new Point(334, 8), Size = new Size(20, 20), ForeColor = Dim, TextAlign = ContentAlignment.MiddleCenter, Cursor = Cursors.Hand };
+            _updClose.MouseEnter += delegate { _updClose.ForeColor = Txt; };
+            _updClose.MouseLeave += delegate { _updClose.ForeColor = Dim; };
+            _updClose.Click += delegate { if (!_updWorking) _updCard.Visible = false; };
+            _updText = new Label { Location = new Point(18, 35), Size = new Size(332, 34), ForeColor = Dim, AutoEllipsis = true };
+            _updGo = Btn("Update and restart", new Point(18, 72), 150, Accent);
+            _updGo.Click += delegate { RunUpdate(); };
+            _updNotes = Btn("What's new", new Point(_updGo.Right + 8, 72), 96, Card);
+            _updNotes.Click += delegate { OpenUrl(_upd != null ? _upd.PageUrl : Updater.ReleasesPage); };
+            // A disabled flat button keeps its colour and looks clickable: grey it out instead.
+            foreach (Button b in new[] { _updGo, _updNotes })
+            {
+                Button bb = b; Color on = b.BackColor;
+                bb.EnabledChanged += delegate { bb.BackColor = bb.Enabled ? on : Card; bb.ForeColor = bb.Enabled ? Color.White : Dim; };
+            }
+            // Download progress: a track where the buttons were (they are hidden meanwhile).
+            _updTrack = new Panel { Location = new Point(18, 80), Size = new Size(326, 6), BackColor = Card, Visible = false };
+            _updBar = new Panel { Location = new Point(0, 0), Size = new Size(0, 6), BackColor = Accent };
+            _updTrack.Controls.Add(_updBar);
+            _updCard.Controls.AddRange(new Control[] { _updStripe, _updTitle, _updClose, _updText, _updGo, _updNotes, _updTrack });
+            Round(_updCard, 8);
+            _chart.Controls.Add(_updCard);
+        }
+
+        private void StartUpdateCheck()
+        {
+            string[] args = Environment.GetCommandLineArgs();
+            string from = Updater.UpdatedFrom(args);
+            if (from != null) ShowUpdated(from);
+            if (Array.IndexOf(args, "--noupdate") > 0) return;
+            var t = new System.Threading.Thread(delegate()
+            {
+                UpdateInfo u = null;
+                try { System.Threading.Thread.Sleep(3000); u = Updater.Check(); } catch { }   // offline / rate limited: say nothing
+                if (u != null) try { BeginInvoke((MethodInvoker)delegate { OfferUpdate(u); }); } catch { }
+            }) { IsBackground = true, Name = "UpdateCheck" };
+            t.Start();
+        }
+
+        private bool LabBusy { get { return _phaseIdx >= 0 || (_scan != null && _scan.Running); } }
+
+        private void ShowUpdCard(Color stripe, string title, string text)
+        {
+            if (_updHide != null) { _updHide.Stop(); _updHide = null; }
+            _updStripe.BackColor = stripe; _updTitle.Text = title; _updText.Text = text; _updText.ForeColor = Dim;
+            _updTrack.Visible = false; _updClose.Visible = true;
+            _updCard.Visible = true; _updCard.BringToFront();
+        }
+
+        private void OfferUpdate(UpdateInfo u)
+        {
+            _upd = u;
+            ShowUpdCard(Accent, "Update available: " + Updater.Text(u.Version), "");
+            _updGo.Text = "Update and restart"; _updGo.Visible = true; _updNotes.Visible = true; _updNotes.Left = _updGo.Right + Scale8();
+            RefreshUpdateCard();
+        }
+
+        private int Scale8() { return Math.Max(8, _updGo.Height / 4); }
+
+        /// <summary>Called every tick: no update while a profile or scan runs (the restart would cut it off).</summary>
+        private void RefreshUpdateCard()
+        {
+            if (_upd == null || !_updCard.Visible || _updWorking || _updStripe.BackColor != Accent) return;
+            bool busy = LabBusy;
+            _updGo.Enabled = !busy;
+            string t = busy ? "Finish or stop the profile / scan first, then update."
+                            : "You have " + Updater.Text(Updater.Current) + ". The lab closes, updates and opens again by itself.";
+            if (_updText.Text != t) _updText.Text = t;
+        }
+
+        private void ShowUpdated(string from)
+        {
+            ShowUpdCard(Good, "Updated to " + Updater.Text(Updater.Current), "Was " + from + ". Your profile, scan results and curve are kept.");
+            _updGo.Visible = false; _updNotes.Visible = true; _updNotes.Left = _updGo.Left;
+            _updHide = new Timer { Interval = 20000 };
+            _updHide.Tick += delegate { if (_updHide != null) _updHide.Stop(); if (_updStripe.BackColor == Good) _updCard.Visible = false; };
+            _updHide.Start();
+        }
+
+        private void RunUpdate()
+        {
+            UpdateInfo u = _upd;
+            if (u == null || _updWorking || LabBusy) return;
+            _updWorking = true;
+            _updGo.Visible = false; _updNotes.Visible = false; _updClose.Visible = false;
+            _updTitle.Text = "Updating to " + Updater.Text(u.Version);
+            _updText.ForeColor = Dim; _updText.Text = "Downloading… 0 %";
+            _updBar.Width = 0; _updTrack.Visible = true;
+            int full = _updTrack.ClientSize.Width;
+            var t = new System.Threading.Thread(delegate()
+            {
+                try
+                {
+                    string file = Updater.Download(u, pct =>
+                    {
+                        try { BeginInvoke((MethodInvoker)delegate { _updBar.Width = full * pct / 100; _updText.Text = "Downloading… " + pct + " %"; }); } catch { }
+                    });
+                    BeginInvoke((MethodInvoker)delegate { Install(file, u); });
+                }
+                catch (Exception ex) { try { BeginInvoke((MethodInvoker)delegate { UpdateFailed(ex.Message); }); } catch { } }
+            }) { IsBackground = true, Name = "UpdateDownload" };
+            t.Start();
+        }
+
+        private void Install(string file, UpdateInfo u)
+        {
+            if (LabBusy) { try { File.Delete(file); } catch { } UpdateFailed("a profile or scan was started"); return; }
+            _updBar.Width = _updTrack.ClientSize.Width;
+            _updText.Text = "Checked. Restarting…";
+            _updCard.Refresh();
+            try { Updater.InstallAndRestart(file, Updater.Current); }
+            catch (Exception ex) { try { File.Delete(file); } catch { } UpdateFailed(ex.Message); return; }
+            Close();   // the new instance waits for this one to end
+        }
+
+        private void UpdateFailed(string why)
+        {
+            _updWorking = false;
+            ShowUpdCard(Warn, "Update failed", "Nothing was changed: " + why.TrimEnd('.') + ".");
+            _updText.ForeColor = Warn;
+            _updGo.Text = "Try again"; _updGo.Visible = true; _updGo.Enabled = true; _updNotes.Visible = true; _updNotes.Enabled = true;
+            _updNotes.Left = _updGo.Right + Scale8();
+        }
+
+        private static void OpenUrl(string url)
+        {
+            // Through Explorer: the lab runs elevated, and a browser started straight from it would be elevated too.
+            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + url + "\""); } catch { }
+        }
+
         // ---------------- live ----------------
         private void Tick()
         {
@@ -425,6 +572,7 @@ namespace GpuLab
             _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
             _tile["Power"].Text = s.PowerW.ToString("F0") + (s.PowerLimitW > 0 ? " / " + s.PowerLimitW.ToString("F0") : "") + " W";
             _tile["Load"].Text = s.LoadPct + " %";
+            RefreshUpdateCard();
             _tile["Memory"].Text = s.MemMhz + " MHz";
             _tile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL) + (s.PState >= 0 ? "  · P" + s.PState : "");
 
