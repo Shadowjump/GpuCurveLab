@@ -663,11 +663,9 @@ namespace GpuLab
             _last = s;
             _tile["Core"].Text = s.CoreMhz + " MHz";
             _tile["Voltage"].Text = s.VoltageMv > 0 ? s.VoltageMv + " mV" : "—";
-            int hot, memC; NvCurve.ExtraTemps(out hot, out memC);
-            // hot spot next to the GPU temperature, and the memory's own temperature on cards that report one
-            _tile["Temp"].Text = hot > 0 ? s.TempC + " / " + hot + " °C" : s.TempC + " °C";
+            _tile["Temp"].Text = s.TempC + " °C";
             _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
-            TileHead("Temp", hot > 0 ? "TEMP / HOT SPOT" : "TEMP");
+            int memC = NvCurve.MemoryTempC();   // the memory's own temperature, on cards that report one
             TileHead("Memory", memC > 0 ? "MEMORY · " + memC + " °C" : "MEMORY");
             _tileHead["Memory"].ForeColor = memC >= MemScan.MemPauseC ? Accent : memC >= MemScan.MemPauseC - 10 ? Warn : Dim;
             _tile["Power"].Text = s.PowerW.ToString("F0") + (s.PowerLimitW > 0 ? " / " + s.PowerLimitW.ToString("F0") : "") + " W";

@@ -35,7 +35,7 @@ namespace GpuLab
             ID_VoltStatus = 0x465F9BCF, ID_PerfDecrease = 0x7F7F4600, ID_ClkRanges = 0x64B43A6A,
             ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B, ID_ThermalSensors = 0x65FE3AAD;
         // Private thermal sensor list: version, mask, 8 reserved ints, 32 temperatures in 1/256 °C (absent = 255 °C).
-        private const int ThermSize = 168, ThermVer = 0x000200A8, ThermTemps = 40, HotSpotSlot = 2, MemSlot = 9;
+        private const int ThermSize = 168, ThermVer = 0x000200A8, ThermTemps = 40, MemSlot = 9;
         private static int _thermBits = -1;
 
         private const int InfoSize = 6188, InfoVer = 0x0001182C, InfoStride = 24;
@@ -204,14 +204,16 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// Hot spot and memory (junction) temperature in °C, 0 = not reported. Slot 1 is the GPU temperature (matches NVML),
-        /// slot 2 the hot spot (an RTX 5070 Ti laptop: GPU + 10 °C idle, + 14 °C under load), slot 9 the memory junction:
-        /// filled on cards with a memory sensor (GDDR6X desktop cards), 255 = none (the 5070 Ti laptop's GDDR7 reports none).
+        /// Memory (junction) temperature in °C, 0 = not reported. From the private thermal sensor list: slot 9 is the memory
+        /// junction on cards that have that sensor (monitoring tools read GDDR6X memory there); 255 = no sensor. The RTX
+        /// 5070 Ti laptop (GDDR7) reports none, and NVML / the public NvAPI thermal call expose only the GPU temperature.
+        /// Its only other live slot (2) is not shown: it did not move at all when the memory alone was loaded, sat flat at
+        /// 52 °C at idle and only rose under load, so it is not the memory and not a trustworthy hot spot (the RTX 50
+        /// series no longer reports a hot spot).
         /// </summary>
-        public static void ExtraTemps(out int hotSpotC, out int memoryC)
+        public static int MemoryTempC()
         {
-            hotSpotC = memoryC = 0;
-            if (_thermBits == 0 || !Init()) return;
+            if (_thermBits == 0 || !Init()) return 0;
             lock (Gate)
             {
                 IntPtr b = Alloc(ThermSize, ThermVer);
@@ -229,21 +231,16 @@ namespace GpuLab
                             if (f(_gpu, b) != 0) break;
                         }
                         _thermBits = n;
-                        if (n == 0) return;
+                        if (n <= MemSlot) { _thermBits = 0; return 0; }   // no memory slot: stop asking
                         for (int i = 0; i < ThermSize; i += 4) Marshal.WriteInt32(b, i, 0);
                         Marshal.WriteInt32(b, 0, ThermVer);
                     }
                     Marshal.WriteInt32(b, 4, (int)((1L << _thermBits) - 1));
-                    if (f(_gpu, b) != 0) return;
-                    Func<int, int> at = slot =>
-                    {
-                        if (slot >= _thermBits) return 0;
-                        int c = (int)Math.Round(Marshal.ReadInt32(b, ThermTemps + 4 * slot) / 256.0);
-                        return c > 0 && c < 150 ? c : 0;
-                    };
-                    hotSpotC = at(HotSpotSlot); memoryC = at(MemSlot);
+                    if (f(_gpu, b) != 0) return 0;
+                    int c = (int)Math.Round(Marshal.ReadInt32(b, ThermTemps + 4 * MemSlot) / 256.0);
+                    return c > 0 && c < 150 ? c : 0;
                 }
-                catch { _thermBits = 0; }   // function missing on this driver: stop asking
+                catch { _thermBits = 0; return 0; }   // function missing on this driver: stop asking
                 finally { Marshal.FreeHGlobal(b); }
             }
         }

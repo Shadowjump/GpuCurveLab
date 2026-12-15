@@ -19,13 +19,14 @@ namespace GpuLab
         public int ConfirmedMhz;                 // offset that also survived the long run
         public readonly SortedDictionary<int, double> Gbps = new SortedDictionary<int, double>();   // offset → bandwidth of its pass
         public readonly SortedDictionary<int, string> Result = new SortedDictionary<int, string>(); // offset → pass / errors / slower / ...
+        public readonly SortedDictionary<int, double> Watts = new SortedDictionary<int, double>();  // offset → board power during it (0 = stock)
         public string Pending;                   // TEST / CONFIRM started, no result yet
         public int PendingMhz;
         public bool Done;
 
         public void Clear()
         {
-            BaseGbps = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Pending = null; PendingMhz = 0; Done = false;
+            BaseGbps = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Watts.Clear(); Pending = null; PendingMhz = 0; Done = false;
         }
 
         /// <summary>The upper bound: nothing at or above it is worth testing.</summary>
@@ -212,7 +213,7 @@ namespace GpuLab
         private void Record(string kind, int mhz, double gbps, string note)
         {
             _journal.Write(kind, mhz, gbps, note);
-            lock (State) MemJournal.Apply(State, kind, mhz, gbps);
+            lock (State) { MemJournal.Apply(State, kind, mhz, gbps); MemJournal.ApplyWatts(State, kind, mhz, note); }
             Changed_();
         }
 
@@ -235,19 +236,19 @@ namespace GpuLab
                 return "ABORT";
             }
             Say(string.Format("{0} {1}…", kind == "BASE" ? "Measuring stock memory speed" : kind == "CONFIRM" ? "Confirming" : "Testing", kind == "BASE" ? "" : mhz.ToString("+0") + " MHz"));
-            var bw = new List<double>(); var clocks = new List<int>(); var cores = new List<int>();
+            var bw = new List<double>(); var clocks = new List<int>(); var cores = new List<int>(); var watts = new List<double>();
             long errors = 0; string cudaErr = null;
             StepEnds = DateTime.Now.AddSeconds(seconds);
             while (DateTime.Now < StepEnds && !_stop)
             {
                 Sample s = nv.Read();
-                int hot, memC; NvCurve.ExtraTemps(out hot, out memC); LiveMemC = memC;
+                int memC = NvCurve.MemoryTempC(); LiveMemC = memC;
                 if (s.TempC >= pauseC || memC >= MemPauseC)
                 {
                     // Too hot: idle until it cools, then this step starts again (nothing counted)
                     if (memC >= MemPauseC) Say(string.Format("Memory at {0} °C: pausing until {1} °C…", memC, MemPauseC - 15));
                     else Say(string.Format("GPU at {0} °C: pausing until {1} °C…", s.TempC, resumeC));
-                    Func<bool> hotNow = () => { int h2, m2; NvCurve.ExtraTemps(out h2, out m2); return nv.Read().TempC > resumeC || m2 > MemPauseC - 15; };
+                    Func<bool> hotNow = () => nv.Read().TempC > resumeC || NvCurve.MemoryTempC() > MemPauseC - 15;
                     while (!_stop && hotNow()) Thread.Sleep(1000);
                     StepEnds = DateTime.Now.AddSeconds(seconds); bw.Clear(); clocks.Clear();
                     continue;
@@ -263,6 +264,7 @@ namespace GpuLab
                 bw.Add(g); LiveGbps = g;
                 if (s.MemMhz > 0) { clocks.Add(s.MemMhz); LiveMemMhz = s.MemMhz; }
                 if (s.CoreMhz > 0) cores.Add(s.CoreMhz);
+                if (s.PowerW > 0) watts.Add(s.PowerW);
             }
             if (_stop) { Record("STOP", mhz, 0, "stopped"); return "STOP"; }
             if (errors != 0)
@@ -283,7 +285,9 @@ namespace GpuLab
             double med = bw.Count == 0 ? 0 : bw.OrderBy(x => x).ElementAt(bw.Count / 2);
             int clk = clocks.Count == 0 ? 0 : clocks.OrderBy(x => x).ElementAt(clocks.Count / 2);
             int core = cores.Count == 0 ? 0 : cores.OrderBy(x => x).ElementAt(cores.Count / 2);
-            if (kind == "BASE") { _baseCore = core; Record("BASE", 0, med, string.Format("{0} MHz core {1}", clk, core)); return "PASS"; }
+            // board power with the core held at one clock: what the memory adds shows as the difference to stock
+            string w = watts.Count == 0 ? "" : string.Format(CultureInfo.InvariantCulture, " W={0:F1}", watts.OrderBy(x => x).ElementAt(watts.Count / 2));
+            if (kind == "BASE") { _baseCore = core; Record("BASE", 0, med, string.Format("{0} MHz core {1}{2}", clk, core, w)); return "PASS"; }
             // The core dropped under its pin (power / heat): the speed is not comparable with the other steps.
             if (!DryRun && _baseCore > 0 && core > 0 && core < _baseCore - 30)
             {
@@ -299,10 +303,10 @@ namespace GpuLab
             double bestBelow = State.Gbps.Where(kv => kv.Key < mhz).Select(kv => kv.Value).DefaultIfEmpty(State.BaseGbps).Max();
             if (kind == "TEST" && med < bestBelow * 0.98)
             {
-                Record("SLOW", mhz, med, string.Format("{0:F0} GB/s, below the {1:F0} GB/s of a lower clock", med, bestBelow));
+                Record("SLOW", mhz, med, string.Format("{0:F0} GB/s, below the {1:F0} GB/s of a lower clock{2}", med, bestBelow, w));
                 return "SLOW";
             }
-            Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, string.Format("{0} MHz core {1}", clk, core));
+            Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, string.Format("{0} MHz core {1}{2}", clk, core, w));
             return "PASS";
         }
     }
@@ -329,6 +333,16 @@ namespace GpuLab
                     }
                     catch (IOException) { if (attempt >= 20) throw; Thread.Sleep(100); }
                 }
+        }
+
+        /// <summary>The board power a BASE / PASS / CONFIRMED / SLOW line carries in its note ("W=111.7").</summary>
+        public static void ApplyWatts(MemState s, string kind, int mhz, string note)
+        {
+            if (kind != "BASE" && kind != "PASS" && kind != "CONFIRMED" && kind != "SLOW" || note == null) return;
+            int i = note.IndexOf(" W=", StringComparison.Ordinal);
+            double w;
+            if (i < 0 || !double.TryParse(note.Substring(i + 3).Split(' ')[0], NumberStyles.Float, CultureInfo.InvariantCulture, out w) || w <= 0) return;
+            if (kind == "BASE") s.Watts[0] = w; else s.Watts[mhz] = w;
         }
 
         public static void Apply(MemState s, string kind, int mhz, double gbps)
@@ -386,6 +400,7 @@ namespace GpuLab
                     int mhz; double g;
                     if (!int.TryParse(f[3], out mhz) || !double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out g)) continue;
                     Apply(s, f[2], mhz, g);
+                    ApplyWatts(s, f[2], mhz, raw);
                 }
                 if (s.Pending == null || !resolveCrash) return null;
                 if (s.Pending == "BASE") { Write("STOP", 0, 0, "crash while measuring stock (not counted)"); Apply(s, "STOP", 0, 0); return "The last memory scan stopped while measuring the stock speed (nothing counted)."; }

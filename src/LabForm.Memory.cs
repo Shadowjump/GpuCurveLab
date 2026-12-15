@@ -120,7 +120,7 @@ namespace GpuLab
                 _memJournal.Write("RESET", 0, 0, "start over"); _memJournal.Replay(_memView, false); RefreshMemoryWindow();
             };
             _memStatus = new Label { ForeColor = Dim, Location = new Point(pad, 176), Size = new Size(w, 40) };
-            _lvMem = List(new Point(pad, 220), new Size(w, 230), new[] { "Offset", "Memory clock", "Speed", "vs stock", "Result" }, new[] { 90, 120, 100, 80, 300 });
+            _lvMem = List(new Point(pad, 220), new Size(w, 230), new[] { "Offset", "Memory clock", "Speed", "vs stock", "Power", "Result" }, new[] { 90, 120, 100, 80, 110, 280 });
             _lvMem.Scrollable = true;
             _memReco = new Label { ForeColor = Txt, Location = new Point(pad, 460), Size = new Size(w, 62) };
             _memApply = Btn("Apply", new Point(pad, 520), 150, Accent); _memApply.Click += delegate { ApplyMemoryPick(); };
@@ -128,8 +128,7 @@ namespace GpuLab
             _memPower = new Label
             {
                 ForeColor = Dim, Location = new Point(pad, 558), Size = new Size(w, 36),
-                Text = "Laptops: faster memory uses part of the power limit, so in games that hit it the core may clock a little lower: " +
-                       "compare your FPS before and after. Reset to stock in the main window also puts the memory back."
+                Text = "Check your games before and after (FPS, artifacts). Reset to stock in the main window also puts the memory back."
             };
             f.Controls.AddRange(new Control[] { _memTitle, _memInfo, _memHow, _memStart, _memStop, _memRestart, _memStatus, _lvMem, _memReco, _memApply, _memStock, _memPower });
             f.Load += delegate { MemLayout(); };
@@ -232,16 +231,17 @@ namespace GpuLab
             var rows = new List<ListViewItem>();
             lock (st)
             {
-                if (st.BaseGbps > 0) rows.Add(MemRow(0, st.BaseGbps, st.BaseGbps, "stock", Dim));
+                double w0; st.Watts.TryGetValue(0, out w0);
+                if (st.BaseGbps > 0) rows.Add(MemRow(0, st.BaseGbps, st.BaseGbps, w0, 0, "stock", Dim));
                 foreach (var kv in st.Result)
                 {
-                    double g; st.Gbps.TryGetValue(kv.Key, out g);
+                    double g, w; st.Gbps.TryGetValue(kv.Key, out g); st.Watts.TryGetValue(kv.Key, out w);
                     string r = kv.Value == "pass" ? (kv.Key == st.ConfirmedMhz ? "passed · confirmed " + MemScan.Duration(MemScan.ConfirmFor(_dry)) : "passed")
                              : kv.Value == "errors" ? "ERRORS: unstable" : kv.Value == "slower" ? "slower: memory repeating bad transfers" : "not reached (driver / power)";
-                    rows.Add(MemRow(kv.Key, g, st.BaseGbps, r, kv.Value == "pass" ? Good : kv.Value == "errors" ? Accent : Warn));
+                    rows.Add(MemRow(kv.Key, g, st.BaseGbps, w, w0, r, kv.Value == "pass" ? Good : kv.Value == "errors" ? Accent : Warn));
                 }
                 if (running && st.Pending != null && st.Pending != "BASE" && !st.Result.ContainsKey(st.PendingMhz))
-                    rows.Add(MemRow(st.PendingMhz, 0, st.BaseGbps, st.Pending == "CONFIRM" ? "confirming…" : "testing…", Txt));
+                    rows.Add(MemRow(st.PendingMhz, 0, st.BaseGbps, 0, 0, st.Pending == "CONFIRM" ? "confirming…" : "testing…", Txt));
             }
             string sig = string.Join("|", rows.Select(r => string.Join(",", r.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(x => x.Text).ToArray())).ToArray());
             if ((string)_lvMem.Tag != sig)
@@ -265,6 +265,10 @@ namespace GpuLab
                 reco = string.Format("Best: {0:+0} MHz ({1} MHz), {2:F0} GB/s, {3:+0;-0} % vs stock{4}.\nApply uses {5:+0} MHz: one {6} MHz step under it, a little headroom for a hotter GPU in games.",
                     best, _memBase + best, g, (g / st.BaseGbps - 1) * 100, st.ConfirmedMhz == best ? ", confirmed for " + MemScan.Duration(MemScan.ConfirmFor(_dry)) + " without errors" : " (not confirmed yet: Continue)",
                     pick, MemScan.MarginMhz);
+                double wb, wp;
+                lock (st) { st.Watts.TryGetValue(0, out wb); st.Watts.TryGetValue(best, out wp); }
+                if (wb > 0 && wp > 0)
+                    reco += string.Format("\nPower: about {0:+0;-0} W for the faster memory. In a game the GPU shares one power limit: if \"Limited by\" says power, those watts come off the core clock; with an undervolt that keeps it under the limit, they cost nothing.", wp - wb);
             }
             if (_memReco.Text != reco) { _memReco.Text = reco; relayout = true; }
             string applyText = pick > 0 ? string.Format("Apply {0:+0} MHz", pick) : "Apply";
@@ -274,12 +278,14 @@ namespace GpuLab
             if (relayout && _memForm.IsHandleCreated) MemLayout();
         }
 
-        private ListViewItem MemRow(int mhz, double g, double baseG, string result, Color c)
+        private ListViewItem MemRow(int mhz, double g, double baseG, double w, double baseW, string result, Color c)
         {
             var it = new ListViewItem(mhz == 0 ? "stock" : mhz.ToString("+0") + " MHz") { ForeColor = c };
             it.SubItems.Add((_memBase + mhz) + " MHz");
             it.SubItems.Add(g > 0 ? g.ToString("F0") + " GB/s" : "—");
             it.SubItems.Add(g > 0 && baseG > 0 && mhz != 0 ? ((g / baseG - 1) * 100).ToString("+0.0;-0.0") + " %" : "—");
+            // board power with the core held at one clock, so the change from stock is what the faster memory costs
+            it.SubItems.Add(w <= 0 ? "—" : mhz != 0 && baseW > 0 ? w.ToString("F0") + " W (" + (w - baseW).ToString("+0;-0") + ")" : w.ToString("F0") + " W");
             it.SubItems.Add(result);
             return it;
         }
