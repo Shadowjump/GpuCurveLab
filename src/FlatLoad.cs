@@ -192,7 +192,10 @@ void main() {
             if (!full) glFinish();
             System.Threading.Interlocked.Increment(ref _frames);
             if (full) TuneFull(sw.Elapsed.TotalMilliseconds);
+            else ResetTune();   // a read needs 2 s of unbroken full load: never judge it on a light phase's utilisation
         }
+
+        private void ResetTune() { if (_tuneClock.IsRunning) _tuneClock.Reset(); _frameMsSum = 0; _frameCount = 0; }
 
         // ---- self-adjusting full load ----
         // Full intensity must keep the GPU busy, or the profile records a clock the GPU only shows half idle. Every

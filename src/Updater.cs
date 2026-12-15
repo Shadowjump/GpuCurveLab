@@ -94,6 +94,7 @@ namespace GpuLab
         /// (worker) thread. Returns the verified file's path; throws with a readable message.</summary>
         public static string Download(UpdateInfo u, Action<int> progress)
         {
+            if (string.IsNullOrEmpty(u.AssetUrl)) throw new InvalidOperationException("this release has no download");
             string tmp = DownloadPath;
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             var req = Request(u.AssetUrl); req.Accept = "application/octet-stream";

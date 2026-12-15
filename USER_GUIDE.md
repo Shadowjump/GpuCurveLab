@@ -45,12 +45,21 @@ Watts and clock are the honest numbers.
 - **live** (red dot): where the GPU is running this second.
 - **stable (scan)** (green dots): the highest clock the scan proved at each voltage.
 - **usual full load** (orange square): where your GPU settles under a heavy game, from the profile.
+- **Update card** (lower right, only when there is one): a newer release is out. **Update and restart** downloads it,
+  checks it against the release's SHA-256, replaces the exe and reopens the lab; your profile, results and curve stay.
+  It waits while a profile or scan runs. **What's new** opens the release page.
 
 ### 1. Learn your GPU
 **Profile my GPU** runs the app's own 3D load in a window for about 6 minutes: idle, light, medium, full. The table
 shows the clock, voltage, power and temperature at each level and what held the GPU back. The **Full** row is your
 *usual full load*: the scan is planned around it. Run the profile again if you change the laptop's power mode, the
 power limit or the cooling (e.g. a cooling pad).
+
+**Busy** is how much of the time the GPU was working. The full step has to keep it busy: on laptops the load raises
+its own work per frame until the GPU is at least 95 % busy. If the full step still ends with the GPU half idle (under
+90 % busy, or far below its own curve, with no power or heat limit), the profile is **not saved**, because that clock
+is not your real one. Then switch the laptop to discrete GPU / dGPU-only mode, plug in the charger, remove any
+frame-rate cap and profile again.
 
 ### 2. Curve
 - **Flat curve at [mV] → [MHz]** and **Apply**: set your own values. The app tells you whether the scan tested

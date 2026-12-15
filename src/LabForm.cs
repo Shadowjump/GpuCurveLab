@@ -459,6 +459,8 @@ namespace GpuLab
             string[] args = Environment.GetCommandLineArgs();
             string from = Updater.UpdatedFrom(args);
             if (from != null) ShowUpdated(from);
+            // Debug: show the "available" card for a made-up version (no download behind it: a click ends in "failed").
+            if (Array.IndexOf(args, "--updatedemo") > 0) { OfferUpdate(new UpdateInfo { Version = new Version(9, 9, 9, 0), PageUrl = Updater.ReleasesPage }); return; }
             if (Array.IndexOf(args, "--noupdate") > 0) return;
             var t = new System.Threading.Thread(delegate()
             {
@@ -496,7 +498,7 @@ namespace GpuLab
             bool busy = LabBusy;
             _updGo.Enabled = !busy;
             string t = busy ? "Finish or stop the profile / scan first, then update."
-                            : "You have " + Updater.Text(Updater.Current) + ". The lab closes, updates and opens again by itself.";
+                            : "You have " + Updater.Text(Updater.Current) + ". The lab updates and reopens by itself.";
             if (_updText.Text != t) _updText.Text = t;
         }
 
@@ -512,7 +514,8 @@ namespace GpuLab
         private void RunUpdate()
         {
             UpdateInfo u = _upd;
-            if (u == null || _updWorking || LabBusy) return;
+            if (u == null || _updWorking) return;
+            if (LabBusy) { UpdateFailed("finish or stop the profile / scan first"); return; }
             _updWorking = true;
             _updGo.Visible = false; _updNotes.Visible = false; _updClose.Visible = false;
             _updTitle.Text = "Updating to " + Updater.Text(u.Version);
