@@ -57,6 +57,7 @@ namespace GpuLab
             try { int on = 1; DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { }   // dark title bar (Windows 10 2004+ / 11)
         }
 
+        private static readonly Color GridLine = Color.FromArgb(49, 51, 55);   // the dark list theme's column line
         private static float _dpiK;
         /// <summary>Screen pixels per 96-dpi pixel (1.25 at 125 %).</summary>
         private static float DpiK
@@ -581,6 +582,8 @@ namespace GpuLab
                 Rectangle r = e.Bounds;
                 if (e.ColumnIndex == 0) r.Width = lv.Columns[0].Width;   // column 0's bounds span the whole row
                 TextRenderer.DrawText(e.Graphics, e.SubItem.Text, own ? e.SubItem.Font : e.Item.Font, Rectangle.Inflate(r, -6, 0), fc, f);
+                // the column lines the dark theme drew through default rows (now every row is drawn here)
+                if (e.ColumnIndex < lv.Columns.Count - 1) using (var pen = new Pen(GridLine)) e.Graphics.DrawLine(pen, r.Right - 1, r.Top, r.Right - 1, r.Bottom - 1);
             };
             return lv;
         }
