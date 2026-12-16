@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
@@ -480,9 +480,12 @@ namespace GpuLab
             {
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
                 if (_gl.Closed && _gl.ClosedByUser) { _stop = true; break; }
-                if (s.TempC < best) { best = s.TempC; lastDrop = Mono.Now; }
-                Say(string.Format("Cold check: letting the GPU cool down, {0} °C (goal {1} °C)…", s.TempC, target));
-                if (s.TempC <= target) break;
+                // A failed read (0 °C, e.g. right after a driver reset) is no reading: it must not end the wait at once
+                // and send the burst onto a hot GPU. The time limits below still end the wait.
+                bool read = s.TempC > 0;
+                if (read && s.TempC < best) { best = s.TempC; lastDrop = Mono.Now; }
+                if (read) Say(string.Format("Cold check: letting the GPU cool down, {0} °C (goal {1} °C)…", s.TempC, target));
+                if (read && s.TempC <= target) break;
                 if ((Mono.Now - lastDrop).TotalSeconds > 45 || (Mono.Now - start).TotalSeconds > ColdMaxWaitSeconds) break;   // as cool as it gets here
                 Thread.Sleep(2000);
             }
