@@ -462,9 +462,11 @@ namespace GpuLab
                     _cardScan.Top = scanTop;
                     if (_fitW0 == 0)
                     {
-                        // Load, before the window follows its size: the window grows with the card, as designed
+                        // Load, before the window follows its size: the window grows with the card, as designed. Also when
+                        // the lab opens in Simple: until Load's ApplyView the window is still the Advanced layout, and
+                        // CaptureFit measures it right after (a Simple start lost this push: bottom gap too small, audit).
                         int h = Math.Max(_clientH0, scanTop + _cardScan.Height + (_clientH0 - _scanTop0 - _cardScan.Height));
-                        if (_advanced) ClientSize = new Size(ClientSize.Width, h);
+                        ClientSize = new Size(ClientSize.Width, h);
                         _advClient = new Size(_advClient.Width, h);   // what Advanced comes back to after Simple (both views)
                     }
                     else if (scanTop + _topLoss != _scanTopNow)
@@ -590,7 +592,7 @@ namespace GpuLab
                 _btnScan.Left = _lblScan.Left = _lblReco.Left = _btnUseSame.Left = _lvScan.Right + _scanGap0;
                 ResumeLayout(false);
                 // The scan card takes the height left under the cards above it. Relayout places it first (under the
-                // curve card, whose text re-wraps at the new width), then the card's inside is laid out for its height.
+                // curve card), then the card's inside is laid out for its height.
                 Relayout();
                 int h = ClientSize.Height - _cardScan.Top - _bottomGap0;
                 if (h < _scanMin && WindowState == FormWindowState.Normal)
