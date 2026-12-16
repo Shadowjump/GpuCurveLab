@@ -36,7 +36,9 @@ The lab has two views, switched at the top right (it remembers your choice):
   startup / wake**. **Settings** holds the scan options, the safety margin and the point editor switch. Important messages (a crash that was
   cleaned up, reapply switched off) and the update offer open as small windows here.
 - **Advanced**: the full lab described below: chart, profile and scan tables, the manual flat curve, power limit,
-  point editor and memory overclock (beta).
+  point editor and memory overclock (beta). Its window can be resized or maximised: a wider window gives the room to
+  the chart and the tiles, a taller one to the auto-tuner and its list of tested voltages. The Simple view is always
+  exactly as big as its content. The lab comes back to your Advanced size when you switch views.
 
 ![Simple view](docs/screenshots/simple-view.png)
 

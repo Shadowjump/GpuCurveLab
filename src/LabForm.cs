@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -131,6 +131,7 @@ namespace GpuLab
             BuildSimple();
             ResumeLayout(false);
             _timer.Tick += delegate { Tick(); };
+            Resize += delegate { FitToWindow(); };
             Load += delegate
             {
                 _scanTop0 = _cardScan.Top; _clientH0 = ClientSize.Height; _curveH0 = _cardCurve.Height;   // scaled by now: Relayout compares against these
@@ -147,6 +148,7 @@ namespace GpuLab
                         if (c is Label && !c.AutoSize && c.Right > card.ClientSize.Width - 8) c.Width = card.ClientSize.Width - 8 - c.Left;
                 Relayout();
                 _advClient = ClientSize; _advMin = MinimumSize;
+                CaptureFit();
                 ApplyView();
             };
             Shown += delegate { ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RecoverMemoryCrash(); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) { _lblCurve.Text = "Reapply was switched off: " + _savedNote; SimpleNotice("Reapply at startup / wake was switched off: " + _savedNote); } _timer.Start();
@@ -491,6 +493,70 @@ namespace GpuLab
         }
 
         private int _scanTop0, _clientH0, _curveH0;   // scan card top and window height as designed, after DPI scaling
+
+        // Advanced view at its designed size (after DPI scaling), for FitToWindow
+        private int _fitW0, _chartW0, _profL0, _scanW0, _scanH0, _lvW0, _lvH0, _bottomGap0, _scanGap0, _viewL0;
+        private readonly List<Control> _tilePanels = new List<Control>();
+        private int[] _tileL0, _tileW0, _lvCol0;
+        private bool _fitting;
+
+        private void CaptureFit()
+        {
+            _fitW0 = ClientSize.Width; _chartW0 = _chart.Width; _profL0 = _cardProf.Left;
+            _scanW0 = _cardScan.Width; _scanH0 = _cardScan.Height; _lvW0 = _lvScan.Width; _lvH0 = _lvScan.Height;
+            _bottomGap0 = ClientSize.Height - _cardScan.Bottom; _scanGap0 = _btnScan.Left - _lvScan.Right;
+            foreach (Label v in _tile.Values) _tilePanels.Add(v.Parent);
+            _tilePanels.Sort((p, q) => p.Left.CompareTo(q.Left));
+            _tileL0 = _tilePanels.Select(p => p.Left).ToArray(); _tileW0 = _tilePanels.Select(p => p.Width).ToArray();
+            _viewL0 = _viewButtons[0][0].Parent.Left;
+            _lvCol0 = _lvScan.Columns.Cast<ColumnHeader>().Select(c => c.Width).ToArray();
+            // No narrower than designed: the cards' rows are laid out for that width (a smaller screen has the Simple view).
+            // The height minimum stays as it was.
+            _advMin = new Size(Width, MinimumSize.Height);
+            if (_advanced) MinimumSize = _advMin;
+        }
+
+        /// <summary>
+        /// Advanced view follows the window size: wider gives the extra width to the chart, the top tiles and the list of
+        /// tested voltages (the cards on the right move along); taller gives the auto-tuner card and its list the extra
+        /// height. Shorter than designed, the auto-tuner card gives up height (its "Apply" buttons stay at its bottom).
+        /// </summary>
+        private void FitToWindow()
+        {
+            if (_fitW0 == 0 || !_advanced || _fitting || WindowState == FormWindowState.Minimized) return;
+            _fitting = true;
+            try
+            {
+                SuspendLayout();
+                int dx = Math.Max(0, ClientSize.Width - _fitW0);
+                // top row: the tiles share the extra width, the view switch keeps its size at the right
+                int tiles = _tileW0.Sum(), extra = dx, x = _tileL0[0];
+                for (int i = 0; i < _tilePanels.Count; i++)
+                {
+                    int add = i == _tilePanels.Count - 1 ? extra : (int)((long)dx * _tileW0[i] / tiles);
+                    extra -= add;
+                    Control p = _tilePanels[i];
+                    p.SetBounds(x, p.Top, _tileW0[i] + add, p.Height);
+                    p.Controls[1].Width = p.Width - S(14);   // the value label
+                    x = p.Right + (i + 1 < _tileL0.Length ? _tileL0[i + 1] - (_tileL0[i] + _tileW0[i]) : 0);
+                }
+                _viewButtons[0][0].Parent.Left = _viewL0 + dx;
+                _chart.Width = _chartW0 + dx;
+                _cardProf.Left = _cardCurve.Left = _profL0 + dx;
+                _cardScan.Width = _scanW0 + dx;
+                _cardScan.Height = Math.Max(S(150), ClientSize.Height - _cardScan.Top - _bottomGap0);
+                _lvScan.SetBounds(_lvScan.Left, _lvScan.Top, _lvW0 + dx / 2, Math.Max(S(60), _lvH0 + _cardScan.Height - _scanH0));
+                float k = _lvScan.Width / (float)_lvW0;
+                for (int i = 0; i < _lvCol0.Length - 1; i++) _lvScan.Columns[i].Width = (int)(_lvCol0[i] * k);
+                _lvScan.Columns[_lvCol0.Length - 1].Width = -2;   // last column fills the rest
+                _btnScan.Left = _lblScan.Left = _lblReco.Left = _btnUseSame.Left = _lvScan.Right + _scanGap0;
+                ResumeLayout(false);
+                Relayout();   // places the rest of the scan card from these (labels re-wrap to the new width)
+                if (WindowState == FormWindowState.Normal) _advClient = ClientSize;   // back to this size after Simple
+                _chart.Invalidate(); Invalidate(true);
+            }
+            finally { _fitting = false; }
+        }
 
         /// <summary>The tick box next to the result buttons stays inside the card: a wide active button ("✓ best
         /// efficiency (active)") at large text scaling leaves less room, so the label gets shorter (audit N-10).</summary>

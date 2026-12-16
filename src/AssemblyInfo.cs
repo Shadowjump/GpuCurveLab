@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Runtime.InteropServices;
 
 // Every [DllImport] (nvapi64, nvml, nvcuda, opengl32, ...) loads from System32 only, never from the exe's folder: the lab
@@ -8,5 +8,5 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("GPU Curve Lab")]
 [assembly: AssemblyProduct("GPU Curve Lab")]
 [assembly: AssemblyDescription("Undervolt / overclock tool for NVIDIA GPUs (experimental)")]
-[assembly: AssemblyVersion("0.3.4.0")]
-[assembly: AssemblyFileVersion("0.3.4.0")]
+[assembly: AssemblyVersion("0.3.5.0")]
+[assembly: AssemblyFileVersion("0.3.5.0")]
