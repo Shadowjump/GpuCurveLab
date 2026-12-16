@@ -456,13 +456,36 @@ namespace GpuLab
             // Only once the window is scaled (_scanTop0 is taken in Load), and only for a real overlap.
             if (_scanTop0 > 0)
             {
-                int scanTop = Math.Max(_scanTop0, _cardCurve.Bottom + gap / 2);
+                int scanTop = Math.Max(_scanTop0 - _topLoss, _cardCurve.Bottom + gap / 2);
                 if (_cardScan.Top != scanTop)
                 {
                     _cardScan.Top = scanTop;
-                    int h = Math.Max(_clientH0, scanTop + _cardScan.Height + (_clientH0 - _scanTop0 - _cardScan.Height));
-                    if (_advanced) ClientSize = new Size(ClientSize.Width, h);
-                    _advClient = new Size(_advClient.Width, h);   // what Advanced comes back to after Simple (both views)
+                    if (_fitW0 == 0)
+                    {
+                        // Load, before the window follows its size: the window grows with the card, as designed
+                        int h = Math.Max(_clientH0, scanTop + _cardScan.Height + (_clientH0 - _scanTop0 - _cardScan.Height));
+                        if (_advanced) ClientSize = new Size(ClientSize.Width, h);
+                        _advClient = new Size(_advClient.Width, h);   // what Advanced comes back to after Simple (both views)
+                    }
+                    else if (scanTop + _topLoss != _scanTopNow)
+                    {
+                        // Later: the window grows (or shrinks back) by the same amount from the size the user gave it, and
+                        // so do its designed and minimum height. Maximised, or while FitToWindow runs (it repeats its
+                        // layout when the card moved), the scan card takes up the difference instead.
+                        // (a move from FitToWindow giving up height above the card, _topLoss, is not a push)
+                        int push = scanTop + _topLoss - _scanTopNow;
+                        _scanTopNow = scanTop + _topLoss;
+                        _fitH0 += push;
+                        _advMin = new Size(_advMin.Width, _advMin.Height + push);
+                        if (!_advanced) _advClient = new Size(_advClient.Width, _advClient.Height + push);   // Simple: on the way back
+                        else if (!_fitting)
+                        {
+                            MinimumSize = new Size(MinimumSize.Width, Math.Min(MinimumSize.Height, _advMin.Height));
+                            if (WindowState == FormWindowState.Normal) ClientSize = new Size(ClientSize.Width, ClientSize.Height + push);   // its Resize fits the cards
+                            else BeginInvoke((Action)FitToWindow);
+                            MinimumSize = _advMin;
+                        }
+                    }
                 }
             }
 
@@ -495,31 +518,42 @@ namespace GpuLab
         private int _scanTop0, _clientH0, _curveH0;   // scan card top and window height as designed, after DPI scaling
 
         // Advanced view at its designed size (after DPI scaling), for FitToWindow
-        private int _fitW0, _chartW0, _profL0, _scanW0, _scanH0, _lvW0, _lvH0, _bottomGap0, _scanGap0, _viewL0;
+        private int _fitW0, _fitH0, _chartW0, _chartH0, _profL0, _profH0, _curveTop0, _scanW0, _scanH0, _lvW0, _lvH0;
+        private int _bottomGap0, _scanGap0, _viewL0, _updDx0, _updTop0, _scanMin, _topLossMax, _topLoss, _scanTopNow;
         private readonly List<Control> _tilePanels = new List<Control>();
         private int[] _tileL0, _tileW0, _lvCol0;
         private bool _fitting;
 
         private void CaptureFit()
         {
-            _fitW0 = ClientSize.Width; _chartW0 = _chart.Width; _profL0 = _cardProf.Left;
+            _fitW0 = ClientSize.Width; _fitH0 = ClientSize.Height;
+            _chartW0 = _chart.Width; _chartH0 = _chart.Height;
+            _profL0 = _cardProf.Left; _profH0 = _cardProf.Height; _curveTop0 = _cardCurve.Top;
             _scanW0 = _cardScan.Width; _scanH0 = _cardScan.Height; _lvW0 = _lvScan.Width; _lvH0 = _lvScan.Height;
-            _bottomGap0 = ClientSize.Height - _cardScan.Bottom; _scanGap0 = _btnScan.Left - _lvScan.Right;
+            _bottomGap0 = ClientSize.Height - _cardScan.Bottom; _scanGap0 = _btnScan.Left - _lvScan.Right; _scanTopNow = _cardScan.Top;
+            _updDx0 = _chart.Width - _updCard.Left; _updTop0 = _updCard.Top;
             foreach (Label v in _tile.Values) _tilePanels.Add(v.Parent);
             _tilePanels.Sort((p, q) => p.Left.CompareTo(q.Left));
             _tileL0 = _tilePanels.Select(p => p.Left).ToArray(); _tileW0 = _tilePanels.Select(p => p.Width).ToArray();
             _viewL0 = _viewButtons[0][0].Parent.Left;
             _lvCol0 = _lvScan.Columns.Cast<ColumnHeader>().Select(c => c.Width).ToArray();
-            // No narrower than designed: the cards' rows are laid out for that width (a smaller screen has the Simple view).
-            // The height minimum stays as it was.
-            _advMin = new Size(Width, MinimumSize.Height);
+            // Shorter than designed: card 1 (its table) and the chart beside it give up to 60 px, then the scan card down to
+            // what its right-hand column needs (buttons, settings, description, three lines of recommendations, the
+            // "Apply" row). Below that the window doesn't go: nothing overlaps.
+            int pad = _lblProfNote.Left;
+            int reco3 = TextRenderer.MeasureText("Ag\nAg\nAg", _lblReco.Font).Height;
+            _scanMin = Math.Min(_scanH0, _lblReco.Top + reco3 + 6 + _btnUseSame.Height + pad);
+            _topLossMax = Math.Min(S(60), Math.Max(0, _profH0 - (_lvPhases.Top + _btnProfile.Height * 2 + pad)));
+            int minClientH = _fitH0 - _topLossMax - (_scanH0 - _scanMin);
+            // No narrower than designed either: the cards' rows are laid out for that width (small screens: Simple view).
+            _advMin = new Size(Width, minClientH + (Height - ClientSize.Height));
             if (_advanced) MinimumSize = _advMin;
         }
 
         /// <summary>
         /// Advanced view follows the window size: wider gives the extra width to the chart, the top tiles and the list of
         /// tested voltages (the cards on the right move along); taller gives the auto-tuner card and its list the extra
-        /// height. Shorter than designed, the auto-tuner card gives up height (its "Apply" buttons stay at its bottom).
+        /// height. Shorter than designed, the chart and card 1 give up some height, then the auto-tuner card.
         /// </summary>
         private void FitToWindow()
         {
@@ -529,6 +563,7 @@ namespace GpuLab
             {
                 SuspendLayout();
                 int dx = Math.Max(0, ClientSize.Width - _fitW0);
+                _topLoss = Math.Min(_topLossMax, Math.Max(0, _fitH0 - ClientSize.Height));
                 // top row: the tiles share the extra width, the view switch keeps its size at the right
                 int tiles = _tileW0.Sum(), extra = dx, x = _tileL0[0];
                 for (int i = 0; i < _tilePanels.Count; i++)
@@ -541,21 +576,45 @@ namespace GpuLab
                     x = p.Right + (i + 1 < _tileL0.Length ? _tileL0[i + 1] - (_tileL0[i] + _tileW0[i]) : 0);
                 }
                 _viewButtons[0][0].Parent.Left = _viewL0 + dx;
-                _chart.Width = _chartW0 + dx;
-                _cardProf.Left = _cardCurve.Left = _profL0 + dx;
+                _chart.SetBounds(_chart.Left, _chart.Top, _chartW0 + dx, _chartH0 - _topLoss);
+                _cardProf.SetBounds(_profL0 + dx, _cardProf.Top, _cardProf.Width, _profH0 - _topLoss);
+                _cardCurve.Location = new Point(_profL0 + dx, _curveTop0 - _topLoss);
+                // the update card keeps its place at the chart's right edge (also while it waits outside, in Simple)
+                Point upd = new Point(_chart.Width - _updDx0, _updTop0 - _topLoss);
+                if (_updCard.Parent == _chart) _updCard.Location = upd; else _updLoc = upd;
                 _cardScan.Width = _scanW0 + dx;
-                _cardScan.Height = Math.Max(S(150), ClientSize.Height - _cardScan.Top - _bottomGap0);
-                _lvScan.SetBounds(_lvScan.Left, _lvScan.Top, _lvW0 + dx / 2, Math.Max(S(60), _lvH0 + _cardScan.Height - _scanH0));
+                _lvScan.Width = _lvW0 + dx / 2;
                 float k = _lvScan.Width / (float)_lvW0;
                 for (int i = 0; i < _lvCol0.Length - 1; i++) _lvScan.Columns[i].Width = (int)(_lvCol0[i] * k);
                 _lvScan.Columns[_lvCol0.Length - 1].Width = -2;   // last column fills the rest
                 _btnScan.Left = _lblScan.Left = _lblReco.Left = _btnUseSame.Left = _lvScan.Right + _scanGap0;
                 ResumeLayout(false);
-                Relayout();   // places the rest of the scan card from these (labels re-wrap to the new width)
+                // The scan card takes the height left under the cards above it. Relayout places it first (under the
+                // curve card, whose text re-wraps at the new width), then the card's inside is laid out for its height.
+                Relayout();
+                int h = ClientSize.Height - _cardScan.Top - _bottomGap0;
+                if (h < _scanMin && WindowState == FormWindowState.Normal)
+                {
+                    ClientSize = new Size(ClientSize.Width, ClientSize.Height + _scanMin - h);   // its Resize is ignored (_fitting)
+                    h = _scanMin;
+                }
+                _cardScan.Height = Math.Max(_scanMin, h);
+                _lvScan.Height = Math.Max(S(60), _lvH0 + _cardScan.Height - _scanH0);
+                Relayout();   // the scan card's own rows: the "Apply" buttons go to its new bottom
+                UpdateScanScroll();
                 if (WindowState == FormWindowState.Normal) _advClient = ClientSize;   // back to this size after Simple
                 _chart.Invalidate(); Invalidate(true);
             }
             finally { _fitting = false; }
+        }
+
+        /// <summary>No scroll bar while every row of the scan list fits; one as soon as they don't (also after a resize).</summary>
+        private void UpdateScanScroll()
+        {
+            if (_lvScan.Items.Count == 0) return;
+            Rectangle first = _lvScan.Items[0].Bounds;
+            bool need = first.Top + first.Height * _lvScan.Items.Count > _lvScan.ClientSize.Height;
+            if (need != _lvScan.Scrollable) { _lvScan.Scrollable = need; _lvScan.Columns[_lvScan.Columns.Count - 1].Width = -2; }
         }
 
         /// <summary>The tick box next to the result buttons stays inside the card: a wide active button ("✓ best
@@ -1336,12 +1395,7 @@ namespace GpuLab
                 _lvScan.Items.Add(it);
             }
             // No scroll bar while every row fits; a wide scan range (many voltages) gets one instead of hidden rows.
-            if (_lvScan.Items.Count > 0)
-            {
-                Rectangle first = _lvScan.Items[0].Bounds;
-                bool need = first.Top + first.Height * _lvScan.Items.Count > _lvScan.ClientSize.Height;
-                if (need != _lvScan.Scrollable) { _lvScan.Scrollable = need; _lvScan.Columns[_lvScan.Columns.Count - 1].Width = -2; }
-            }
+            UpdateScanScroll();
             _lvScan.EndUpdate();
             Smart.Pick same = Smart.SameSpeed(_plan, _typicalMhz, MarginMhz), best = Smart.BestEfficiency(_plan, MarginMhz), max = Smart.MaxOc(_plan, MarginMhz);
             string head = _typicalMv > 0

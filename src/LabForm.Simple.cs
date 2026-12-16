@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -240,6 +240,7 @@ namespace GpuLab
                 ClientSize = _advClient; MinimumSize = _advMin;
                 RefreshScanList();   // it places the tick box by reading Visible, which reads false while the cards are hidden
                 Relayout();
+                FitToWindow();   // the cards follow the window again (the size may not have changed: no Resize then)
             }
             else
             {
