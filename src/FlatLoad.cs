@@ -84,7 +84,8 @@ void main() {
         private long _frames;
         public LoadMix NewMix { set { } }   // the flat load has no mix
         public long Frames { get { return System.Threading.Interlocked.Read(ref _frames); } }
-        public double Intensity { get { return _intensity; } set { _intensity = Math.Max(0.05, Math.Min(1.0, value)); } }
+        /// <summary>0 = draw nothing (the cold check's cool-down); any other value is at least 0.05.</summary>
+        public double Intensity { get { return _intensity; } set { _intensity = value <= 0 ? 0 : Math.Max(0.05, Math.Min(1.0, value)); } }
 
         public FlatLoadForm()
         {
@@ -159,14 +160,17 @@ void main() {
             // Duty cycle over 50 ms windows: draw for intensity × 50 ms, then rest (timer resolution set to 1 ms).
             while (AppIdle() && !IsDisposed)
             {
-                if (_intensity >= 0.999) { DrawFrame(); continue; }
+                double want = _intensity;   // read once: the scan thread changes it
+                // Paused: the 0.05 floor used to keep drawing through the cold check's cool-down (GPU kept awake)
+                if (want <= 0) { ResetTune(); System.Threading.Thread.Sleep(50); continue; }   // the full-load tuner must not judge a window spanning the pause
+                if (want >= 0.999) { DrawFrame(); continue; }
                 var win = Stopwatch.StartNew();
-                double busy = 50 * _intensity;
+                double busy = 50 * want;
                 while (win.Elapsed.TotalMilliseconds < busy && !IsDisposed) DrawFrame();
                 // One frame can take longer than the whole 50 ms window on a slow GPU: rest in proportion to what was
                 // really drawn, or Light / Medium would run at 100 % (audit N-08).
                 double drew = win.Elapsed.TotalMilliseconds;
-                double rest = Math.Max(50 - drew, Math.Min(500, drew * (1 - _intensity) / _intensity));
+                double rest = Math.Max(50 - drew, Math.Min(500, drew * (1 - want) / want));
                 if (rest >= 1) System.Threading.Thread.Sleep((int)rest);
                 if (!AppIdle()) break;
             }

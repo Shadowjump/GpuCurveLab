@@ -134,7 +134,8 @@ void main() {
         public string Renderer { get; private set; }
         private long _frames;
         public long Frames { get { return System.Threading.Interlocked.Read(ref _frames); } }
-        public double Intensity { get { return _intensity; } set { _intensity = Math.Max(0.05, Math.Min(1.0, value)); } }
+        /// <summary>0 = draw nothing (the cold check's cool-down); any other value is at least 0.05.</summary>
+        public double Intensity { get { return _intensity; } set { _intensity = value <= 0 ? 0 : Math.Max(0.05, Math.Min(1.0, value)); } }
 
         public GlLoadForm()
         {
@@ -260,6 +261,8 @@ void main() {
             while (AppIdle() && !IsDisposed)
             {
                 double want = _intensity;
+                // Paused: the 0.05 floor used to keep drawing through the cold check's cool-down (GPU kept awake)
+                if (want <= 0) { System.Threading.Thread.Sleep(50); continue; }
                 if (want >= 0.999) { DrawFrame(); continue; }
                 var win = Stopwatch.StartNew();
                 do DrawFrame(); while (win.Elapsed.TotalMilliseconds < 50 * want && !IsDisposed);

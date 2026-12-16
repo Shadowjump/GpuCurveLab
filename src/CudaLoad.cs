@@ -33,7 +33,8 @@ namespace GpuLab
         private const uint Blocks = 2048, Threads = 256, N = Blocks * Threads;
 
         // 8 independent FMA chains + an integer hash per thread; values stay finite (each chain converges), so the bits of
-        // two chains are folded into the hash every iteration: a wrong result at any step changes the final value.
+        // all 8 chains are folded into the hash every iteration: a wrong result at any step changes the final value. (Until
+        // 0.3.2 only 2 were: a flip in the other 6 decayed back to the fixed point and was gone by the end of the launch.)
         private const string Ptx = @"
 .version 7.0
 .target sm_52
@@ -77,6 +78,18 @@ LOOP:
  xor.b32 %r6, %r6, %r9;
  mov.b32 %r10, %f9;
  add.u32 %r6, %r6, %r10;
+ mov.b32 %r9, %f3;
+ mov.b32 %r10, %f4;
+ xor.b32 %r9, %r9, %r10;
+ mov.b32 %r10, %f5;
+ mov.b32 %r11, %f6;
+ xor.b32 %r10, %r10, %r11;
+ add.u32 %r6, %r6, %r9;
+ mov.b32 %r9, %f7;
+ mov.b32 %r11, %f8;
+ xor.b32 %r9, %r9, %r11;
+ xor.b32 %r6, %r6, %r10;
+ add.u32 %r6, %r6, %r9;
  xor.b32 %r6, %r6, %r7;
  add.u32 %r7, %r7, 1;
  setp.lt.u32 %p, %r7, %r1;
@@ -195,14 +208,15 @@ LOOP:
                     _iters = (uint)Math.Max(2000, Math.Min(2000000, _iters * 25.0 / Math.Max(1, ms)));
                     LaunchOnce(true);
                 }
-                int n = 0;
                 while (!_stop)
                 {
                     if (Paused) { Thread.Sleep(50); continue; }
                     var win = Stopwatch.StartNew();
                     double busy = 100 * _duty;
+                    // every launch is compared: an unchecked one's error was overwritten by the next launch. The 2 MB
+                    // copy + compare is ~1-2 ms against a ~25 ms launch, and at the scan's 0.2 duty it fits in the rest.
                     while (!_stop && win.Elapsed.TotalMilliseconds < busy)
-                        LaunchOnce((++n & 1) == 0);   // compare every 2nd launch (the copy costs a little)
+                        LaunchOnce(true);
                     double rest = 100 - win.Elapsed.TotalMilliseconds;
                     if (!_stop && rest > 1) Thread.Sleep((int)rest);
                 }

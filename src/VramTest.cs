@@ -57,6 +57,7 @@ namespace GpuLab
             sb.Append(" mov.u32 %r1, %ctaid.x; mov.u32 %r2, %ntid.x; mov.u32 %r3, %tid.x; mov.u32 %r4, %nctaid.x;\n");
             sb.Append(" mul.wide.u32 %rd3, %r1, %r2; cvt.u64.u32 %rd4, %r3; add.u64 %rd3, %rd3, %rd4;\n");   // i (16-byte piece)
             sb.Append(" mul.wide.u32 %rd5, %r4, %r2;\n");                                                    // stride
+            if (check) sb.Append(" mov.u32 %r6, 0;\n");                                                  // this thread's bad pieces
             sb.Append(" setp.ge.u64 %p, %rd3, %rd2; @%p bra DONE;\nLOOP:\n");
             sb.Append(" shl.b64 %rd6, %rd3, 4; add.u64 %rd7, %rd1, %rd6;\n");                                // address
             sb.Append(" shl.b64 %rd8, %rd3, 2; shr.u64 %rd10, %rd8, 32; cvt.u32.u64 %wh, %rd10;\n");         // word index hi
@@ -69,10 +70,14 @@ namespace GpuLab
             {
                 sb.Append(" setp.ne.u32 %bad, %v0, %x0;\n");
                 for (int k = 1; k < 4; k++) sb.Append(" setp.ne.or.u32 %bad, %v" + k + ", %x" + k + ", %bad;\n");
-                sb.Append(" @%bad atom.global.add.u32 %r5, [%rd9], 1;\n");
+                sb.Append(" @%bad add.u32 %r6, %r6, 1;\n");
             }
             else sb.Append(" st.global.v4.u32 [%rd7], {%x0, %x1, %x2, %x3};\n");
-            sb.Append(" add.u64 %rd3, %rd3, %rd5; setp.lt.u64 %p, %rd3, %rd2; @%p bra LOOP;\nDONE:\n ret;\n}\n");
+            sb.Append(" add.u64 %rd3, %rd3, %rd5; setp.lt.u64 %p, %rd3, %rd2; @%p bra LOOP;\nDONE:\n");
+            // one atomic per thread at the end, not one per bad piece: a clock that fails everywhere must not stall the
+            // kernel on millions of atomics to one address (a slow pass risks a driver reset instead of a clean FAIL)
+            if (check) sb.Append(" setp.ne.u32 %bad, %r6, 0;\n @%bad atom.global.add.u32 %r5, [%rd9], %r6;\n");
+            sb.Append(" ret;\n}\n");
             return sb.ToString();
         }
 
@@ -120,8 +125,9 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// One pass: write the whole buffer, read it all back, then copy one half onto the other. Returns the number of
-        /// 16-byte pieces that came back wrong. gbps = the copy's speed (bytes read + written per second): a plain copy is
+        /// One pass: write the whole buffer, read it all back, then copy one half onto the other and check the copy (the
+        /// copy runs the memory at full read + write speed; until 0.3.2 its result was never checked). Returns the number
+        /// of 16-byte pieces that came back wrong. gbps = the copy's speed (bytes read + written per second): a plain copy is
         /// limited by the memory, not by the core clock (the pattern check is: ~370 GB/s at a 1500 MHz core, ~580 at
         /// 2700 on a 5070 Ti laptop, while +400 MHz memory moved it 0.3 %). Throws on a CUDA / driver error.
         /// </summary>
@@ -133,10 +139,9 @@ namespace GpuLab
             {
                 uint seed = _seed++;
                 if ((e = cuMemsetD32(_err, 0, (UIntPtr)1)) != 0) throw new InvalidOperationException("CUDA error " + e);
-                Launch(_fill, seed, false);
-                Launch(_check, seed, true);
+                Launch(_fill, _buf, _n4, seed, false);
+                Launch(_check, _buf, _n4, seed, true);
                 if ((e = cuCtxSynchronize()) != 0) throw new InvalidOperationException("CUDA error " + e);
-                if ((e = cuMemcpyDtoH(_errHost, _err, (UIntPtr)4)) != 0) throw new InvalidOperationException("CUDA copy error " + e);
                 // speed: copy the first half onto the second (the next pass writes it all again)
                 ulong half = (_n4 / 2) * 16;
                 var sw = Stopwatch.StartNew();
@@ -145,14 +150,19 @@ namespace GpuLab
                 if ((e = cuCtxSynchronize()) != 0) throw new InvalidOperationException("CUDA error " + e);
                 double s = sw.Elapsed.TotalSeconds;
                 gbps = s > 0 ? half * 2.0 * 2 / s / 1e9 : 0;
+                // the second half now holds the first half's pattern; the hash is by position from the start of the
+                // checked range, so checking it from its own start with the same seed expects exactly that (not timed)
+                Launch(_check, _buf + half, _n4 / 2, seed, true);
+                if ((e = cuCtxSynchronize()) != 0) throw new InvalidOperationException("CUDA error " + e);
+                if ((e = cuMemcpyDtoH(_errHost, _err, (UIntPtr)4)) != 0) throw new InvalidOperationException("CUDA copy error " + e);
                 return _errHost[0];
             }
             finally { IntPtr d; cuCtxPopCurrent(out d); }
         }
 
-        private void Launch(IntPtr fn, uint seed, bool check)
+        private void Launch(IntPtr fn, ulong buf, ulong n4, uint seed, bool check)
         {
-            ulong buf = _buf, n4 = _n4, err = _err;
+            ulong err = _err;
             GCHandle hb = GCHandle.Alloc(buf, GCHandleType.Pinned), hn = GCHandle.Alloc(n4, GCHandleType.Pinned),
                      hs = GCHandle.Alloc(seed, GCHandleType.Pinned), he = GCHandle.Alloc(err, GCHandleType.Pinned);
             try

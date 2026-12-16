@@ -55,7 +55,7 @@ namespace GpuLab
         private readonly List<Result> _done = new List<Result>();
         private int _i = -1, _n;
         private double _w, _mhz;
-        private DateTime _since = DateTime.Now;
+        private DateTime _since = Mono.Now;
 
         public string Log = "";
         public int Index { get { return Math.Max(0, _i) + 1; } }
@@ -67,7 +67,7 @@ namespace GpuLab
         public bool Step(Sample s)
         {
             if (s.TempC >= _pauseC) { Log += "too hot, stopped early. "; return true; }   // no unfair comparison under throttling
-            double t = (DateTime.Now - _since).TotalSeconds;
+            double t = (Mono.Now - _since).TotalSeconds;
             if (_i < 0) { if (t >= WarmSeconds) Next(); return false; }
             if (t >= SettleSeconds && t < MixSeconds && s.PowerW > 0) { _w += s.PowerW; _mhz += s.CoreMhz; _n++; }
             if (t < MixSeconds) return false;
@@ -81,7 +81,7 @@ namespace GpuLab
 
         private bool Next()
         {
-            _i++; _w = _mhz = 0; _n = 0; _since = DateTime.Now;
+            _i++; _w = _mhz = 0; _n = 0; _since = Mono.Now;
             if (_i >= Count) { _i = Count - 1; return false; }
             _load.SetMix(new LoadMix { Tex = Mixes[_i, 0], Math = Mixes[_i, 1] });
             return true;

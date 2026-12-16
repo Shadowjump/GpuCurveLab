@@ -134,7 +134,7 @@ namespace GpuLab
                 ForeColor = Dim, Location = new Point(pad, 62), Size = new Size(w, 70),
                 Text = "Beta feature for now: it has been tested on few GPUs, so check your games after applying it and report problems on GitHub. " +
                        "Raises the video-memory clock step by step. Each step fills most of the video memory with test data, checks every " +
-                       "bit of it for a minute and measures the memory's real speed. Too high a clock shows up as wrong data first (the " +
+                       "bit of it for 30 s to a minute and measures the memory's real speed. Too high a clock shows up as wrong data first (the " +
                        "artifacts you may see before a freeze) and, on GDDR6X / GDDR7, as lost speed: the memory repeats bad transfers. " +
                        "So the best setting is where the speed stops rising, not the highest clock that doesn't crash."
             };
@@ -149,7 +149,15 @@ namespace GpuLab
             };
             _memStatus = new Label { ForeColor = Dim, Location = new Point(pad, 176), Size = new Size(w, 40) };
             _lvMem = List(new Point(pad, 220), new Size(w, 230), new[] { "Offset", "Memory clock", "Speed", "vs stock", "Power", "Result" }, new[] { 90, 120, 100, 80, 110, 280 });
-            _lvMem.Scrollable = true;
+            _lvMem.Scrollable = true; _lvMem.MultiSelect = false; _lvMem.HideSelection = false;
+            // A passed row at or under the confirmed best can be chosen instead of the scan's pick (e.g. the pick looks fine
+            // in the scan but not in a game): Apply then sets that one. Click it again / elsewhere to go back to the pick.
+            _lvMem.SelectedIndexChanged += delegate
+            {
+                if (_memFilling) return;
+                _memChosen = _lvMem.SelectedItems.Count == 1 && _lvMem.SelectedItems[0].Tag is int ? (int)_lvMem.SelectedItems[0].Tag : 0;
+                RefreshMemoryWindow();
+            };
             _memReco = new Label { ForeColor = Txt, Location = new Point(pad, 460), Size = new Size(w, 62) };
             _memApply = Btn("Apply", new Point(pad, 520), 150, Accent); _memApply.Click += delegate { ApplyMemoryPick(); };
             _memStock = Btn("Memory to stock", new Point(pad + 160, 520), 140, Line); _memStock.Click += delegate { MemoryToStock(true); };
@@ -222,6 +230,10 @@ namespace GpuLab
         /// scrolling, and no unpainted header piece at the right.</summary>
         private void FitMemColumns()
         {
+            // the offset column fits its widest entry ("+3000 MHz" was cut to "+3000 M…" at 90 px); the last one takes the rest
+            int wOff = TextRenderer.MeasureText("Offset", _lvMem.Font).Width + 16;
+            foreach (ListViewItem it in _lvMem.Items) wOff = Math.Max(wOff, TextRenderer.MeasureText(it.Text, _lvMem.Font).Width + 16);
+            if (_lvMem.Columns[0].Width < wOff) _lvMem.Columns[0].Width = wOff;
             int cols = 0; for (int i = 0; i < _lvMem.Columns.Count - 1; i++) cols += _lvMem.Columns[i].Width;
             bool vbar = _lvMem.Items.Count * (_lvMem.Font.Height + 6) > _lvMem.ClientSize.Height - _lvMem.Font.Height - 8;
             int wLast = Math.Max(60, _lvMem.Width - 4 - cols - (vbar ? SystemInformation.VerticalScrollBarWidth : 0));
@@ -275,12 +287,20 @@ namespace GpuLab
             if ((string)_lvMem.Tag != sig)
             {
                 _lvMem.Tag = sig;
-                _lvMem.BeginUpdate(); _lvMem.Items.Clear(); _lvMem.Items.AddRange(rows.ToArray()); _lvMem.EndUpdate();
+                _memFilling = true;
+                try
+                {
+                    _lvMem.BeginUpdate(); _lvMem.Items.Clear(); _lvMem.Items.AddRange(rows.ToArray());
+                    foreach (ListViewItem it in _lvMem.Items) if (_memChosen > 0 && it.Tag is int && (int)it.Tag == _memChosen) it.Selected = true;
+                    _lvMem.EndUpdate();
+                }
+                finally { _memFilling = false; }
                 FitMemColumns();
                 if (running && _lvMem.Items.Count > 0) _lvMem.EnsureVisible(_lvMem.Items.Count - 1);   // follow the step under test
             }
 
-            int pick = MemPick(st);
+            int pick = MemPick(st, _memChosen);
+            bool chosen = pick > 0 && pick == _memChosen;
             int best;
             lock (st) best = st.Best();
             string reco;
@@ -291,9 +311,12 @@ namespace GpuLab
             else
             {
                 double g; lock (st) st.Gbps.TryGetValue(best, out g);
-                reco = string.Format("Best: {0:+0} MHz ({1} MHz), {2:F0} GB/s, {3:+0;-0} % vs stock{4}.\nApply uses {5:+0} MHz: one {6} MHz step under it, a little headroom for a hotter GPU in games.",
+                reco = string.Format("Best: {0:+0} MHz ({1} MHz), {2:F0} GB/s, {3:+0;-0} % vs stock{4}.\nThe pick is {5:+0} MHz: one {6} MHz step under it, a little headroom for a hotter GPU in games.",
                     best, _memBase + best, g, (g / st.BaseGbps - 1) * 100, st.ConfirmedMhz == best ? ", confirmed for " + MemScan.Duration(MemScan.ConfirmFor(_dry)) + " without errors" : " (not confirmed yet: Continue)",
-                    pick, MemScan.MarginMhz);
+                    MemPick(st, 0), MemScan.MarginMhz);
+                if (chosen) reco += string.Format("\nChosen in the list: {0:+0} MHz (click the stock row to go back to the pick).", pick);
+                else if (_memChosen > 0) reco += string.Format("\n{0:+0} MHz can't be applied: only a passed row at or under the confirmed best.", _memChosen);
+                else if (st.ConfirmedMhz == best) reco += "\nOr click a passed row at or under the best to apply that one instead.";
                 double wb, wp;
                 lock (st) { st.Watts.TryGetValue(0, out wb); st.Watts.TryGetValue(best, out wp); }
                 if (wb > 0 && wp > 0)
@@ -309,7 +332,7 @@ namespace GpuLab
 
         private ListViewItem MemRow(int mhz, double g, double baseG, double w, double baseW, string result, Color c)
         {
-            var it = new ListViewItem(mhz == 0 ? "stock" : mhz.ToString("+0") + " MHz") { ForeColor = c };
+            var it = new ListViewItem(mhz == 0 ? "stock" : mhz.ToString("+0") + " MHz") { ForeColor = c, Tag = mhz };
             it.SubItems.Add((_memBase + mhz) + " MHz");
             it.SubItems.Add(g > 0 ? g.ToString("F0") + " GB/s" : "—");
             it.SubItems.Add(g > 0 && baseG > 0 && mhz != 0 ? ((g / baseG - 1) * 100).ToString("+0.0;-0.0") + " %" : "—");
@@ -319,13 +342,22 @@ namespace GpuLab
             return it;
         }
 
-        /// <summary>What Apply sets: the confirmed sweet spot, one fine step under it. 0 = nothing worth applying.</summary>
-        private static int MemPick(MemState st)
+        /// <summary>What Apply sets: the confirmed sweet spot, one fine step under it; or chosen, when the user picked a
+        /// passed row at or under the confirmed best (a lower clock than a confirmed one). 0 = nothing worth applying.</summary>
+        private static int MemPick(MemState st, int chosen)
         {
-            int best; lock (st) best = st.Best();
-            if (best <= 0 || st.ConfirmedMhz != best) return 0;
-            return Math.Max(0, best - MemScan.MarginMhz);
+            lock (st)
+            {
+                int best = st.Best();
+                if (best <= 0 || st.ConfirmedMhz != best) return 0;
+                string r;
+                if (chosen > 0 && chosen <= best && st.Result.TryGetValue(chosen, out r) && r == "pass") return chosen;
+                return Math.Max(0, best - MemScan.MarginMhz);
+            }
         }
+
+        private int _memChosen;     // offset of the row the user picked (0 = the scan's pick)
+        private bool _memFilling;   // the list is being refilled: selection events are ours, not the user's
 
         private SavedCurve _memRestore;
         private Dictionary<int, int> _memRestoreOffsets;
@@ -405,7 +437,7 @@ namespace GpuLab
             _memRestoreOffsets = _memRestore != null ? now.ToDictionary(p => p.Slot, p => p.OffsetMhz) : null;
             _memRestoreMem = _dry ? 0 : _memNow;
             _memScan = new MemScan(_memJournal) { DryRun = _dry, CoreMaxMhz = _typicalMhz };
-            if (_dry) { _memScan.StepSeconds = MemScan.DryStepSeconds; _memScan.ConfirmSeconds = MemScan.DryConfirmSeconds; _memScan.BaseSeconds = MemScan.DryBaseSeconds; }
+            if (_dry) { _memScan.StepSeconds = MemScan.DryStepSeconds; _memScan.CoarseSeconds = MemScan.DryCoarseSeconds; _memScan.ConfirmSeconds = MemScan.DryConfirmSeconds; _memScan.BaseSeconds = MemScan.DryBaseSeconds; }
             _memScan.Status += msg => Ui(delegate { if (_memStatus != null && !_memStatus.IsDisposed) _memStatus.Text = msg; });
             _memScan.Changed += () => Ui(delegate
             {
@@ -424,10 +456,15 @@ namespace GpuLab
 
         private void ApplyMemoryPick()
         {
-            int pick = MemPick(_memView);
+            int pick = MemPick(_memView, _memChosen);
             if (pick <= 0 || !_memOk || MemScanRunning) return;
-            if (MessageBox.Show(_memForm, string.Format("Set the memory clock to {0:+0} MHz ({1} MHz)?\n\nTESTED: the memory scan ran {2:+0} MHz for 5 minutes without a single wrong bit; this is one step under it.\n\nMemory to stock (or Reset to stock in the main window) undoes it.",
-                    pick, _memBase + pick, pick + MemScan.MarginMhz), "Memory overclock", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            int conf; lock (_memView) conf = _memView.ConfirmedMhz;
+            string tested = pick == conf
+                ? string.Format("TESTED: the memory scan ran {0:+0} MHz for {1} without a single wrong bit. This is the confirmed clock itself, with no safety step under it.", pick, MemScan.Duration(MemScan.ConfirmFor(_dry)))
+                : string.Format("TESTED: the memory scan ran {0:+0} MHz for {1} without a single wrong bit; this is {2} MHz under it{3}.", conf, MemScan.Duration(MemScan.ConfirmFor(_dry)), conf - pick,
+                                pick == _memChosen ? " (your choice in the list; it passed its own shorter test too)" : "");
+            if (MessageBox.Show(_memForm, string.Format("Set the memory clock to {0:+0} MHz ({1} MHz)?\n\n{2}\n\nMemory to stock (or Reset to stock in the main window) undoes it.",
+                    pick, _memBase + pick, tested), "Memory overclock", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             SavedCurve c = CurveStore.Load();
             int prevMem = c.MemMhz, before = _memNow; bool prevAuto = c.Auto;
             c.MemMhz = pick; c.Auto = _chkAuto.Checked; c.Pending = true;

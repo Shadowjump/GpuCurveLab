@@ -145,8 +145,8 @@ The applied one turns green and says *(active)*.
 **Beta for now:** it has been tested on few GPUs, so check your games after applying it and report problems.
 
 Optional, after the profile. **Start memory scan** first measures the memory at stock, then raises it 200 MHz at a
-time (then 50 MHz steps near the limit). Each step runs a minute: the test fills most of the video memory, checks every
-bit, and measures the real speed with a plain copy. During the scan the app pins the GPU clock a little under your
+time (then 50 MHz steps near the limit). Each step runs 30 s while climbing and a minute near the limit: the test
+fills most of the video memory, checks every bit, and measures the real speed with a plain copy. During the scan the app pins the GPU clock a little under your
 usual full-load clock and the memory at the clock under test: under a steady compute load NVIDIA drivers otherwise
 drop to a slower memory state where an offset doesn't apply, and one fixed core clock keeps the speeds comparable (a
 step where the core still drops, from power or heat, shows as "not reached"). The window lists each offset with its
@@ -155,12 +155,12 @@ speed and result:
 | Result | Meaning |
 | :--- | :--- |
 | passed | no wrong data, faster than the step below |
-| slower | no errors, but the speed dropped: the memory is repeating bad transfers (too high) |
+| slower | no errors, but at least 0.5 % slower than a lower clock tested in the same run: the memory is repeating bad transfers (too high) |
 | ERRORS | wrong data: unstable (the "artifacts before a freeze") |
 | not reached | the driver or power limit kept the memory below the asked clock |
 
 The best offset is the lowest one within 0.5 % of the top speed; it's confirmed with a 5-minute run, and
-**Apply +X MHz** uses one 50 MHz step under it. **Memory to stock** removes it. The scan takes 10–25 minutes; your
+**Apply +X MHz** uses one 50 MHz step under it; to use a lower one instead, click any passed row at or under the best first. **Memory to stock** removes it. The scan takes 10–25 minutes; your
 curve runs at stock meanwhile and comes back when it ends or you stop it. Stop / crash / close: progress is kept,
 **Continue** carries on (a crash counts as errors at that step). On laptops faster memory takes a little of the power
 limit, so compare your FPS before and after.

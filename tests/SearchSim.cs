@@ -197,9 +197,10 @@ static class Sim {
     // Memory scan search (MemScan.Next + MemJournal.Apply/Replay) against modeled memory: errors from 'edge' up,
     // bandwidth rising with the clock up to 'peak', then falling (the memory repeating bad transfers), and a confirm that
     // fails 'confDrop' MHz below the edge (a longer run finds what a short one missed).
-    static string MemDump(MemState s) { return s.BaseGbps.ToString("F1") + "/" + s.PassMhz + "/" + s.FailMhz + "/" + s.SlowMhz + "/" + s.LimitMhz + "/" + s.ConfirmedMhz + "/" + s.Done + "/" + string.Join(",", s.Result.Select(kv => kv.Key + kv.Value).ToArray()); }
+    static string MemDump(MemState s) { return s.BaseGbps.ToString("F1") + "/" + s.PassMhz + "/" + s.FailMhz + "/" + s.SlowMhz + "/" + s.LimitMhz + "/" + s.ConfirmedMhz + "/" + s.Done + "/" + string.Join(",", s.Result.Select(kv => kv.Key + kv.Value).ToArray()) + "/s:" + string.Join(",", s.SessionGbps.Select(kv => kv.Key + "=" + kv.Value.ToString("F1")).ToArray()); }
+    static int memCoarse, memFine;
     static void MemSim(string dir) {
-        int bad0 = bad, runs = 0; const int driverMax = 3000;
+        int bad0 = bad, runs = 0; const int driverMax = 3000; memCoarse = memFine = 0;
         foreach (int edge in new[] { 30, 120, 450, 990, 1370, 2210, 2980, 3500 })
             foreach (int peak in new[] { 0, 300, 800, 1500, 2600, 9999 })
                 foreach (int confDrop in new[] { 0, 60, 260 })
@@ -216,12 +217,17 @@ static class Sim {
                             if (++steps > 60) { Fail(tag + " no end"); break; }
                             int f = n.Value;
                             if (f > driverMax || f < 0) Fail(tag + " tested " + f);
+                            // step length: short (2) only while nothing above has failed / slowed / been out of reach
+                            int secs = MemScan.SecondsFor(n.Key, st, driverMax, 1, 2, 3, 4);
+                            bool bounded = st.FailMhz > 0 || st.SlowMhz > 0 || st.LimitMhz > 0;
+                            int wantS = n.Key == "BASE" ? 1 : n.Key == "CONFIRM" ? 4 : bounded ? 3 : 2;
+                            if (secs != wantS) Fail(tag + " " + n.Key + " " + f + " runs " + secs + " not " + wantS + " (" + MemDump(st) + ")");
+                            if (n.Key == "TEST") { if (secs == 2) memCoarse++; else memFine++; }
                             rec(n.Key, f, 0);
                             if (n.Key == "BASE") { rec("BASE", 0, bw(0)); continue; }
                             if (f >= edge || (n.Key == "CONFIRM" && f >= edge - confDrop)) { rec("FAIL", f, 0); continue; }
                             if (f > reach) { rec("LIMIT", f, bw(f)); continue; }
-                            double below = st.Gbps.Where(kv => kv.Key < f).Select(kv => kv.Value).DefaultIfEmpty(st.BaseGbps).Max();
-                            if (n.Key == "TEST" && bw(f) < below * 0.98) { rec("SLOW", f, bw(f)); continue; }
+                            if (MemScan.SlowAgainst(st, f, bw(f)) > 0) { rec("SLOW", f, bw(f)); continue; }   // the scan's own rule
                             rec(n.Key == "CONFIRM" ? "CONFIRMED" : "PASS", f, bw(f));
                         }
                         int best = st.Best();
@@ -267,7 +273,27 @@ static class Sim {
             int v;
             if (!Inv.TryInt("-1", out v) || v != -1 || Inv.TryInt("\u22121", out v)) Fail("Inv.TryInt");
         }
-        Console.WriteLine("memory scenarios " + runs + ", failures " + (bad - bad0));
+        if (memCoarse == 0 || memFine == 0) Fail("mem step lengths: coarse " + memCoarse + " fine " + memFine);
+        {
+            // SLOW compares within one session only (a BASE starts one): another day ran 2.4 % faster at every clock
+            string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            var j = new MemJournal(dir, false);
+            j.Write("BASE", 0, 0, ""); j.Write("BASE", 0, 579.3, ""); j.Write("TEST", 200, 0, ""); j.Write("PASS", 200, 586.5, "");
+            j.Write("TEST", 400, 0, ""); j.Write("PASS", 400, 593.4, ""); j.Write("STOP", 0, 0, "");
+            j.Write("BASE", 0, 0, ""); j.Write("BASE", 0, 565.6, "");          // Continue on a cooler / slower day
+            var st = new MemState(); j.Replay(st, false);
+            if (st.SessionGbps.Count != 0 || st.Gbps.Count != 2) Fail("mem session not started by BASE: " + MemDump(st));
+            if (MemScan.SlowAgainst(st, 600, 572.4) > 0) Fail("mem SLOW against another session's speed");
+            MemJournal.Apply(st, "PASS", 600, 572.4);
+            if (MemScan.SlowAgainst(st, 800, 572.0) > 0) Fail("mem SLOW inside the noise (0.07 %)");
+            if (MemScan.SlowAgainst(st, 800, 569.0) != 572.4) Fail("mem 0.6 % drop in one session not SLOW");
+            if (MemScan.SlowAgainst(st, 800, 562.0) != 572.4) Fail("mem drop under stock not SLOW");
+            if (MemScan.SlowAgainst(st, 600, 572.4) > 0) Fail("mem SLOW against itself");
+            var rp = new MemState(); j.Write("PASS", 600, 572.4, ""); j.Replay(rp, false);
+            if (MemDump(rp) != MemDump(st)) Fail("mem session replay differs: " + MemDump(rp) + " vs " + MemDump(st));
+            File.Delete(jp);
+        }
+        Console.WriteLine("memory scenarios " + runs + ", failures " + (bad - bad0) + " (test steps: " + memCoarse + " short, " + memFine + " long)");
     }
 
     static int Main(string[] a) {
