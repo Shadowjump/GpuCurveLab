@@ -543,7 +543,7 @@ namespace GpuLab
             int pad = _lblProfNote.Left;
             int reco3 = TextRenderer.MeasureText("Ag\nAg\nAg", _lblReco.Font).Height;
             _scanMin = Math.Min(_scanH0, _lblReco.Top + reco3 + 6 + _btnUseSame.Height + pad);
-            _topLossMax = Math.Min(S(60), Math.Max(0, _profH0 - (_lvPhases.Top + _btnProfile.Height * 2 + pad)));
+            _topLossMax = Math.Min(S(60), Math.Max(0, _profH0 - (_lvPhases.Top + _btnProfile.Height * 3 + pad)));   // Relayout keeps the table >= 3 button heights
             int minClientH = _fitH0 - _topLossMax - (_scanH0 - _scanMin);
             // No narrower than designed either: the cards' rows are laid out for that width (small screens: Simple view).
             _advMin = new Size(Width, minClientH + (Height - ClientSize.Height));
@@ -608,13 +608,17 @@ namespace GpuLab
             finally { _fitting = false; }
         }
 
-        /// <summary>No scroll bar while every row of the scan list fits; one as soon as they don't (also after a resize).</summary>
+        /// <summary>No scroll bar while every row of the scan list (and the profile table) fits; one as soon as they
+        /// don't (also after a resize).</summary>
         private void UpdateScanScroll()
         {
-            if (_lvScan.Items.Count == 0) return;
-            Rectangle first = _lvScan.Items[0].Bounds;
-            bool need = first.Top + first.Height * _lvScan.Items.Count > _lvScan.ClientSize.Height;
-            if (need != _lvScan.Scrollable) { _lvScan.Scrollable = need; _lvScan.Columns[_lvScan.Columns.Count - 1].Width = -2; }
+            foreach (ListView lv in new[] { _lvScan, _lvPhases })
+            {
+                if (lv.Items.Count == 0) continue;
+                Rectangle first = lv.Items[0].Bounds;
+                bool need = first.Top + first.Height * lv.Items.Count > lv.ClientSize.Height;
+                if (need != lv.Scrollable) { lv.Scrollable = need; lv.Columns[lv.Columns.Count - 1].Width = -2; }
+            }
         }
 
         /// <summary>The tick box next to the result buttons stays inside the card: a wide active button ("✓ best
@@ -1194,6 +1198,7 @@ namespace GpuLab
             _lvPhases.Items.Clear();
             foreach (Phase p in _phases.Where(x => x.Samples.Count > 0))
                 _lvPhases.Items.Add(new ListViewItem(new[] { p.Name, p.MedLoadPct >= 0 ? p.MedLoadPct + "%" : "—", p.MedMhz.ToString(), p.MedMv > 0 ? p.MedMv.ToString() : "—", p.MedW.ToString("F0"), p.MedTempC + " (" + p.MaxTempC + ")", p.MainLimit }));
+            UpdateScanScroll();   // the last phase was hidden without a scroll bar when the table was too short
         }
 
         private string ProfilePath { get { return Path.Combine(_dir, "profile.txt"); } }
