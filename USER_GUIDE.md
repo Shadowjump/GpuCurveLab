@@ -33,7 +33,7 @@ The lab has two views, switched at the top right (it remembers your choice):
 
 - **Simple** (the default): live clock, temperature and power, then three steps: **1 Learn your GPU**, **2 Find your
   best settings**, **3 Choose a setting** (three result cards with **Apply**), plus **Reset to stock** and **Reapply at
-  startup / wake**. **Settings** holds the scan options and the safety margin. Important messages (a crash that was
+  startup / wake**. **Settings** holds the scan options, the safety margin and the point editor switch. Important messages (a crash that was
   cleaned up, reapply switched off) and the update offer open as small windows here.
 - **Advanced**: the full lab described below: chart, profile and scan tables, the manual flat curve, power limit,
   point editor and memory overclock (beta).
@@ -67,7 +67,7 @@ Watts and clock are the honest numbers.
   It waits while a profile or scan runs. **What's new** opens the release page.
 
 ### 1. Learn your GPU
-**Profile my GPU** runs the app's own 3D load in a window for about 6 minutes: idle, light, medium, full. The table
+**Profile my GPU** (*Profile again* in the Simple view once there is a profile) runs the app's own 3D load in a window for about 6 minutes: idle, light, medium, full. The table
 shows the clock, voltage, power and temperature at each level and what held the GPU back. The **Full** row is your
 *usual full load*: the scan is planned around it. Run the profile again if you change the laptop's power mode, the
 power limit or the cooling (e.g. a cooling pad).
@@ -117,10 +117,15 @@ The **table** has one row per tested voltage:
 | State | Meaning |
 | :--- | :--- |
 | testing / confirming | this voltage is being worked on |
+| waiting · ok so far X | started earlier, X passed so far; the scan comes back to it |
+| cooling for cold check / cold check X | the GPU cools down, then X runs briefly on the cool GPU |
+| power-limited | the clock is held back by the power limit, not by stability |
+| can't reach it (power limit) | the power limit stops the GPU before any clock above stock |
+| nothing stable | no clock passed at this voltage |
 | done | best clock found and confirmed with a 2-minute run |
 | same as lower voltage | a higher voltage didn't give more clock, so it uses the lower one's result |
 | as lower · X needs Y mV | the next clock up only ran at a higher voltage than this one |
-| cold check due | waiting for the cold check |
+| cold check due | waiting for the cold check (also shown after *same as lower*) |
 | cold ✓ | passed the cold check |
 | cold: not reached | even cool, the GPU didn't stay at the clock long enough to judge (not a failure) |
 
@@ -130,12 +135,12 @@ efficiency.
 The three **Apply** buttons under the results apply a ready-made curve (you confirm first):
 - **same speed**: your usual full-load clock at the lowest voltage that held it. Best default for laptops.
 - **best efficiency**: the most MHz per mV among the proven results (the knee), close to the most clock per watt.
-- **max OC**: the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage that
+- **max OC** (*Most performance* in the Simple view): the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage that
   ran within one bin of it.
 
 The applied one turns green and says *(active)*.
 
-### Memory overclock
+### Memory overclock (beta)
 
 **Beta for now:** it has been tested on few GPUs, so check your games after applying it and report problems.
 

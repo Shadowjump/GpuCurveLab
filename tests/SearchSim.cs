@@ -250,6 +250,23 @@ static class Sim {
             if (j.Replay(new MemState(), true) != null) Fail("mem crash counted twice");
             File.Delete(jp);
         }
+        {
+            // audit F-13: an offset that passed its test but is LIMIT in the confirm is no longer the highest pass
+            var st = new MemState();
+            MemJournal.Apply(st, "BASE", 0, 500); MemJournal.Apply(st, "PASS", 1000, 520); MemJournal.Apply(st, "PASS", 1200, 525);
+            MemJournal.Apply(st, "CONFIRM", 1200, 0); MemJournal.Apply(st, "LIMIT", 1200, 515);
+            if (st.PassMhz != 1000 || st.ConfirmedMhz != 0 || st.Gbps.ContainsKey(1200) || st.Best() > 1000) Fail("mem LIMIT after pass: " + MemDump(st));
+            var n = MemScan.Next(st, 3000); if (n.Key == "DONE" || n.Value >= 1200) Fail("mem after LIMIT: " + n.Key + " " + n.Value);
+            // a confirmed offset that turns SLOW later stops being the confirmed one
+            var s2 = new MemState();
+            MemJournal.Apply(s2, "BASE", 0, 500); MemJournal.Apply(s2, "CONFIRMED", 800, 520); MemJournal.Apply(s2, "SLOW", 800, 505);
+            if (s2.ConfirmedMhz != 0 || s2.PassMhz != 0) Fail("mem SLOW after confirm: " + MemDump(s2));
+        }
+        {
+            // audit F-15: invariant whole numbers
+            int v;
+            if (!Inv.TryInt("-1", out v) || v != -1 || Inv.TryInt("\u22121", out v)) Fail("Inv.TryInt");
+        }
         Console.WriteLine("memory scenarios " + runs + ", failures " + (bad - bad0));
     }
 

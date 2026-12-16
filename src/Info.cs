@@ -67,8 +67,14 @@ namespace GpuLab
             line("[Lab files] " + LabPaths.Dir);
             line("test load: " + (GlLoad.UseFlat ? "flat shader (laptop GPU), " + FlatLoadForm.StoredPasses + " pass(es) per frame" : "furry donut"));
             line("scan ceiling setting: stock +" + LabSettings.LoadMaxAboveStockMhz() + " MHz");
+            try
+            {
+                int mo, mmin, mmax, mbase, memC = NvCurve.MemoryTempC();   // for memory-OC (beta) reports (audit F-31)
+                line("memory offset: " + (NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) ? mo.ToString("+0;-0;0") + " MHz (range " + mmin + " .. +" + mmax + ")" : "not readable") + ", memory temp: " + (memC > 0 ? memC + " °C" : "not reported"));
+            }
+            catch (Exception ex) { line("memory: EXCEPTION " + ex.Message); }
             line("reapply task installed: " + (StartupTask.InstalledExe() != null) + ", scan running elsewhere: " + ScanLock.HeldElsewhere());
-            foreach (string f in new[] { "profile.txt", "load-mix.txt", "settings.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt", "mem-journal.txt" })
+            foreach (string f in new[] { "profile.txt", "load-mix.txt", "settings.txt", "view.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt", "mem-journal.txt" })
             {
                 string p = Path.Combine(LabPaths.Dir, f);
                 line("");

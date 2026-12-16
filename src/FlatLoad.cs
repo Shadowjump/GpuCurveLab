@@ -250,12 +250,12 @@ void main() {
             try
             {
                 int v;
-                if (System.IO.File.Exists(PassesFile) && int.TryParse(System.IO.File.ReadAllText(PassesFile).Trim(), out v)) return Math.Max(1, Math.Min(MaxPasses, v));
+                if (System.IO.File.Exists(PassesFile) && int.TryParse(System.IO.File.ReadAllText(PassesFile).Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v)) return Math.Max(1, Math.Min(MaxPasses, v));
             }
             catch { }
             return 1;
         }
-        private static void SavePasses(int v) { try { System.IO.File.WriteAllText(PassesFile, v.ToString()); } catch { } }
+        private static void SavePasses(int v) { try { LabPaths.WriteAtomic(PassesFile, v.ToString(System.Globalization.CultureInfo.InvariantCulture)); } catch { } }
         /// <summary>For the GPU info report.</summary>
         public static int StoredPasses { get { return SavedPasses(); } }
 

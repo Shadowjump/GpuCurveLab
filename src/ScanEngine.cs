@@ -319,14 +319,14 @@ namespace GpuLab
             var volts = new List<int>(); var clocks = new List<int>(); var loads = new List<int>();
             bool pulse = kind == "CONFIRM" && seconds >= 60;   // confirm run: 7 s full / 3 s light, so load steps are tested too
             long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
-            DateTime start = DateTime.Now, glMoved = start, cudaMoved = start;
+            DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
             StepEnds = start.AddSeconds(seconds);
             int tick = 0; ulong reasons = 0;
-            while (DateTime.Now < StepEnds)
+            while (Mono.Now < StepEnds)
             {
                 if (_stop) { why = "stopped by user"; return Outcome.Stopped; }
                 Thread.Sleep(500); tick++;
-                DateTime now = DateTime.Now;
+                DateTime now = Mono.Now;
                 double t = (now - start).TotalSeconds;
                 bool settled = t > 4;
                 if (pulse) { double ph = t % 10; SetLoad(ph < 7 ? 1.0 : 0.35); settled = t > 4 && ph >= 1.5 && ph < 7; }
@@ -472,15 +472,15 @@ namespace GpuLab
             StepKind = "COLDWAIT"; StepEnds = DateTime.MinValue;
             if (DryRun) { Thread.Sleep(1500); return !_stop; }
             int target = IdleTempC > 0 ? Math.Max(40, Math.Min(ResumeAtC, IdleTempC + 8)) : Math.Min(ResumeAtC, 55);
-            DateTime start = DateTime.Now, lastDrop = start; int best = int.MaxValue;
+            DateTime start = Mono.Now, lastDrop = start; int best = int.MaxValue;
             while (!_stop)
             {
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
                 if (_gl.Closed && _gl.ClosedByUser) { _stop = true; break; }
-                if (s.TempC < best) { best = s.TempC; lastDrop = DateTime.Now; }
+                if (s.TempC < best) { best = s.TempC; lastDrop = Mono.Now; }
                 Say(string.Format("Cold check: letting the GPU cool down, {0} °C (goal {1} °C)…", s.TempC, target));
                 if (s.TempC <= target) break;
-                if ((DateTime.Now - lastDrop).TotalSeconds > 45 || (DateTime.Now - start).TotalSeconds > ColdMaxWaitSeconds) break;   // as cool as it gets here
+                if ((Mono.Now - lastDrop).TotalSeconds > 45 || (Mono.Now - start).TotalSeconds > ColdMaxWaitSeconds) break;   // as cool as it gets here
                 Thread.Sleep(2000);
             }
             return !_stop;
@@ -491,10 +491,12 @@ namespace GpuLab
             why = ""; reached = 0; held = 0;
             _coldStartC = DryRun || Live == null ? 0 : Live.TempC;
             Current = sp; CurrentMhz = f; StepKind = "COLD";
-            Record(sp, "COLD", f, DryRun ? "dry run" : "");
             Changed_();
+            // The COLD line goes down just before the clock does, like RunStep's (audit F-19): a hang while reading the
+            // curve must not turn a proven clock into a FAIL.
             int probe = -1;
-            if (!DryRun)
+            if (DryRun) Record(sp, "COLD", f, "dry run");
+            else
             {
                 // offsets from the curve as it is NOW (cool): the same base Apply / reapply-at-logon work from
                 List<CurvePoint> fresh = NvCurve.Read();
@@ -502,6 +504,7 @@ namespace GpuLab
                 Dictionary<int, int> offsets = Smart.Flatten(_stock, sp.VoltageMv, f, _plan, 0);
                 if (offsets.Count == 0) { why = "no curve point at " + sp.VoltageMv + " mV."; return Outcome.Abort; }
                 bool cap = Smart.Clamp(offsets, _rmin, _rmax);
+                Record(sp, "COLD", f, "");   // write-ahead: from here on a crash counts against f
                 if (!NvCurve.WriteOffsets(offsets, true)) { why = "can't write the curve: " + NvCurve.LastError + "."; return Outcome.Abort; }
                 // Pin the clock at f. Without it the driver sat in P4 through the light half (measured: f first reached
                 // at +13 s, when full load began), and by then the warming GPU had dropped a bin. Pinned, it runs f from
@@ -514,16 +517,16 @@ namespace GpuLab
             if (!_cuda.Running) _cuda.Start();
             int seconds = DryRun ? 3 : ColdBurstSeconds;
             long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
-            DateTime start = DateTime.Now, glMoved = start, cudaMoved = start;
+            DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
             StepEnds = start.AddSeconds(seconds);
             int tick = 0;
-            while (DateTime.Now < StepEnds)
+            while (Mono.Now < StepEnds)
             {
                 if (_stop) { why = "stopped by user"; return Outcome.Stopped; }
-                double t = (DateTime.Now - start).TotalSeconds;
+                double t = (Mono.Now - start).TotalSeconds;
                 SetLoad(t < ColdLightSeconds ? 0.35 : 1.0);
                 Thread.Sleep(500); tick++;
-                DateTime now = DateTime.Now;
+                DateTime now = Mono.Now;
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
                 bool voltOk = s.VoltageMv <= 0 || s.VoltageMv <= sp.VoltageMv + VoltSlackMv;
                 if (t > 2 && s.CoreMhz > reached && voltOk) reached = s.CoreMhz;
@@ -562,8 +565,8 @@ namespace GpuLab
         {
             if (!DryRun) NvCurve.ResetToStock();
             CloseLoads();   // the next step reopens them (on the stock curve)
-            DateTime until = DateTime.Now.AddMinutes(10);
-            while (!_stop && DateTime.Now < until)
+            DateTime until = Mono.Now.AddMinutes(10);
+            while (!_stop && Mono.Now < until)
             {
                 Sample s = _nvml.Read(); Live = s;
                 Say("Cooling down: " + s.TempC + " °C (resumes at " + ResumeAtC + " °C)…");
@@ -618,8 +621,8 @@ namespace GpuLab
         {
             _cuda.Start(); SetLoad(1.0);
             int need = (int)(_plan.Max(p => p.StockMhz) * 0.85), good = 0, last = 0;
-            DateTime start = DateTime.Now;
-            while (!_stop && (DateTime.Now - start).TotalSeconds < WarmUpSeconds)
+            DateTime start = Mono.Now;
+            while (!_stop && (Mono.Now - start).TotalSeconds < WarmUpSeconds)
             {
                 Thread.Sleep(1000);
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s; last = s.CoreMhz;
@@ -627,7 +630,7 @@ namespace GpuLab
                 if (_gl.Error != null || _gl.Closed) return "the 3D load stopped.";
                 Say(string.Format("Warming up the GPU before the next test: {0} of about {1} MHz…", s.CoreMhz, need));
                 good = s.CoreMhz >= need ? good + 1 : 0;
-                if (good >= 3) { _journal.Write("WARMUP", 0, last, "took " + (int)(DateTime.Now - start).TotalSeconds + " s"); return null; }
+                if (good >= 3) { _journal.Write("WARMUP", 0, last, "took " + (int)(Mono.Now - start).TotalSeconds + " s"); return null; }
             }
             if (_stop) return "stopped";
             if (DryRun) return null;

@@ -127,11 +127,15 @@ LOOP:
                 byte[] nb = new byte[128];
                 if (cuDeviceGetName(nb, nb.Length, dev) == 0) DeviceName = Encoding.ASCII.GetString(nb).TrimEnd('\0');
                 if ((e = cuCtxCreate(out _ctx, 0, dev)) != 0) { Error = "cuCtxCreate " + e; return false; }
-                if ((e = cuModuleLoadData(out _mod, Encoding.ASCII.GetBytes(Ptx + "\0"))) != 0) { Error = "PTX load " + e; return false; }
-                if ((e = cuModuleGetFunction(out _fn, _mod, "burn")) != 0) { Error = "no kernel " + e; return false; }
-                if ((e = cuMemAlloc(out _buf, (UIntPtr)(N * 4))) != 0) { Error = "cuMemAlloc " + e; return false; }
-                IntPtr dummy; cuCtxPopCurrent(out dummy);
-                return true;
+                // the new context is current on this thread: popped on every way out, not only on success (audit F-26)
+                try
+                {
+                    if ((e = cuModuleLoadData(out _mod, Encoding.ASCII.GetBytes(Ptx + "\0"))) != 0) { Error = "PTX load " + e; return false; }
+                    if ((e = cuModuleGetFunction(out _fn, _mod, "burn")) != 0) { Error = "no kernel " + e; return false; }
+                    if ((e = cuMemAlloc(out _buf, (UIntPtr)(N * 4))) != 0) { Error = "cuMemAlloc " + e; return false; }
+                    return true;
+                }
+                finally { IntPtr dummy; cuCtxPopCurrent(out dummy); }
             }
             catch (DllNotFoundException) { Error = "nvcuda.dll not found"; return false; }
         }

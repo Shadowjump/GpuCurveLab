@@ -32,7 +32,7 @@ namespace GpuLab
 
         public void Save()
         {
-            try { File.WriteAllText(FilePath, string.Format(CultureInfo.InvariantCulture, "{0} {1} {2:F1}\r\n", Tex, Math, Watts)); }
+            try { LabPaths.WriteAtomic(FilePath, string.Format(CultureInfo.InvariantCulture, "{0} {1} {2:F1}\r\n", Tex, Math, Watts)); }
             catch { }
         }
     }

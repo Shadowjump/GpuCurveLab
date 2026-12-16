@@ -79,7 +79,7 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
    - **Same speed, less power:** your usual full-load clock at the lowest voltage that held it. The safe default.
    - **Best efficiency:** the most MHz per mV among the proven results (the knee of the curve), which in practice is
      close to the most clock per watt.
-   - **Max OC:** the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage
+   - **Max OC** (*Most performance* in the Simple view): the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage
      that ran within one bin of it.
 
    The **safety margin** (default 15 MHz) is how far every applied clock sits under what the scan proved; raise it
@@ -148,7 +148,8 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 ## Data and privacy
 
 Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `mem-journal.txt`, `gpu-curve.txt`,
-`power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `flat-load.txt` (laptops).
+`power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `load-mix.txt`,
+`flat-load.txt` (laptops).
 Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
 `--noupdate` to skip the check.

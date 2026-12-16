@@ -27,6 +27,7 @@ namespace GpuLab
         private Label _s1Note, _s1Status, _s2Note, _s2Status, _s2Count, _s3Note, _s3Foot;
         private Button _s1Go, _s1Stop, _s2Go, _s2Stop, _s3Reset;
         private CheckBox _s3Auto;
+        private int _lastMemC;
         private double _sProgValue; private bool _sProgDone;
         private readonly SimpleOption[] _sOpt = new SimpleOption[3];
         private string _sSig = "";
@@ -87,7 +88,13 @@ namespace GpuLab
                 _updPop = f;
                 f.Show(this);
             }
-            else { _updCard.Visible = true; _updClose.Visible = false; _updPop.Activate(); }
+            else
+            {
+                if (!Visible || WindowState == FormWindowState.Minimized) return;
+                _updCard.Visible = true; _updClose.Visible = false;
+                if (!_updPop.Visible) _updPop.Show();   // hidden with the lab (tray): back with it (audit F-18)
+                _updPop.Activate();
+            }
         }
 
         /// <summary>Simple view only (Advanced shows these in the curve card): a message that must not go unseen.</summary>
@@ -208,7 +215,7 @@ namespace GpuLab
         {
             if (advanced == _advanced) return;
             _advanced = advanced;
-            try { File.WriteAllText(ViewFile, advanced ? "advanced" : "simple"); } catch { }
+            try { LabPaths.WriteAtomic(ViewFile, advanced ? "advanced" : "simple"); } catch { }
             ApplyView();
         }
 
@@ -261,7 +268,7 @@ namespace GpuLab
             _advanced = Array.IndexOf(args, "--advanced") > 0 || (Array.IndexOf(args, "--simple") < 0 && mode == "advanced");
 
             _simple = new Panel { Location = Point.Empty, Size = new Size(780, 600), BackColor = Bg, Visible = false };
-            EventHandler updBack = delegate { if (_updOn && !_advanced && (_updPop == null || _updPop.IsDisposed)) PlaceUpdCard(); };
+            EventHandler updBack = delegate { if (_updOn && !_advanced && (_updPop == null || _updPop.IsDisposed || !_updPop.Visible)) PlaceUpdCard(); };
             Resize += updBack; VisibleChanged += updBack;
             Controls.Add(_simple);
 
@@ -515,12 +522,13 @@ namespace GpuLab
             bool relayout = false;
             if (s != null)
             {
-                _sTile["Clock"].Text = s.CoreMhz + " MHz";
+                _sTile["Clock"].Text = s.CoreMhz > 0 ? s.CoreMhz + " MHz" : "—";   // 0 = GPU asleep (laptop idle) (audit F-24)
                 _sTile["Temp"].Text = s.TempC + " °C";
-                int memC = NvCurve.MemoryTempC();   // memory junction, on cards that report it
+                int memC = _lastMemC;   // memory junction, on cards that report it (read once per tick in Tick)
                 Label th = (Label)_sTile["Temp"].Parent.Controls[0];
                 string head = memC > 0 ? "TEMP · MEM " + memC + " °C" : "TEMP";
                 if (th.Text != head) th.Text = head;
+                th.ForeColor = memC >= MemScan.MemPauseC ? Accent : memC >= MemScan.MemPauseC - 10 ? Warn : Dim;   // as in Advanced and the guide
                 _sTile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
                 _sTile["Power"].Text = s.PowerW.ToString("F0") + " W";
                 _sTile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL);
@@ -548,7 +556,7 @@ namespace GpuLab
 
             Smart.Pick[] picks = { Smart.SameSpeed(_plan, _typicalMhz, MarginMhz), Smart.BestEfficiency(_plan, MarginMhz), Smart.MaxOc(_plan, MarginMhz) };
             SavedCurve on = AppliedLabCurve();
-            string sig = string.Join("|", picks.Select(p => p == null ? "-" : p.Mv + "/" + p.Mhz).ToArray()) + "|" + (on == null ? "" : on.Mv + "/" + on.Mhz + "/" + on.Margin + "/" + on.Lowered.Count) + "|" + MarginMhz + "|" + _chkPoints.Checked + "|" + scanning;
+            string sig = string.Join("|", picks.Select(p => p == null ? "-" : p.Mv + "/" + p.Mhz).ToArray()) + "|" + (on == null ? "" : on.Mv + "/" + on.Mhz + "/" + on.Margin + "/" + on.Lowered.Count) + "|" + MarginMhz + "|" + _chkPoints.Checked + "|" + LabBusy;
             if (sig != _sSig)
             {
                 _sSig = sig; relayout = true;
@@ -560,7 +568,7 @@ namespace GpuLab
                     o.Value.Text = p == null ? "—" : p.Mhz + " MHz @ " + p.Mv + " mV";
                     o.Sub.Text = p == null ? "No result for this yet." : OptionGain(p);
                     o.Go.Text = o.Active ? "✓ Active" : "Apply";
-                    o.Go.Enabled = p != null && !scanning;
+                    o.Go.Enabled = p != null && !LabBusy && _blocked == null;
                     o.Go.BackColor = o.Active ? Color.FromArgb(30, 120, 56) : i == 0 ? Accent : Line;
                     o.Go.FlatAppearance.MouseOverBackColor = o.Go.FlatAppearance.MouseDownBackColor = o.Active ? Good : i == 0 ? AccentHover : Hover;
                     o.Box.Invalidate();

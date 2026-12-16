@@ -149,11 +149,13 @@ namespace GpuLab
                 if (!owned) { Say("A GPU curve lab scan is already running."); return; }
                 nv = new Nvml();
                 if (!nv.Ok) { Say("Can't read the GPU sensors (NVML). Nothing was changed."); return; }
+                // NVML, NvAPI and CUDA each pick "GPU 0" on their own: with two cards they may be different ones (audit F-05)
+                if (nv.Count > 1) { Say("This PC has " + nv.Count + " NVIDIA GPUs. The lab can only tune a PC with one. Nothing was changed."); return; }
                 int cur, min;
                 if (!NvCurve.MemOffset(out cur, out min, out _driverMax, out _baseMhz)) { Say("This GPU does not allow memory overclocking (" + NvCurve.LastError + "). Nothing was changed."); return; }
                 _baseMhz -= cur;   // the driver reports the P0 clock with the offset in it
                 int mm = Array.IndexOf(Environment.GetCommandLineArgs(), "--memmax");   // debug: test no higher than this
-                int mmv; if (mm > 0 && mm + 1 < Environment.GetCommandLineArgs().Length && int.TryParse(Environment.GetCommandLineArgs()[mm + 1], out mmv)) _driverMax = Math.Min(_driverMax, mmv);
+                int mmv; if (mm > 0 && mm + 1 < Environment.GetCommandLineArgs().Length && Inv.TryInt(Environment.GetCommandLineArgs()[mm + 1], out mmv)) _driverMax = Math.Min(_driverMax, mmv);
                 int pauseC = nv.PauseAtC(), resumeC = pauseC - 15;
                 Say("Preparing: core curve and memory back to stock, taking the video memory…");
                 // The core at stock: a wrong result can then only come from the memory.
@@ -242,8 +244,8 @@ namespace GpuLab
             Say(string.Format("{0} {1}…", kind == "BASE" ? "Measuring stock memory speed" : kind == "CONFIRM" ? "Confirming" : "Testing", kind == "BASE" ? "" : mhz.ToString("+0") + " MHz"));
             var bw = new List<double>(); var clocks = new List<int>(); var cores = new List<int>(); var watts = new List<double>();
             long errors = 0; string cudaErr = null;
-            StepEnds = DateTime.Now.AddSeconds(seconds);
-            while (DateTime.Now < StepEnds && !_stop)
+            StepEnds = Mono.Now.AddSeconds(seconds);
+            while (Mono.Now < StepEnds && !_stop)
             {
                 Sample s = nv.Read();
                 int memC = NvCurve.MemoryTempC(); LiveMemC = memC;
@@ -253,8 +255,30 @@ namespace GpuLab
                     if (memC >= MemPauseC) Say(string.Format("Memory at {0} °C: pausing until {1} °C…", memC, MemPauseC - 15));
                     else Say(string.Format("GPU at {0} °C: pausing until {1} °C…", s.TempC, resumeC));
                     Func<bool> hotNow = () => nv.Read().TempC > resumeC || NvCurve.MemoryTempC() > MemPauseC - 15;
-                    while (!_stop && hotNow()) Thread.Sleep(1000);
-                    StepEnds = DateTime.Now.AddSeconds(seconds); bw.Clear(); clocks.Clear(); cores.Clear(); watts.Clear();   // throttled readings from the hot spell don't count
+                    // Let go of the clock pins while it cools (pinned at full speed it barely cools), at most 10 minutes;
+                    // then pin again for the step (audit F-12).
+                    if (!DryRun) { Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }
+                    DateTime coolUntil = Mono.Now.AddMinutes(10);
+                    while (!_stop && hotNow() && Mono.Now < coolUntil) Thread.Sleep(1000);
+                    if (!_stop && hotNow())
+                    {
+                        Record("STOP", mhz, 0, "too hot to go on (not counted)");
+                        Say("The GPU did not cool down within 10 minutes. Stopped; nothing counted. Let it cool and press Continue.");
+                        return "ABORT";
+                    }
+                    string perr = null;
+                    if (!DryRun && !_stop)
+                    {
+                        if (_corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out perr)) { }
+                        else Nvml.LockMemClock(_baseMhz + mhz, out perr);
+                    }
+                    if (perr != null)
+                    {
+                        Record("STOP", mhz, 0, "could not pin the clocks again");
+                        Say("Can't hold the clocks for the test after the pause: " + perr + ". Stopped, nothing counted.");
+                        return "ABORT";
+                    }
+                    StepEnds = Mono.Now.AddSeconds(seconds); bw.Clear(); clocks.Clear(); cores.Clear(); watts.Clear();   // throttled readings from the hot spell don't count
                     continue;
                 }
                 double g; long bad;
@@ -271,6 +295,13 @@ namespace GpuLab
                 if (s.PowerW > 0) watts.Add(s.PowerW);
             }
             if (_stop) { Record("STOP", mhz, 0, "stopped"); return "STOP"; }
+            // No test pass finished (the step time ran out at once): nothing was checked, so nothing may count (audit F-04).
+            if (errors == 0 && bw.Count == 0)
+            {
+                Record("STOP", mhz, 0, "no test pass completed (not counted)");
+                Say("The memory step ended before one test pass finished; nothing counted. Press Continue to try again.");
+                return "ABORT";
+            }
             if (errors != 0)
             {
                 string why = cudaErr != null ? "CUDA / driver error: " + cudaErr : errors + " wrong pieces of data";
@@ -376,14 +407,24 @@ namespace GpuLab
                     s.Pending = null;
                     if (s.SlowMhz == 0 || mhz < s.SlowMhz) s.SlowMhz = mhz;
                     s.Result[mhz] = "slower"; s.Gbps[mhz] = gbps;
+                    Unpass(s, mhz);
                     return;
                 case "LIMIT":
                     s.Pending = null;
                     if (s.LimitMhz == 0 || mhz < s.LimitMhz) s.LimitMhz = mhz;
-                    s.Result[mhz] = "not reached";
+                    s.Result[mhz] = "not reached"; s.Gbps.Remove(mhz);
+                    Unpass(s, mhz);
                     return;
                 case "DONE": s.Pending = null; s.Done = true; return;
             }
+        }
+
+        /// <summary>An offset that passed before (e.g. its 1-minute test) and now is SLOW / LIMIT (e.g. in the long confirm)
+        /// is no longer a pass: the highest pass and the confirm under it go back too (audit F-13).</summary>
+        private static void Unpass(MemState s, int mhz)
+        {
+            if (s.PassMhz >= mhz) s.PassMhz = s.Result.Where(kv => kv.Key < mhz && kv.Value == "pass").Select(kv => kv.Key).DefaultIfEmpty(0).Max();
+            if (s.ConfirmedMhz >= mhz) { s.ConfirmedMhz = 0; s.Done = false; }
         }
 
         /// <summary>Rebuilds the state. A step left open (crash / freeze) is written down as a FAIL if resolveCrash; returns that message.</summary>
@@ -402,7 +443,7 @@ namespace GpuLab
                     string[] f = raw.Split(' ');
                     if (f.Length < 5) continue;
                     int mhz; double g;
-                    if (!int.TryParse(f[3], out mhz) || !double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out g)) continue;
+                    if (!Inv.TryInt(f[3], out mhz) || !double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out g)) continue;
                     Apply(s, f[2], mhz, g);
                     ApplyWatts(s, f[2], mhz, raw);
                 }

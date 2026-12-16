@@ -59,8 +59,18 @@ namespace GpuLab
                     }
                     catch
                     {
-                        foreach (string f in done) try { File.Move(Path.Combine(keep, f), Path.Combine(dir, f)); } catch { }
-                        try { if (Directory.Exists(keep) && Directory.GetFileSystemEntries(keep).Length <= 1) Directory.Delete(keep, true); } catch { }
+                        // Never delete a result: a file that can't go back stays in the folder, which is then kept (audit F-02).
+                        foreach (string f in done) { string back = f; try { Retry(delegate { File.Move(Path.Combine(keep, back), Path.Combine(dir, back)); }); } catch { } }
+                        try
+                        {
+                            if (Directory.Exists(keep))
+                            {
+                                string kid = Path.Combine(keep, "gpu-id.txt");
+                                if (File.Exists(kid) && Directory.GetFileSystemEntries(keep).Length == 1) File.Delete(kid);
+                                if (Directory.GetFileSystemEntries(keep).Length == 0) Directory.Delete(keep, false);
+                            }
+                        }
+                        catch { }
                         return "A different GPU is installed, but the earlier GPU's results could not be set aside (a file is in use). "
                              + "What is shown belongs to the other card: don't apply it. Close other lab windows and start the lab again.";
                     }
@@ -84,14 +94,19 @@ namespace GpuLab
         /// half-written file: temp file flushed to disk, then swapped in (audit N-11).</summary>
         public static void WriteAtomic(string path, string text)
         {
-            string tmp = path + ".tmp";
+            // own temp name per write: the open lab and a wake reapply may save the same file at once (audit F-11)
+            string tmp = path + "." + System.Diagnostics.Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + "." + Guid.NewGuid().ToString("N") + ".tmp";
             byte[] b = new System.Text.UTF8Encoding(false).GetBytes(text);
-            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) { fs.Write(b, 0, b.Length); fs.Flush(true); }
-            Retry(delegate
+            try
             {
-                if (File.Exists(path)) File.Replace(tmp, path, null, true);
-                else File.Move(tmp, path);
-            });
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) { fs.Write(b, 0, b.Length); fs.Flush(true); }
+                Retry(delegate
+                {
+                    if (File.Exists(path)) File.Replace(tmp, path, null, true);
+                    else File.Move(tmp, path);
+                });
+            }
+            catch { try { File.Delete(tmp); } catch { } throw; }
         }
 
         /// <summary>All lines of a text file, shared with writers (another lab window, antivirus); null if missing.</summary>
@@ -173,7 +188,7 @@ namespace GpuLab
             try
             {
                 if (mw <= 0) { if (File.Exists(FilePath)) File.Delete(FilePath); }
-                else File.WriteAllText(FilePath, "mw=" + mw.ToString(CultureInfo.InvariantCulture) + "\r\n");
+                else LabPaths.WriteAtomic(FilePath, "mw=" + mw.ToString(CultureInfo.InvariantCulture) + "\r\n");
             }
             catch { }
         }

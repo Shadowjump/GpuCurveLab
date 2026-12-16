@@ -66,6 +66,7 @@ namespace GpuLab
                     p.BeginErrorReadLine();
                     output = p.StandardOutput.ReadToEnd();
                     if (!p.WaitForExit(15000)) { try { p.Kill(); } catch { } output = "schtasks timed out"; return -1; }
+                    p.WaitForExit();   // lets the async stderr reader finish (audit F-31)
                     if (p.ExitCode != 0 && err.Length > 0) output = err.ToString().Trim();
                     return p.ExitCode;
                 }
@@ -74,13 +75,27 @@ namespace GpuLab
         }
 
         /// <summary>The exe the installed task starts; null = no task.</summary>
-        public static string InstalledExe()
+        public static string InstalledExe() { bool unsure; return InstalledExe(out unsure); }
+
+        /// <summary>As InstalledExe(); unsure = the query failed (timeout, access denied, Task Scheduler busy) while the
+        /// task may well exist: null then means "can't tell", not "no task" (audit F-07).</summary>
+        public static string InstalledExe(out bool unsure)
         {
             string xml;
-            if (Run("/Query /TN \"" + Name + "\" /XML", out xml) != 0) return null;
+            unsure = false;
+            int rc = Run("/Query /TN \"" + Name + "\" /XML", out xml);
+            if (rc != 0) { unsure = rc == -1 || TaskFileExists(); return null; }
             int a = xml.IndexOf("<Command>", StringComparison.OrdinalIgnoreCase), b = xml.IndexOf("</Command>", StringComparison.OrdinalIgnoreCase);
             if (a < 0 || b < a) return "";
             return xml.Substring(a + 9, b - a - 9).Replace("&amp;", "&").Replace("&quot;", "\"").Replace("&apos;", "'").Replace("&lt;", "<").Replace("&gt;", ">").Trim().Trim('"');
+        }
+
+        /// <summary>The task's own file (System32\Tasks): readable without schtasks, language-independent. Unreadable
+        /// (no admin) counts as "may exist".</summary>
+        private static bool TaskFileExists()
+        {
+            try { return File.Exists(Path.Combine(Path.Combine(Environment.SystemDirectory, "Tasks"), Name)) || !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
+            catch { return true; }
         }
 
         /// <summary>True when the task exists and starts THIS exe (a moved / replaced copy needs Install again).</summary>
@@ -108,7 +123,8 @@ namespace GpuLab
         public static void Remove()
         {
             string o;
-            if (InstalledExe() != null) Run("/Delete /TN \"" + Name + "\" /F", out o);
+            bool unsure;
+            if (InstalledExe(out unsure) != null || unsure) Run("/Delete /TN \"" + Name + "\" /F", out o);
         }
     }
 }

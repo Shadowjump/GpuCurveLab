@@ -44,7 +44,8 @@ namespace GpuLab
         private ScanEngine _scan;
         private bool _scanWasRunning, _profWasRunning;
         private Tray _tray;
-        private static readonly Font ChartFont = new Font("Segoe UI", 10f), ChartBold = new Font("Segoe UI", 10f, FontStyle.Bold), HeaderFont = new Font("Segoe UI", 9f, FontStyle.Bold);
+        private static readonly Font ChartFont = new Font("Segoe UI", 10f), ChartBold = new Font("Segoe UI", 10f, FontStyle.Bold), HeaderFont = new Font("Segoe UI", 9f, FontStyle.Bold),
+            TitleFont = new Font("Segoe UI", 10f, FontStyle.Bold);   // card and window titles: one shared font, not one per window (audit F-16)
         private static readonly Color Hover = Color.FromArgb(60, 66, 82), AccentHover = Color.FromArgb(240, 60, 98);
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -54,6 +55,17 @@ namespace GpuLab
         {
             base.OnHandleCreated(e);
             try { int on = 1; DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { }   // dark title bar (Windows 10 2004+ / 11)
+        }
+
+        private static float _dpiK;
+        /// <summary>Screen pixels per 96-dpi pixel (1.25 at 125 %).</summary>
+        private static float DpiK
+        {
+            get
+            {
+                if (_dpiK <= 0) { try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) _dpiK = Math.Max(1f, g.DpiX / 96f); } catch { _dpiK = 1f; } }
+                return _dpiK;
+            }
         }
 
         /// <summary>Rounded corners for a card / button, kept through resizes and DPI scaling.</summary>
@@ -68,7 +80,8 @@ namespace GpuLab
                     p.AddArc(0, 0, d, d, 180, 90); p.AddArc(c.Width - d, 0, d, d, 270, 90);
                     p.AddArc(c.Width - d, c.Height - d, d, d, 0, 90); p.AddArc(0, c.Height - d, d, d, 90, 90);
                     p.CloseFigure();
-                    c.Region = new Region(p);
+                    Region old = c.Region; c.Region = new Region(p);
+                    if (old != null) old.Dispose();   // a replaced Region is not freed by WinForms (audit F-16)
                 }
             };
             set(c, EventArgs.Empty);
@@ -108,6 +121,11 @@ namespace GpuLab
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;     // layout is in 96-dpi pixels; scale it with the screen like the fonts
             BuildUi();
+            // names for screen readers: the number boxes have no label of their own (audit F-23)
+            _numMv.AccessibleName = "Flat curve voltage (mV)"; _numMhz.AccessibleName = "Flat curve clock (MHz)";
+            _numMargin.AccessibleName = "Safety margin (MHz)"; _numPl.AccessibleName = "Power limit (percent)";
+            _numMax.AccessibleName = "Scan ceiling above stock (MHz)"; _numBelow.AccessibleName = "Scan start below the usual voltage (mV)";
+            _chart.AccessibleName = "Voltage and clock chart";
             foreach (Control c in Controls) _advControls.Add(c);   // everything so far is the Advanced view
             BuildSimple();
             ResumeLayout(false);
@@ -144,7 +162,9 @@ namespace GpuLab
                     if (_memForm != null && Array.IndexOf(Environment.GetCommandLineArgs(), "--memscan") > 0) StartMemScan();
                 }   // with --profile: does nothing yet, FinishProfile starts it
                 int ca = Array.IndexOf(Environment.GetCommandLineArgs(), "--closeafter");   // debug: close the window after N seconds
-                if (ca > 0) { var ct = new Timer { Interval = 1000 * int.Parse(Environment.GetCommandLineArgs()[ca + 1]) }; ct.Tick += delegate { ct.Stop(); Close(); }; ct.Start(); }
+                int caS;
+                if (ca > 0 && ca + 1 < Environment.GetCommandLineArgs().Length && Inv.TryInt(Environment.GetCommandLineArgs()[ca + 1], out caS) && caS > 0)
+                { var ct = new Timer { Interval = 1000 * caS }; ct.Tick += delegate { ct.Stop(); Close(); }; ct.Start(); }
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--shot") > 0)
                 {
                     // Debug: save the window to lab-shot.png every 10 s (works with the screen locked) + a status line.
@@ -167,8 +187,26 @@ namespace GpuLab
             };
             Icon = AppIcon.Make(32);
             _tray = new Tray(this, AppIcon.Make(SystemInformation.SmallIconSize.Width));
-            _tray.Restored += delegate { if (_memForm != null && !_memForm.IsDisposed && !_memForm.Visible) { _memForm.Show(this); _memForm.Activate(); } };
-            FormClosed += delegate { _tray.Dispose(); };
+            _tray.Restored += delegate
+            {
+                if (_memForm != null && !_memForm.IsDisposed && !_memForm.Visible) { _memForm.Show(this); _memForm.Activate(); }
+                if (_updOn && !_advanced) PlaceUpdCard();   // the update pop-up comes back with the lab (audit F-18)
+            };
+            // Sleep or logoff inside the 60 s crash-guard window is not a crash: without this the wake reapply found the
+            // marker, switched reapply off and left the GPU stock (audit F-10). Raised on another thread: file only.
+            Microsoft.Win32.PowerModeChangedEventHandler onPower = delegate(object o, Microsoft.Win32.PowerModeChangedEventArgs e)
+            {
+                if (e.Mode == Microsoft.Win32.PowerModes.Suspend && _guard.Enabled) CurveStore.ClearPending();
+            };
+            Microsoft.Win32.SessionEndingEventHandler onEnd = delegate { if (_guard.Enabled) CurveStore.ClearPending(); };
+            Microsoft.Win32.SystemEvents.PowerModeChanged += onPower;
+            Microsoft.Win32.SystemEvents.SessionEnding += onEnd;
+            FormClosed += delegate
+            {
+                Microsoft.Win32.SystemEvents.PowerModeChanged -= onPower;
+                Microsoft.Win32.SystemEvents.SessionEnding -= onEnd;
+                _tray.Dispose();
+            };
             FormClosing += delegate
             {
                 _closing = true;   // from here on, work queued by other threads (update, scan status) is dropped
@@ -236,7 +274,8 @@ namespace GpuLab
             _btnInfo.Click += delegate
             {
                 // Read-only report (sensors, curve, the lab's own files): what to send when something looks wrong.
-                try { System.Diagnostics.Process.Start("notepad.exe", "\"" + LabInfo.Save() + "\""); }
+                // through Explorer: opens in the user's own text editor, not elevated like the lab (audit F-20)
+                try { string file = LabInfo.Save(); System.Diagnostics.Process.Start(ExplorerExe, "\"" + file + "\""); }
                 catch (Exception ex) { MessageBox.Show(this, "Could not write the report: " + ex.Message, LabPaths.AppName); }
             };
             cur.Controls.Add(_btnApply); cur.Controls.Add(_btnReset); cur.Controls.Add(_btnRead); cur.Controls.Add(_btnInfo);
@@ -248,16 +287,24 @@ namespace GpuLab
             bool auto = false;
             if (saved.Auto)
             {
-                string taskExe = StartupTask.InstalledExe(), err;
+                bool unsure; string taskExe = StartupTask.InstalledExe(out unsure), err;
                 // exe was moved: point the task here. Not in a --shot preview (a test build elsewhere must never take the task).
                 bool preview = Array.IndexOf(Environment.GetCommandLineArgs(), "--shot") > 0;
-                auto = taskExe != null && (StartupTask.IsCurrent() || preview || StartupTask.Install(out err));
-                if (!auto) { saved.Auto = false; CurveStore.Save(saved); }
+                // A failed query (schtasks busy or timed out) is not "no task": keep the setting as saved (audit F-07).
+                auto = unsure || (taskExe != null && (preview || StartupTask.IsCurrent() || StartupTask.Install(out err)));
+                if (!auto && !preview) { saved.Auto = false; CurveStore.Save(saved); }   // a preview never writes the owner's file
             }
             _chkAuto = new CheckBox { Text = "Reapply at startup / wake", Checked = auto, AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Location = new Point(320, 122) };
             _chkAuto.CheckedChanged += delegate
             {
                 if (_chkBusy) return;
+                // No task and no gpu-curve.txt change on a PC the lab refuses, or while the memory window owns the GPU (audit F-03)
+                if (_blocked != null || (_memForm != null && !_memForm.IsDisposed))
+                {
+                    _chkBusy = true; _chkAuto.Checked = !_chkAuto.Checked; _chkBusy = false;
+                    Blocked();
+                    return;
+                }
                 if (_chkAuto.Checked)
                 {
                     string err;
@@ -477,13 +524,15 @@ namespace GpuLab
         private Panel CardPanel(string title, Point at, Size size)
         {
             var p = new Panel { Location = at, Size = size, BackColor = Card };
-            p.Controls.Add(new Label { Text = title, ForeColor = Dim, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Location = new Point(12, 8), AutoSize = true });
+            p.Controls.Add(new Label { Text = title, ForeColor = Dim, Font = TitleFont, Location = new Point(12, 8), AutoSize = true });
             Controls.Add(p); Round(p, 12); return p;
         }
         private Label Note(string t, Point at, int w, int h) { return new Label { Text = t, ForeColor = Dim, Location = at, Size = new Size(w, h), AutoEllipsis = true }; }
         private Button Btn(string t, Point at, int w, Color c)
         {
-            w = Math.Max(w, TextRenderer.MeasureText(t, Font).Width + 26);
+            // The text is measured in screen pixels but the width is in 96-dpi units (AutoScale scales it once more): convert,
+            // or every text-sized button came out k times too wide at 125-175 % (audit F-09).
+            w = Math.Max(w, (int)Math.Ceiling(TextRenderer.MeasureText(t, Font).Width / DpiK) + 26);
             var b = new FlatButton { Text = t, Location = at, Size = new Size(w, 30), FlatStyle = FlatStyle.Flat, BackColor = c, ForeColor = Color.White, UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = c == Accent ? AccentHover : Hover;
@@ -509,20 +558,21 @@ namespace GpuLab
         {
             var lv = new ListView { Location = at, Size = s, View = View.Details, FullRowSelect = true, Scrollable = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, BackColor = Bg, ForeColor = Txt, BorderStyle = BorderStyle.None };
             for (int i = 0; i < cols.Length; i++) lv.Columns.Add(cols[i], widths[i]);
-            // Dark header instead of the white system one; the rows keep the default drawing, except the selected one: the
-            // dark theme paints it navy with the row's dark system text (unreadable), so it is drawn here in its own colours.
+            // Dark header instead of the white system one, and every row drawn in the lab's own colours (the dark theme
+            // paints selected / hovered rows navy with the row's dark system text: unreadable).
             lv.OwnerDraw = true;
             lv.DrawColumnHeader += delegate(object o, DrawListViewColumnHeaderEventArgs e)
             {
                 using (var b = new SolidBrush(Line)) e.Graphics.FillRectangle(b, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, e.Header.Text, HeaderFont, Rectangle.Inflate(e.Bounds, -5, 0), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             };
-            lv.DrawItem += delegate(object o, DrawListViewItemEventArgs e) { e.DrawDefault = !e.Item.Selected; };
+            lv.DrawItem += delegate(object o, DrawListViewItemEventArgs e) { e.DrawDefault = false; };
             lv.HandleCreated += delegate { try { SetWindowTheme(lv.Handle, "DarkMode_Explorer", null); } catch { } };   // dark scroll bars (Windows 10 1809+)
             lv.DrawSubItem += delegate(object o, DrawListViewSubItemEventArgs e)
             {
-                if (!e.Item.Selected) { e.DrawDefault = true; return; }
-                using (var b = new SolidBrush(SelectedRow)) e.Graphics.FillRectangle(b, e.Bounds);
+                // Every row drawn here (audit F-08): the dark theme's hover row painted dark text on navy, and default rows
+                // sat 4 px left of the selected one.
+                using (var b = new SolidBrush(e.Item.Selected ? SelectedRow : lv.BackColor)) e.Graphics.FillRectangle(b, e.Bounds);
                 bool own = !e.Item.UseItemStyleForSubItems;
                 Color fc = own ? e.SubItem.ForeColor : e.Item.ForeColor;
                 HorizontalAlignment al = e.Header != null ? e.Header.TextAlign : HorizontalAlignment.Left;
@@ -572,7 +622,7 @@ namespace GpuLab
             _updCard.Controls.AddRange(new Control[] { _updStripe, _updTitle, _updClose, _updText, _updGo, _updNotes, _updTrack });
             // the buttons over the text label (scaled, its box reaches their rounded top and cut it flat); no keyboard
             // focus, or its white focus frame shows on "Update and restart" when the card opens in its own window
-            foreach (Button b in new[] { _updGo, _updNotes }) { b.BringToFront(); b.TabStop = false; }
+            foreach (Button b in new[] { _updGo, _updNotes }) b.BringToFront();   // reachable with Tab (FlatButton draws no focus frame) (audit F-18)
             Round(_updCard, 8);
             _chart.Controls.Add(_updCard);
         }
@@ -695,8 +745,11 @@ namespace GpuLab
         private static void OpenUrl(string url)
         {
             // Through Explorer: the lab runs elevated, and a browser started straight from it would be elevated too.
-            try { System.Diagnostics.Process.Start("explorer.exe", "\"" + url + "\""); } catch { }
+            try { System.Diagnostics.Process.Start(ExplorerExe, "\"" + url + "\""); } catch { }
         }
+
+        /// <summary>Full path: a bare "explorer.exe" from an elevated process could pick up a copy in the working folder (audit F-20).</summary>
+        private static string ExplorerExe { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"); } }
 
         // ---------------- live ----------------
         private void Tick()
@@ -704,11 +757,12 @@ namespace GpuLab
             Sample s = _nvml.Read();
             s.VoltageMv = NvCurve.VoltageMv();
             _last = s;
-            _tile["Core"].Text = s.CoreMhz + " MHz";
+            _tile["Core"].Text = s.CoreMhz > 0 ? s.CoreMhz + " MHz" : "—";   // 0 = GPU asleep (laptop idle)
             _tile["Voltage"].Text = s.VoltageMv > 0 ? s.VoltageMv + " mV" : "—";
             _tile["Temp"].Text = s.TempC + " °C";
             _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
             int memC = NvCurve.MemoryTempC();   // the memory's own temperature, on cards that report one
+            _lastMemC = memC;   // Simple view reuses it: one sensor read per tick (audit F-17)
             TileHead("Memory", memC > 0 ? "MEMORY · " + memC + " °C" : "MEMORY");
             _tileHead["Memory"].ForeColor = memC >= MemScan.MemPauseC ? Accent : memC >= MemScan.MemPauseC - 10 ? Warn : Dim;
             _tile["Power"].Text = s.PowerW.ToString("F0") + (s.PowerLimitW > 0 ? " / " + s.PowerLimitW.ToString("F0") : "") + " W";
@@ -852,7 +906,7 @@ namespace GpuLab
         private void ApplyFlat()
         {
             if (Blocked() || _curve == null) return;
-            if (_scan != null && _scan.Running) return;
+            if (LabBusy) return;   // not during a scan, nor a profile (it measures the stock curve) (audit F-03)
             int mv = (int)_numMv.Value, mhz = (int)_numMhz.Value;
             CurvePoint at = Smart.Anchor(_curve, mv);
             if (at == null) { MessageBox.Show(this, "The curve has no point at or below " + mv + " mV.", "Apply curve"); return; }
@@ -875,7 +929,7 @@ namespace GpuLab
 
         private void ResetCurve()
         {
-            if (_blocked != null || (_scan != null && _scan.Running)) return;
+            if (_blocked != null || LabBusy) return;   // StartProfile calls this before the profile starts
             if (_memForm != null && !_memForm.IsDisposed) { _memForm.Activate(); return; }
             if (!NvCurve.ResetToStock()) MessageBox.Show(this, "Could not reset: " + NvCurve.LastError, "Reset");
             else if (_memOk && _memNow != 0 && !NvCurve.SetMemOffset(0)) MessageBox.Show(this, "The curve is stock, but the memory clock could not be reset: " + NvCurve.LastError, "Reset");
@@ -912,7 +966,7 @@ namespace GpuLab
             _phases = Profile.Plan(); _phaseIdx = -1; _tuner = null;
             KeepAwake.On();
             if (LoadMix.Load() == null && !GlLoad.UseFlat) _phases.Insert(0, new Phase { Name = TunePhase, Intensity = 1.0, Seconds = LoadTuner.Seconds });
-            _btnProfile.Enabled = false; _btnStopProfile.Enabled = true; _btnPoints.Enabled = false; _lvPhases.Items.Clear();
+            _btnProfile.Enabled = false; _btnStopProfile.Enabled = true; _btnPoints.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _lvPhases.Items.Clear();
             NextPhase();
         }
 
@@ -965,7 +1019,9 @@ namespace GpuLab
             int idx = _phaseIdx; _phaseIdx = -1; _tuner = null;
             KeepAwake.Off();
             if (_load != null) { var l = _load; _load = null; l.Close(); }
-            _btnProfile.Enabled = !(_scan != null && _scan.Running); _btnStopProfile.Enabled = false; _btnPoints.Enabled = true;   // the editor waits for the profile
+            bool scanning = _scan != null && _scan.Running;
+            _btnProfile.Enabled = !scanning; _btnStopProfile.Enabled = false; _btnPoints.Enabled = !scanning;   // the editor waits for the profile
+            _btnApply.Enabled = _btnReset.Enabled = !scanning;
             _lblProfile.Text = why;
             if (idx >= 0 && _phases != null && idx < _phases.Count) { Profile.Summarize(_phases[idx]); ShowPhases(); }
         }
@@ -986,7 +1042,7 @@ namespace GpuLab
                 try
                 {
                     foreach (string l in LabPaths.ReadLinesShared(ProfilePath) ?? new string[0])
-                        { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out _typicalMv); int.TryParse(f[2], out _typicalMhz); } }
+                        { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out _typicalMv); Inv.TryInt(f[2], out _typicalMhz); } }
                 }
                 catch { }
                 FlatLoadForm.ForgetPasses();
@@ -1035,14 +1091,14 @@ namespace GpuLab
             foreach (string l in lines)
             {
                 string[] f = l.Split(' ');
-                if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out _typicalMv); int.TryParse(f[2], out _typicalMhz); }
+                if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out _typicalMv); Inv.TryInt(f[2], out _typicalMhz); }
                 else if (f[0] == "phase" && f.Length >= 8)
                 {
                     var p = new Phase { Name = f[1], MainLimit = f[7].Replace('_', ' ') };
-                    int.TryParse(f[2], out p.MedMhz); int.TryParse(f[3], out p.MedMv);
+                    Inv.TryInt(f[2], out p.MedMhz); Inv.TryInt(f[3], out p.MedMv);
                     double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out p.MedW);
-                    int.TryParse(f[5], out p.MedTempC); int.TryParse(f[6], out p.MaxTempC);
-                    if (f.Length >= 9) int.TryParse(f[8], out p.MedLoadPct);
+                    Inv.TryInt(f[5], out p.MedTempC); Inv.TryInt(f[6], out p.MaxTempC);
+                    if (f.Length >= 9) Inv.TryInt(f[8], out p.MedLoadPct);
                     p.Samples.Add(new Sample()); _phases.Add(p);
                 }
             }
@@ -1105,7 +1161,7 @@ namespace GpuLab
             if (_dry) { _scan.StepSeconds = 4; _scan.ConfirmSeconds = 6; }
             _scan.Status += msg => Ui(delegate { _lblScan.Text = msg; });
             _scan.Changed += () => Ui(delegate { RefreshScanList(); });
-            _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _numMax.Enabled = false; _numBelow.Enabled = false; _chkFine.Enabled = false;
+            _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _btnPoints.Enabled = false; _numMax.Enabled = false; _numBelow.Enabled = false; _chkFine.Enabled = false;
             _scanWasRunning = true;
             _scan.Start();
         }
@@ -1159,8 +1215,8 @@ namespace GpuLab
         private string ScanProgressText()
         {
             ScanPoint cur = _scan != null && _scan.Running ? _scan.Current : null;
-            if (cur == null || _scan.StepEnds < DateTime.Now.AddSeconds(-2)) return null;   // between steps: keep the engine's own message
-            int secs = Math.Max(0, (int)(_scan.StepEnds - DateTime.Now).TotalSeconds);
+            if (cur == null || _scan.StepEnds < Mono.Now.AddSeconds(-2)) return null;   // between steps: keep the engine's own message
+            int secs = Math.Max(0, (int)(_scan.StepEnds - Mono.Now).TotalSeconds);
             return string.Format("{0} {1} MHz @ {2} mV · {3} s left in this check{4}", _scan.StepKind == "CONFIRM" ? "Confirming" : _scan.StepKind == "COLD" ? "Cold check (cool GPU):" : "Testing",
                 _scan.CurrentMhz, cur.VoltageMv, secs, _dry ? " · DRY RUN (curve not changed)" : "");
         }
@@ -1170,7 +1226,7 @@ namespace GpuLab
             bool running = _scan != null && _scan.Running;
             if (!running && _btnStopScan != null)
             {
-                _btnStopScan.Enabled = false; _btnRestart.Enabled = _journal.HasEntries; _btnProfile.Enabled = _phaseIdx < 0; _btnApply.Enabled = true; _btnReset.Enabled = true;
+                _btnStopScan.Enabled = false; _btnRestart.Enabled = _journal.HasEntries; _btnProfile.Enabled = _phaseIdx < 0; _btnApply.Enabled = _btnReset.Enabled = _btnPoints.Enabled = _phaseIdx < 0;
                 if (_numMax != null) _numMax.Enabled = true;
                 if (_numBelow != null) _numBelow.Enabled = true;
                 if (_chkFine != null) _chkFine.Enabled = true;
@@ -1200,7 +1256,9 @@ namespace GpuLab
                 bool own = p.ProofList.Any(q => q.Mhz == proven && q.Mv <= p.VoltageMv);
                 if (p.Finished && proven > 0)
                 {
-                    if (!own) state = "same as lower voltage";
+                    // the cold-check note stays on these rows too, so both views count the same cold checks (audit F-27)
+                    string coldNote = p.State != "done" ? "" : p.NeedsCold ? " · cold check due" : p.ColdReached ? " · cold ✓" : "";
+                    if (!own) state = coldNote.Length > 0 ? "same as lower" + coldNote : "same as lower voltage";   // short: the column fits ~30 characters
                     if (p.StableMhz > proven && p.LiveMv > p.VoltageMv) state = (own ? "done" : "as lower") + " · " + p.StableMhz + " needs " + p.LiveMv + " mV";
                 }
                 var it = new ListViewItem(new[] { p.VoltageMv + " mV", p.StockMhz.ToString(), p.Finished && proven > 0 ? proven.ToString() : p.PassMhz > 0 && !p.Finished ? "≥ " + p.PassMhz : "—",

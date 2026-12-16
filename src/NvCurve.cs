@@ -221,7 +221,7 @@ namespace GpuLab
             if (_rtx50 < 0)
             {
                 var name = new StringBuilder(64);
-                try { _rtx50 = Fn<D_Name>(ID_FullName)(_gpu, name) == 0 && Regex.IsMatch(name.ToString(), @"RTX\s*50\d0") ? 1 : 0; }
+                try { _rtx50 = Fn<D_Name>(ID_FullName)(_gpu, name) == 0 && Regex.IsMatch(name.ToString(), @"\bRTX\s*50[5-9]0\b") ? 1 : 0; }
                 catch { _rtx50 = 0; }
             }
             return _rtx50 == 1;
@@ -392,7 +392,7 @@ namespace GpuLab
             if (same()) return true;
             var offsets = keep.ToDictionary(p => p.Slot, p => p.OffsetMhz);
             if (WriteOffsets(offsets, true) && same()) return true;
-            LastError = "the memory clock was changed, but the GPU curve could not be put back (it is stock now): " + LastError;
+            LastError = "the memory clock was changed, but the GPU curve could not be put back (it is stock now)" + (LastError.Length > 0 ? ": " + LastError : " (read-back mismatch)");
             return false;
         }
 

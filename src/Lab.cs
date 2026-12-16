@@ -528,10 +528,10 @@ namespace GpuLab
                 string[] f = raw.Split(' ');
                 if (f.Length < 5) continue;   // also drops a half-written last line
                 string kind = f[2]; int mv, mhz, live = 0;
-                if (!int.TryParse(f[3], out mv) || !int.TryParse(f[4], out mhz)) continue;
+                if (!Inv.TryInt(f[3], out mv) || !Inv.TryInt(f[4], out mhz)) continue;
                 if (kind == "RESET") { foreach (ScanPoint q in plan) q.Clear(); pendingKind = null; continue; }
                 if (kind == "WARMUP") continue;   // written inside a step when the loads reopen: the step is still open
-                if (f.Length >= 7 && f[5] == "live") int.TryParse(f[6], out live);
+                if (f.Length >= 7 && f[5] == "live") Inv.TryInt(f[6], out live);
                 if (kind == "TEST" || kind == "CONFIRM" || kind == "COLD") { pendingKind = kind; pmv = mv; pmhz = mhz; } else pendingKind = null;
                 ScanPoint sp = plan.FirstOrDefault(p => p.VoltageMv == mv);
                 if (sp != null) Search.Apply(sp, kind, mhz, live);
@@ -546,6 +546,24 @@ namespace GpuLab
         }
 
         public bool HasEntries { get { return File.Exists(Path) && new FileInfo(Path).Length > 0; } }
+    }
+
+    /// <summary>Whole numbers in the lab's files and arguments: always written with the invariant culture, so always read
+    /// with it too (a "−" minus sign on some locales broke "-1") (audit F-15).</summary>
+    internal static class Inv
+    {
+        public static bool TryInt(string s, out int v) { return int.TryParse(s, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out v); }
+    }
+
+    /// <summary>
+    /// A clock for durations (step timers, stall checks) that a Windows time sync or a DST change can't move: a wall-clock
+    /// jump used to end a step early or stretch it by an hour (audit F-04). Only for elapsed time; log lines keep DateTime.Now.
+    /// </summary>
+    internal static class Mono
+    {
+        private static readonly DateTime T0 = DateTime.Now;
+        private static readonly System.Diagnostics.Stopwatch Sw = System.Diagnostics.Stopwatch.StartNew();
+        public static DateTime Now { get { return T0 + Sw.Elapsed; } }
     }
 
     /// <summary>

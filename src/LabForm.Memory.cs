@@ -94,7 +94,7 @@ namespace GpuLab
                 // a flat clock far under the curve's top also had a GPU clock cap: the unpin above removed it
                 List<CurvePoint> now = NvCurve.Read();
                 string e;
-                if (now != null && now.Count > 0 && now.Max(p => p.BaseMhz + p.OffsetMhz) > saved.Mhz + 30) Nvml.LockMaxClock(saved.Mhz, out e);
+                if (now != null && now.Count > 0 && NeedsCap(now, saved.Mhz)) Nvml.LockMaxClock(saved.Mhz, out e);
             }
             ReadCurve(); ReadMemory();
             _lblCurve.Text = crash + (back ? " Your applied settings were put back." : "");
@@ -127,7 +127,7 @@ namespace GpuLab
             };
             f.HandleCreated += delegate { try { int on = 1; DwmSetWindowAttribute(f.Handle, 20, ref on, 4); } catch { } };
             int pad = 16, w = 760 - 2 * pad;   // 96-dpi layout; MemLayout fits it after scaling
-            _memTitle = new Label { Text = "MEMORY OVERCLOCK · BETA", ForeColor = Dim, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Location = new Point(pad, 12), AutoSize = true };
+            _memTitle = new Label { Text = "MEMORY OVERCLOCK · BETA", ForeColor = Dim, Font = TitleFont, Location = new Point(pad, 12), AutoSize = true };
             _memInfo = new Label { ForeColor = Txt, Location = new Point(pad, 38), Size = new Size(w, 22) };
             _memHow = new Label
             {
@@ -168,7 +168,7 @@ namespace GpuLab
                 if (!MemScanRunning) return;
                 // closing the main window (or Exit in the tray) closes this one first: stop without asking, progress is kept
                 if (e.CloseReason == CloseReason.FormOwnerClosing) { _memScan.Stop(); _memScan.Join(15000); return; }
-                if (MessageBox.Show(f, "Stop the memory scan? Progress is kept: Start continues from there.", "Memory overclock", MessageBoxButtons.OKCancel) != DialogResult.OK) { e.Cancel = true; return; }
+                if (MessageBox.Show(f, "Stop the memory scan? Progress is kept: Continue memory scan picks up from there.", "Memory overclock", MessageBoxButtons.OKCancel) != DialogResult.OK) { e.Cancel = true; return; }
                 _memScan.Stop(); _memScan.Join(15000);
             };
             f.FormClosed += delegate { _memForm = null; ReadMemory(); Activate(); };
@@ -242,7 +242,7 @@ namespace GpuLab
             _memStart.Enabled = !running && _memOk; _memStop.Enabled = running; _memRestart.Enabled = !running && _memJournal.HasEntries;
             if (running)
             {
-                int left = Math.Max(0, (int)(_memScan.StepEnds - DateTime.Now).TotalSeconds);
+                int left = Math.Max(0, (int)(_memScan.StepEnds - Mono.Now).TotalSeconds);
                 string step = _memScan.Step;
                 if (step != "")
                 {
@@ -287,6 +287,7 @@ namespace GpuLab
             if (st.BaseGbps <= 0) reco = "Takes about 10–25 minutes. Memory errors from too high a clock can crash the driver (black screen for a few seconds) or, rarely, freeze the PC: progress is saved before every step, so just open the app again and Continue.";
             else if (running) reco = best > 0 ? string.Format("Best so far: {0:+0} MHz.", best) : "";
             else if (best <= 0) reco = st.Done ? "Faster memory gave no extra speed on this GPU (or failed): keep it at stock." : "";
+            else if (pick <= 0) reco = string.Format("Best: {0:+0} MHz, too close to stock to leave a {1} MHz safety step under it: keep memory at stock.", best, MemScan.MarginMhz);   // (audit F-27)
             else
             {
                 double g; lock (st) st.Gbps.TryGetValue(best, out g);
@@ -338,6 +339,16 @@ namespace GpuLab
             return now.ToDictionary(p => p.Slot, p => p.OffsetMhz);
         }
 
+        /// <summary>The applied curve needs the GPU clock cap: the same test as CurveApply.Write (a point held at the
+        /// driver's lowest offset still runs above the flat clock). It used to be "top > flat + 30 MHz", which left a top
+        /// point 1-30 MHz over the flat clock uncapped after a memory scan (audit F-06).</summary>
+        private bool NeedsCap(List<CurvePoint> curve, int mhz)
+        {
+            int rmin = _rangeMin, rmax;
+            if (rmin == 0) NvCurve.CoreRange(out rmin, out rmax);
+            return rmin < 0 && curve.Any(p => p.OffsetMhz <= rmin + 1 && p.BaseMhz + p.OffsetMhz > mhz);
+        }
+
         /// <summary>
         /// After a memory scan (ended, stopped or the app closing): the curve and memory offset that were applied before it go
         /// back, with the same crash guard as Apply. Runs once per scan.
@@ -358,7 +369,7 @@ namespace GpuLab
                 if (back == null || back.Any(p => { int o; return raw.TryGetValue(p.Slot, out o) && Math.Abs(p.OffsetMhz - o) > 1; }))
                     problem = "your curve could not be put back (" + NvCurve.LastError + "): Apply it again";
                 // a flat clock far under the curve's top also had a GPU clock cap (removed with the test's clock pins)
-                else if (c != null && c.Mhz > 0 && back.Max(p => p.BaseMhz + p.OffsetMhz) > c.Mhz + 30)
+                else if (c != null && c.Mhz > 0 && NeedsCap(back, c.Mhz))
                 {
                     string e; if (!Nvml.LockMaxClock(c.Mhz, out e)) problem = "your curve's clock cap could not be set again (" + e + "): Apply it again";
                 }
@@ -430,7 +441,7 @@ namespace GpuLab
                 MessageBox.Show(_memForm, "Could not set the memory clock: " + err + "." + (same ? "\n\nThe memory clock is as it was." : ""), "Memory overclock");
             }
             else { _guard.Stop(); _guard.Start(); }
-            ReadMemory(); RefreshMemoryWindow();
+            ReadCurve(); ReadMemory(); RefreshMemoryWindow();   // the curve too: a failed put-back leaves it stock (audit F-14)
         }
 
         /// <summary>Memory offset back to 0, and nothing to bring back at startup. ask: confirm first.</summary>

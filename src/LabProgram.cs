@@ -49,7 +49,7 @@ namespace GpuLab
                 {
                     string lp = Path.Combine(LabPaths.Dir, "gpu-reapply.log");
                     List<string> old = File.Exists(lp) ? File.ReadAllLines(lp).ToList() : new List<string>();
-                    old.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + s);
+                    old.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + " " + s);
                     File.WriteAllLines(lp, old.Skip(Math.Max(0, old.Count - 60)).ToArray());
                 }
                 catch { }
@@ -110,16 +110,20 @@ namespace GpuLab
                     if (!needCore && !needMem) return 0;
                     c.Pending = true;
                     if (!CurveStore.Save(c)) { say("could not write the guard marker: not applied"); return 1; }
-                    string problem; bool any = false;
+                    string problem; bool any = false, memSet = false;
+                    // Memory first: its pstates write wipes the core curve's offsets, so on the stock curve it has nothing to
+                    // put back, and the curve (with its clock cap) is then written once (audit F-14). NOT run on hardware yet.
+                    if (needMem)
+                    {
+                        if (NvCurve.SetMemOffset(c.MemMhz)) { any = memSet = true; say("memory: set to " + c.MemMhz.ToString("+0;-0") + " MHz"); }
+                        else say("memory NOT set: " + NvCurve.LastError);
+                    }
                     if (needCore)
                     {
                         if (CurveApply.Write(c, null, out problem)) { any = true; say(string.Format("applied {0} MHz @ {1} mV (margin {2} MHz{3})", c.Mhz, c.Mv, c.Margin, c.Lowered.Count > 0 ? ", " + c.Lowered.Count + " point(s) lowered by hand" : "")); }
                         else say("curve NOT applied: " + problem);
-                    }
-                    if (needMem)
-                    {
-                        if (NvCurve.SetMemOffset(c.MemMhz)) { any = true; say("memory: set to " + c.MemMhz.ToString("+0;-0") + " MHz"); }
-                        else say("memory NOT set: " + NvCurve.LastError);
+                        int mo2, mn2, mx2, mb2;
+                        if (memSet && NvCurve.MemOffset(out mo2, out mn2, out mx2, out mb2) && mo2 != c.MemMhz) say("memory: the curve write changed it to " + mo2.ToString("+0;-0") + " MHz");
                     }
                     if (!any) { CurveStore.ClearPending(); return 4; }
                     // Guard window: a clean shutdown / logoff inside it is not a crash.
@@ -152,7 +156,7 @@ namespace GpuLab
                 string pf = Path.Combine(LabPaths.Dir, "profile.txt");
                 if (File.Exists(pf))
                     foreach (string l in File.ReadAllLines(pf))
-                    { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out typMv); int.TryParse(f[2], out typMhz); } }
+                    { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out typMv); Inv.TryInt(f[2], out typMhz); } }
                 List<CurvePoint> stock = NvCurve.Read();
                 if (stock == null || stock.Count == 0) { say("read failed: " + NvCurve.LastError); return rc = 1; }
                 if (stock.Any(p => p.OffsetMhz != 0)) { say("curve is not stock (" + stock.Count(p => p.OffsetMhz != 0) + " edited points): test skipped"); return rc = 2; }

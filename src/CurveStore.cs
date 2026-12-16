@@ -42,22 +42,23 @@ namespace GpuLab
             try
             {
                 if (!File.Exists(FilePath)) return c;
-                foreach (string l in File.ReadAllLines(FilePath))
+                // shared read: the open lab polls this file while a wake reapply may be swapping it in (audit F-17)
+                foreach (string l in LabPaths.ReadLinesShared(FilePath) ?? new string[0])
                 {
                     int i = l.IndexOf('='); if (i <= 0) continue;
                     string k = l.Substring(0, i).Trim(), v = l.Substring(i + 1).Trim(); bool b;
-                    if (k == "mv") int.TryParse(v, out c.Mv);
-                    else if (k == "mhz") int.TryParse(v, out c.Mhz);
+                    if (k == "mv") Inv.TryInt(v, out c.Mv);
+                    else if (k == "mhz") Inv.TryInt(v, out c.Mhz);
                     else if (k == "auto") { if (bool.TryParse(v, out b)) c.Auto = b; }
                     else if (k == "pending") { if (bool.TryParse(v, out b)) c.Pending = b; }
                     else if (k == "note") c.Note = v;
-                    else if (k == "memmhz") int.TryParse(v, out c.MemMhz);
-                    else if (k == "margin") { int m; if (int.TryParse(v, out m)) c.Margin = Search.ClampMargin(m); }
+                    else if (k == "memmhz") Inv.TryInt(v, out c.MemMhz);
+                    else if (k == "margin") { int m; if (Inv.TryInt(v, out m)) c.Margin = Search.ClampMargin(m); }
                     else if (k == "lowered")
                         foreach (string e in v.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
                         {
                             string[] f = e.Split(':'); int pmv, pmhz;
-                            if (f.Length == 2 && int.TryParse(f[0], out pmv) && int.TryParse(f[1], out pmhz) && pmv > 0 && pmhz > 0) c.Lowered[pmv] = pmhz;
+                            if (f.Length == 2 && Inv.TryInt(f[0], out pmv) && Inv.TryInt(f[1], out pmhz) && pmv > 0 && pmhz > 0) c.Lowered[pmv] = pmhz;
                         }
                 }
             }
@@ -69,8 +70,9 @@ namespace GpuLab
         {
             try
             {
-                string text = "mv=" + c.Mv + "\r\nmhz=" + c.Mhz + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + c.MemMhz +
-                    "\r\nmargin=" + c.Margin + "\r\nlowered=" + string.Join(",", c.Lowered.Select(e => e.Key + ":" + e.Value).ToArray()) + "\r\n";
+                Func<int, string> n = v => v.ToString(System.Globalization.CultureInfo.InvariantCulture);   // read back invariant too (audit F-15)
+                string text = "mv=" + n(c.Mv) + "\r\nmhz=" + n(c.Mhz) + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + n(c.MemMhz) +
+                    "\r\nmargin=" + n(c.Margin) + "\r\nlowered=" + string.Join(",", c.Lowered.Select(e => n(e.Key) + ":" + n(e.Value)).ToArray()) + "\r\n";
                 LabPaths.WriteAtomic(FilePath, text);   // flushed to disk before the curve is written; never half-written (N-11)
                 return true;
             }
@@ -98,7 +100,7 @@ namespace GpuLab
                 string pf = Path.Combine(LabPaths.Dir, "profile.txt");
                 if (File.Exists(pf))
                     foreach (string l in File.ReadAllLines(pf))
-                    { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { int.TryParse(f[1], out typMv); int.TryParse(f[2], out typMhz); } }
+                    { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out typMv); Inv.TryInt(f[2], out typMhz); } }
             }
             catch { }
             List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadBelowUsualMv(), true);

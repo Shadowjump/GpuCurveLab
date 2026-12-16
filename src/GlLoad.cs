@@ -415,7 +415,7 @@ void main() {
                 try { f.BeginInvoke((MethodInvoker)delegate { if (!f.IsDisposed) f.Close(); }); }
                 catch (InvalidOperationException) { }
             }
-            if (System.Threading.Thread.CurrentThread != _thread) _thread.Join(3000);
+            if (System.Threading.Thread.CurrentThread != _thread && _thread.Join(3000)) { try { _ready.Dispose(); } catch { } }   // thread gone: nothing sets it any more (audit F-16)
         }
     }
 }

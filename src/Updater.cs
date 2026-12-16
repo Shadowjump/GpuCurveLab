@@ -74,7 +74,7 @@ namespace GpuLab
                     if (a == null || !string.Equals(Str(a, "name"), AssetName, StringComparison.OrdinalIgnoreCase)) continue;
                     string au = Str(a, "browser_download_url");
                     info.AssetUrl = SafeUrl(au, true) ? au : null;
-                    object size; if (a.TryGetValue("size", out size)) info.Size = Convert.ToInt64(size);
+                    object size; if (a.TryGetValue("size", out size)) info.Size = Convert.ToInt64(size, System.Globalization.CultureInfo.InvariantCulture);
                     string d = Str(a, "digest");   // "sha256:<hex>" on assets GitHub hashed itself
                     if (d != null && d.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)) info.Sha256 = d.Substring(7).ToLowerInvariant();
                 }
@@ -169,7 +169,7 @@ namespace GpuLab
         public static void AfterUpdate(string[] args)
         {
             int i = Array.IndexOf(args, "--waitpid"); int pid;
-            if (i >= 0 && i + 1 < args.Length && int.TryParse(args[i + 1], out pid))
+            if (i >= 0 && i + 1 < args.Length && Inv.TryInt(args[i + 1], out pid))
                 try { Process.GetProcessById(pid).WaitForExit(20000); } catch { }   // already gone: fine
             try
             {

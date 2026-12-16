@@ -106,6 +106,12 @@ namespace GpuLab
             _icon.ShowBalloonTip(8000, title, text, ToolTipIcon.Info);
         }
 
-        public void Dispose() { _icon.Visible = false; _icon.Dispose(); }
+        public void Dispose()
+        {
+            _icon.Visible = false;
+            ContextMenuStrip m = _icon.ContextMenuStrip; _icon.ContextMenuStrip = null;
+            _icon.Dispose();
+            if (m != null) m.Dispose();   // not disposed with the icon (audit F-31)
+        }
     }
 }

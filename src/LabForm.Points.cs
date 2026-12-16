@@ -91,6 +91,7 @@ namespace GpuLab
             // The crash-guard marker goes to disk BEFORE the curve (like the reapply and the memory Apply): a PC that
             // freezes during the write then counts against this curve at the next start. A failed write puts the
             // previous file back.
+            if (_blocked != null || LabBusy) return false;   // every caller checks too; this is the last line (audit F-03)
             SavedCurve prev = CurveStore.Load();
             want.Auto = _chkAuto.Checked; want.Pending = true; want.Note = "";
             if (!CurveStore.Save(want)) { MessageBox.Show(owner, "Could not write gpu-curve.txt (the crash guard needs it).\n\nNothing was applied.", "Apply curve"); return false; }
@@ -144,7 +145,7 @@ namespace GpuLab
             {
                 f.HandleCreated += delegate { try { int on = 1; DwmSetWindowAttribute(f.Handle, 20, ref on, 4); } catch { } };
                 int pad = 16, w = 620 - 2 * pad;
-                var head = new Label { Text = "EDIT POINTS", ForeColor = Dim, Font = new Font("Segoe UI", 10f, FontStyle.Bold), Location = new Point(pad, 12), AutoSize = true };
+                var head = new Label { Text = "EDIT POINTS", ForeColor = Dim, Font = TitleFont, Location = new Point(pad, 12), AutoSize = true };
                 var how = new Label
                 {
                     Text = string.Format("Applied curve: {0} MHz from {1} mV up, margin {2} MHz. Under {1} mV every point runs what the scan proved there " +
@@ -217,6 +218,7 @@ namespace GpuLab
                 back.Click += delegate { CurvePoint p = current(); if (p == null) return; edits.Remove(p.VoltageMv); fill(); back.Enabled = false; num.Value = num.Maximum; };
                 clear.Click += delegate { edits.Clear(); fill(); back.Enabled = false; if (num.Visible) num.Value = num.Maximum; };
                 cancel.Click += delegate { f.Close(); };
+                f.CancelButton = cancel;   // Esc closes it (audit F-23)
                 apply.Click += delegate
                 {
                     if (debugShot) { f.Close(); return; }
