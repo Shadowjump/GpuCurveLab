@@ -198,8 +198,8 @@ allow it.
 **My laptop has a MUX / Advanced Optimus.** Use discrete / dGPU mode for the scan if you can. The applied curve works
 in every mode.
 
-**Do I need to scan again after a driver update?** Usually not. If the curve card shows the curve as stock after an
-update, reapply or reboot. After a big driver change, a new scan doesn't hurt.
+**Do I need to scan again after a driver update?** Usually not. If the curve is stock after an update (Advanced: the
+curve card says so; Simple: no result card shows **Active**), reapply or reboot. After a big driver change, a new scan doesn't hurt.
 
 **Different power modes on my laptop?** One curve covers them all: with fewer watts the GPU sits on a lower point of
 the same tested curve. Profile in the mode you game in.

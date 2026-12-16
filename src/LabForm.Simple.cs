@@ -64,6 +64,7 @@ namespace GpuLab
             }
             if (_updPop == null || _updPop.IsDisposed)
             {
+                if (!Visible || WindowState == FormWindowState.Minimized) return;   // in the tray / minimised: opens when the lab is back (Resize / VisibleChanged)
                 int pad = S(12);
                 var f = new Form
                 {
@@ -197,7 +198,7 @@ namespace GpuLab
 
         private Button ViewButton(string text, Point at, Size size)
         {
-            var b = new Button { Text = text, Location = at, Size = size, FlatStyle = FlatStyle.Flat, BackColor = Line, ForeColor = Txt, UseVisualStyleBackColor = false, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 9f) };
+            var b = new FlatButton { Text = text, Location = at, Size = size, FlatStyle = FlatStyle.Flat, BackColor = Line, ForeColor = Txt, UseVisualStyleBackColor = false, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 9f) };
             b.FlatAppearance.BorderSize = 0;
             Round(b, 7);
             return b;
@@ -260,6 +261,8 @@ namespace GpuLab
             _advanced = Array.IndexOf(args, "--advanced") > 0 || (Array.IndexOf(args, "--simple") < 0 && mode == "advanced");
 
             _simple = new Panel { Location = Point.Empty, Size = new Size(780, 600), BackColor = Bg, Visible = false };
+            EventHandler updBack = delegate { if (_updOn && !_advanced && (_updPop == null || _updPop.IsDisposed)) PlaceUpdCard(); };
+            Resize += updBack; VisibleChanged += updBack;
             Controls.Add(_simple);
 
             foreach (string t in new[] { "Clock", "Temp", "Power", "Limited by" })
@@ -391,7 +394,8 @@ namespace GpuLab
             int cw = inner - 2 * cpad;
             y = LayCard(_sCard1, y, pad, inner, cpad, delegate(int cy)
             {
-                Fit(_s1Note, cw, 1); _s1Note.Location = new Point(cpad, cy); cy = _s1Note.Bottom + gap;
+                _s1Note.Visible = !tight;   // short screen: the fixed description goes, the status stays
+                if (!tight) { Fit(_s1Note, cw, 1); _s1Note.Location = new Point(cpad, cy); cy = _s1Note.Bottom + gap; }
                 SizeButton(_s1Go); SizeButton(_s1Stop);
                 _s1Go.Location = new Point(cpad, cy); _s1Stop.Location = new Point(_s1Go.Right + S(8), cy);
                 int sx = _s1Stop.Right + S(14);
@@ -403,7 +407,8 @@ namespace GpuLab
             // card 2
             y = LayCard(_sCard2, y, pad, inner, cpad, delegate(int cy)
             {
-                Fit(_s2Note, cw, 1); _s2Note.Location = new Point(cpad, cy); cy = _s2Note.Bottom + gap;
+                _s2Note.Visible = !tight;
+                if (!tight) { Fit(_s2Note, cw, 1); _s2Note.Location = new Point(cpad, cy); cy = _s2Note.Bottom + gap; }
                 SizeButton(_s2Go); SizeButton(_s2Stop);
                 _s2Go.Location = new Point(cpad, cy); _s2Stop.Location = new Point(_s2Go.Right + S(8), cy);
                 int px = _s2Stop.Right + S(16);
@@ -595,5 +600,13 @@ namespace GpuLab
             mine.Enabled = full.Enabled;
             return changed;
         }
+    }
+
+    /// <summary>A flat button without Windows' focus / default-button frame (the striped or white outline it drew on the
+    /// focused button). Keyboard use still works; the frame just doesn't fit the flat look.</summary>
+    internal sealed class FlatButton : Button
+    {
+        protected override bool ShowFocusCues { get { return false; } }
+        public override void NotifyDefault(bool value) { base.NotifyDefault(false); }
     }
 }

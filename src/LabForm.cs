@@ -484,7 +484,7 @@ namespace GpuLab
         private Button Btn(string t, Point at, int w, Color c)
         {
             w = Math.Max(w, TextRenderer.MeasureText(t, Font).Width + 26);
-            var b = new Button { Text = t, Location = at, Size = new Size(w, 30), FlatStyle = FlatStyle.Flat, BackColor = c, ForeColor = Color.White, UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
+            var b = new FlatButton { Text = t, Location = at, Size = new Size(w, 30), FlatStyle = FlatStyle.Flat, BackColor = c, ForeColor = Color.White, UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = c == Accent ? AccentHover : Hover;
             b.FlatAppearance.MouseDownBackColor = c == Accent ? AccentHover : Hover;
