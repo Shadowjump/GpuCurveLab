@@ -544,7 +544,7 @@ namespace GpuLab
             string scanText = _blocked ?? (_typicalMv <= 0 ? "Profile your GPU first: the scan is planned around the voltage it really runs at."
                 : scanning || _lblScan.Text != ScanIdleText ? _lblScan.Text
                 : fin ? "Scan finished: every voltage tested and cold-checked."
-                : tested == total && total > 0 ? "Every voltage is tested; Continue runs the cold checks (a few minutes, the GPU cools between them)."
+                : tested == total && total > 0 ? "Every voltage is tested; Continue runs the cold checks (about 2 minutes each: the GPU cools down before every one)."
                 : tested > 0 ? "Paused. Continue picks up where it stopped." : "Not started yet.");
             relayout |= Mirror(_s2Status, scanText);
             _s2Status.ForeColor = scanning ? Txt : Dim;

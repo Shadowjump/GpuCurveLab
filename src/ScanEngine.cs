@@ -424,9 +424,9 @@ namespace GpuLab
                     {
                         bool got = held >= ColdHoldSeconds;
                         string hs = held.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " s";
-                        string from = _coldStartC > 0 ? ", started at " + _coldStartC + " °C" : "";
+                        string from = _coldStartC > 0 ? ", started at " + _coldStartC + " °C, goal " + _coldGoalC + " °C" : "";
                         if (!got && ++tries < 2) { Record(sp, "PAUSE", sp.StableMhz, "cold: only " + hs + " at the clock (max " + reached + " MHz" + from + "), repeating", 0); continue; }
-                        Record(sp, got ? "COLDOK" : "COLDNA", sp.StableMhz, got ? "cold: ran " + sp.StableMhz + " MHz for " + hs + " without errors" + from : "cold: only " + hs + " at the clock (max " + reached + " MHz" + from + ")", 0);
+                        Record(sp, got ? "COLDOK" : "COLDNR", sp.StableMhz, got ? "cold: ran " + sp.StableMhz + " MHz for " + hs + " without errors" + from : "cold: only " + hs + " at the clock (max " + reached + " MHz" + from + ")", 0);
                         break;
                     }
                     if (o == Outcome.Stopped) { Record(sp, "STOP", sp.StableMhz, why, 0); return false; }
@@ -461,9 +461,10 @@ namespace GpuLab
         }
 
         private void Record(ScanPoint sp, string kind, int mhz, string note) { Record(sp, kind, mhz, note, 0); }
-        private int _coldStartC;   // GPU temperature when the current cold burst began (journal note only)
+        private int _coldStartC, _coldGoalC;   // GPU temperature when the current cold burst began, and the cool-down goal (journal note only)
 
-        /// <summary>Stock curve, loads idling, until the GPU is about as cool as at idle (or stops cooling). False = stopped.</summary>
+        /// <summary>Stock curve, loads paused, until the GPU is about as cool as at idle, or stops cooling for 45 s, or
+        /// ColdMaxWaitSeconds pass. False = stopped.</summary>
         private bool ColdWait()
         {
             if (!DryRun) NvCurve.ResetToStock();
@@ -471,7 +472,9 @@ namespace GpuLab
             SetLoad(0);
             StepKind = "COLDWAIT"; StepEnds = DateTime.MinValue;
             if (DryRun) { Thread.Sleep(1500); return !_stop; }
-            int target = IdleTempC > 0 ? Math.Max(40, Math.Min(ResumeAtC, IdleTempC + 8)) : Math.Min(ResumeAtC, 55);
+            int seen = CoolTrack.Coolest(Mono.Now);
+            int target = CoolTrack.Goal(IdleTempC, seen, ResumeAtC);
+            _coldGoalC = target;
             DateTime start = Mono.Now, lastDrop = start; int best = int.MaxValue;
             while (!_stop)
             {

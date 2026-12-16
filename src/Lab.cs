@@ -95,16 +95,19 @@ namespace GpuLab
         /// the full curve clock (hot, it runs up to two bins under it). 0 = not checked. ColdReached false = the GPU did
         /// not get to the clock even cool and lightly loaded (nothing untested could run, but nothing was shown either).</summary>
         public int ColdMhz; public bool ColdReached;
+        /// <summary>Not reached under the old warm cool-down goal (journal COLDNA, up to 0.3.3: idle + 8 °C): due for one
+        /// more cold check with the cooler goal. Not reached now is COLDNR, which is final.</summary>
+        public bool ColdWarm;
         /// <summary>An extra voltage of "finer voltage steps" (between two normal ones).</summary>
         public bool InBetween;
         /// <summary>The journal holds something for this voltage (a result, a proof or an open step).</summary>
         public bool Touched { get { return State != "planned" || PassMhz > 0 || FailMhz > 0 || LimitMhz > 0 || Proofs.Count > 0 || Pending != null; } }
         public bool Finished { get { return State == "done" || State == "failed" || State == "limited"; } }
-        public bool NeedsCold { get { return State == "done" && StableMhz > 0 && ColdMhz < StableMhz; } }
+        public bool NeedsCold { get { return State == "done" && StableMhz > 0 && (ColdMhz < StableMhz || ColdWarm); } }
         /// <summary>The voltage a result really holds for: the planned one, or the higher one the GPU ran at ("ran at X mV").</summary>
         public int ProvenMv { get { return Math.Max(VoltageMv, LiveMv); } }
         public double MhzPerMv { get { return StableMhz > 0 && VoltageMv > 0 ? (double)StableMhz / VoltageMv : 0; } }
-        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = 0; ColdReached = false; Pending = StartedKind = null; lock (Proofs) Proofs.Clear(); State = "planned"; }
+        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = 0; ColdReached = ColdWarm = false; Pending = StartedKind = null; lock (Proofs) Proofs.Clear(); State = "planned"; }
     }
 
     /// <summary>A clock that survived the long confirm run, at the voltage the GPU really ran it.</summary>
@@ -203,7 +206,8 @@ namespace GpuLab
                     sp.Pending = kind; break;
                 case "COLDOK":
                 case "COLDNA":
-                    if (sp.Pending == "COLD" || sp.Pending == null) { sp.ColdMhz = mhz; sp.ColdReached = kind == "COLDOK"; }
+                case "COLDNR":
+                    if (sp.Pending == "COLD" || sp.Pending == null) { sp.ColdMhz = mhz; sp.ColdReached = kind == "COLDOK"; sp.ColdWarm = kind == "COLDNA"; }
                     sp.Pending = null; break;
                 case "PASS":
                     if (mhz >= sp.PassMhz) { sp.PassMhz = mhz; if (liveMv > 0) sp.LiveMv = liveMv; }
@@ -219,7 +223,7 @@ namespace GpuLab
                 case "FAIL":
                     // A cold check failing on a finished point: it was only stable hot. The point is searched again
                     // below that clock (the fail is the new upper bound) and cold-checked again.
-                    if (sp.Pending == "COLD") { sp.State = "testing"; sp.StableMhz = 0; sp.ColdMhz = 0; sp.ColdReached = false; }
+                    if (sp.Pending == "COLD") { sp.State = "testing"; sp.StableMhz = 0; sp.ColdMhz = 0; sp.ColdReached = sp.ColdWarm = false; }
                     sp.FailMhz = MinNz(sp.FailMhz, mhz);
                     Drop(sp, mhz);   // a pass at or above an unstable clock no longer counts
                     lock (sp.Proofs) sp.Proofs.RemoveAll(p => p.Mhz >= mhz);

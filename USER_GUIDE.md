@@ -173,8 +173,9 @@ limit, so compare your FPS before and after.
   marks that clock unstable and carries on by itself.
 - **Frozen PC:** hold the power button, start Windows, open the app, press **Continue scan**. The step that was
   running counts as unstable.
-- **Cold check** at the end: the load goes quiet while the GPU cools, then each result runs for 24 seconds. Fans go
-  quiet and loud in turns.
+- **Cold check** at the end: the load stops while the GPU cools to about today's idle temperature (the coolest it
+  read in the last 3 hours, so it follows the room; a hot day just stops at the coolest it gets, about 2 minutes per
+  result), then each result runs for 24 seconds. Fans go quiet and loud in turns.
 - When it says *Scan finished, cold check included*, pick a result.
 
 ## 5. After applying

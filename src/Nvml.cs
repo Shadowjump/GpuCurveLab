@@ -4,6 +4,51 @@ using System.Runtime.InteropServices;
 namespace GpuLab
 {
     /// <summary>Public NVML sensors (nvml.dll in System32). Polling keeps the dGPU awake: only poll while the window is open.</summary>
+    /// <summary>The coolest GPU temperature read in the last few hours (every Nvml.Read feeds it: the window's 500 ms
+    /// tick, the scans). The cold check cools to just above it: today's idle, whatever the season or the room, where
+    /// the profile's idle was one reading from the day it was recorded. Kept in 15-minute buckets, so a cold morning
+    /// stops counting by the afternoon.</summary>
+    internal static class CoolTrack
+    {
+        public const int BucketMinutes = 15, Buckets = 12;   // 3 hours: covers the idle before a long scan
+        private static readonly object Gate = new object();
+        private static readonly int[] Min = new int[Buckets];
+        private static readonly long[] Slot = new long[Buckets];
+
+        public static void Note(int c, DateTime now)
+        {
+            if (c <= 0 || c > 110) return;   // 0 = no reading (laptop GPU asleep)
+            long k = now.Ticks / TimeSpan.FromMinutes(BucketMinutes).Ticks; int i = (int)(k % Buckets);
+            lock (Gate) { if (Slot[i] != k) { Slot[i] = k; Min[i] = c; } else if (c < Min[i]) Min[i] = c; }
+        }
+
+        /// <summary>0 = nothing read in the window.</summary>
+        public static int Coolest(DateTime now)
+        {
+            long k = now.Ticks / TimeSpan.FromMinutes(BucketMinutes).Ticks; int best = 0;
+            lock (Gate) for (int i = 0; i < Buckets; i++) if (Slot[i] > k - Buckets && Slot[i] <= k && Min[i] > 0 && (best == 0 || Min[i] < best)) best = Min[i];
+            return best;
+        }
+
+        /// <summary>The cold check's cool-down goal: the coolest temperature read in the last 3 hours (CoolTrack, = today's
+        /// idle) + AboveSeenC, or the profile's idle + AboveIdleC if that is cooler. Was profile idle + 8: on a
+        /// 5070 Ti laptop (profile idle 46 °C, real idle ~40) that was 54 °C, reached ~10 s after full load, and at 54 °C
+        /// the boost already sat 1-3 bins under the clock, so no check could reach it ("not reached"). Measured cooling
+        /// after 90 s at 139 W: 54 °C at 10 s, 48 at 45 s, 47 at 65 s, 45 at 100 s, 43 at 175 s; the one pass so far
+        /// started at 47 °C. A goal the GPU can't reach today (hot room) costs time, not results: the wait ends when the
+        /// temperature hasn't dropped for 45 s, at most ScanEngine.ColdMaxWaitSeconds.</summary>
+        public const int AboveSeenC = 2, AboveIdleC = 1, NoProfileC = 50;
+        public static int Goal(int idleC, int seenC, int resumeC)
+        {
+            int g = 0;
+            if (idleC > 0) g = idleC + AboveIdleC;
+            if (seenC > 0 && (g == 0 || seenC + AboveSeenC < g)) g = seenC + AboveSeenC;
+            return g > 0 ? Math.Max(40, Math.Min(resumeC, g)) : Math.Min(resumeC, NoProfileC);
+        }
+
+        public static void Clear() { lock (Gate) { Array.Clear(Min, 0, Buckets); Array.Clear(Slot, 0, Buckets); } }
+    }
+
     internal sealed class Nvml : IDisposable
     {
         [DllImport("nvml.dll")] private static extern int nvmlInit_v2();
@@ -150,7 +195,7 @@ namespace GpuLab
             uint v; int p; Util u; ulong r;
             if (nvmlDeviceGetClockInfo(_dev, 0, out v) == 0) s.CoreMhz = (int)v;
             if (nvmlDeviceGetClockInfo(_dev, 2, out v) == 0) s.MemMhz = (int)v;
-            if (nvmlDeviceGetTemperature(_dev, 0, out v) == 0) s.TempC = (int)v;
+            if (nvmlDeviceGetTemperature(_dev, 0, out v) == 0) { s.TempC = (int)v; CoolTrack.Note(s.TempC, Mono.Now); }
             if (nvmlDeviceGetPowerUsage(_dev, out v) == 0) s.PowerW = v / 1000.0;
             if (nvmlDeviceGetEnforcedPowerLimit(_dev, out v) == 0) s.PowerLimitW = v / 1000.0;
             if (nvmlDeviceGetUtilizationRates(_dev, out u) == 0) s.LoadPct = (int)u.Gpu;

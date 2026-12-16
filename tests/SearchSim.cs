@@ -28,7 +28,7 @@ static class Sim {
             Search.Apply(sp, r, f, r == "PASS" ? sp.VoltageMv : 0);
         }
     }
-    static string Dump(ScanPoint p) { return p.PassMhz + "/" + p.FailMhz + "/" + p.LimitMhz + "/" + p.ConfirmedMhz + "/" + p.StableMhz + "/" + p.State + "/" + p.LiveMv + "/c" + p.ColdMhz + (p.ColdReached ? "r" : "") + "/" + string.Join(",", p.Proofs.Select(q => q.Mv + ":" + q.Mhz)); }
+    static string Dump(ScanPoint p) { return p.PassMhz + "/" + p.FailMhz + "/" + p.LimitMhz + "/" + p.ConfirmedMhz + "/" + p.StableMhz + "/" + p.State + "/" + p.LiveMv + "/c" + p.ColdMhz + (p.ColdReached ? "r" : "") + (p.ColdWarm ? "w" : "") + "/" + string.Join(",", p.Proofs.Select(q => q.Mv + ":" + q.Mhz)); }
     // The applied curve (Smart.Flatten): the pick is the top; BELOW it every point gets the clock the scan proved at
     // that real voltage or lower (minus the margin), never a guess, so a GPU with a lower power limit lands on a tuned
     // point instead of the stock one.
@@ -186,11 +186,27 @@ static class Sim {
           ScanPoint old = replay(j);
           if (old.State != "done" || !old.NeedsCold || old.ColdMhz != 0) Fail("cold4: old journal " + Dump(old));
           rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "PAUSE", sp.StableMhz); rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "COLDNA", sp.StableMhz);
-          if (sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNA " + Dump(sp));
+          // not reached under the old warm goal (COLDNA, up to 0.3.3): due once more; not reached now (COLDNR): final
+          if (!sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNA not due again " + Dump(sp));
+          rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "COLDNR", sp.StableMhz);
+          if (sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNR " + Dump(sp));
           if (Dump(replay(j)) != Dump(sp)) Fail("cold5: replay " + Dump(replay(j)) + " vs " + Dump(sp));
           // a later, higher result (raised ceiling) is due again
           rec(j, sp, "DONE", sp.StableMhz + 15);
           if (!sp.NeedsCold) Fail("cold5: higher result not due again"); }
+        // cool-down goal: coolest seen lately + 2, or profile idle + 1 if cooler; floor 40, cap resume; neither = 50
+        foreach (int[] c in new[] { new[] { 46, 0, 65, 47 }, new[] { 46, 40, 65, 42 }, new[] { 0, 40, 65, 42 }, new[] { 46, 50, 65, 47 },
+                                    new[] { 55, 40, 65, 42 }, new[] { 0, 0, 65, 50 }, new[] { 36, 0, 65, 40 }, new[] { 70, 0, 65, 65 }, new[] { 0, 0, 45, 45 } })
+            if (CoolTrack.Goal(c[0], c[1], c[2]) != c[3]) Fail("coldgoal: idle " + c[0] + " seen " + c[1] + " resume " + c[2] + " -> " + CoolTrack.Goal(c[0], c[1], c[2]) + ", want " + c[3]);
+        { CoolTrack.Clear(); DateTime t0 = new DateTime(2026, 7, 1, 8, 0, 0);
+          if (CoolTrack.Coolest(t0) != 0) Fail("cooltrack: empty");
+          CoolTrack.Note(50, t0); CoolTrack.Note(42, t0.AddMinutes(1)); CoolTrack.Note(0, t0.AddMinutes(2)); CoolTrack.Note(61, t0.AddMinutes(40));
+          if (CoolTrack.Coolest(t0.AddMinutes(41)) != 42) Fail("cooltrack: coolest " + CoolTrack.Coolest(t0.AddMinutes(41)));
+          if (CoolTrack.Coolest(t0.AddHours(2.9)) != 42) Fail("cooltrack: 2.9 h " + CoolTrack.Coolest(t0.AddHours(2.9)));
+          if (CoolTrack.Coolest(t0.AddHours(3.2)) != 61) Fail("cooltrack: morning not aged out " + CoolTrack.Coolest(t0.AddHours(3.2)));
+          if (CoolTrack.Coolest(t0.AddHours(5)) != 0) Fail("cooltrack: all aged out " + CoolTrack.Coolest(t0.AddHours(5)));
+          CoolTrack.Note(48, t0.AddHours(5)); if (CoolTrack.Coolest(t0.AddHours(5)) != 48) Fail("cooltrack: new day");
+          CoolTrack.Clear(); }
         Console.WriteLine("cold-check failures " + (bad - bad0));
     }
 
