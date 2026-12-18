@@ -516,7 +516,6 @@ namespace GpuLab
                 if (!Inv.TryInt(f[3], out mv) || !Inv.TryInt(f[4], out mhz)) continue;
                 if (kind == "RESET") { foreach (ScanPoint q in plan) q.Clear(); pendingKind = null; continue; }
                 if (kind == "WARMUP") continue;   // written inside a step when the loads reopen: the step is still open
-                if (mv <= 0 || mhz < 0) continue;
                 // The voltage the step really ran at becomes a proof's voltage: only a plausible one counts (audit F-01).
                 if (f.Length >= 7 && f[5] == "live" && (!Inv.TryInt(f[6], out live) || live < MinLiveMv || live > MaxLiveMv)) live = 0;
                 if (kind == "TEST" || kind == "CONFIRM" || kind == "COLD") { pendingKind = kind; pmv = mv; pmhz = mhz; } else pendingKind = null;
