@@ -461,7 +461,7 @@ namespace GpuLab
         }
 
         private void Record(ScanPoint sp, string kind, int mhz, string note) { Record(sp, kind, mhz, note, 0); }
-        private int _coldStartC, _coldGoalC;   // GPU temperature when the current cold burst began, and the cool-down goal (journal note only)
+        private int _coldStartC, _coldGoalC, _coldReadC;   // GPU temperature when the current cold burst began, the cool-down goal (journal note only), the last good reading while cooling
 
         /// <summary>Stock curve, loads paused, until the GPU is about as cool as at idle, or stops cooling for 45 s, or
         /// ColdMaxWaitSeconds pass. False = stopped.</summary>
@@ -476,13 +476,16 @@ namespace GpuLab
             int target = CoolTrack.Goal(IdleTempC, seen, ResumeAtC);
             _coldGoalC = target;
             DateTime start = Mono.Now, lastDrop = start; int best = int.MaxValue;
+            _coldReadC = 0;
             while (!_stop)
             {
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
                 if (_gl.Closed && _gl.ClosedByUser) { _stop = true; break; }
                 // A failed read (0 °C, e.g. right after a driver reset) is no reading: it must not end the wait at once
-                // and send the burst onto a hot GPU. The time limits below still end the wait.
+                // and send the burst onto a hot GPU. The time limits below still end the wait. It doesn't replace the
+                // last good reading as the cold burst's start temperature (audit F-25).
                 bool read = s.TempC > 0;
+                if (read) _coldReadC = s.TempC;
                 if (read && s.TempC < best) { best = s.TempC; lastDrop = Mono.Now; }
                 if (read) Say(string.Format("Cold check: letting the GPU cool down, {0} °C (goal {1} °C)…", s.TempC, target));
                 if (read && s.TempC <= target) break;
@@ -495,7 +498,7 @@ namespace GpuLab
         private Outcome ColdBurst(ScanPoint sp, int f, out string why, out int reached, out double held)
         {
             why = ""; reached = 0; held = 0;
-            _coldStartC = DryRun || Live == null ? 0 : Live.TempC;
+            _coldStartC = DryRun ? 0 : _coldReadC;
             Current = sp; CurrentMhz = f; StepKind = "COLD";
             Changed_();
             // The COLD line goes down just before the clock does, like RunStep's (audit F-19): a hang while reading the
@@ -575,8 +578,11 @@ namespace GpuLab
             while (!_stop && Mono.Now < until)
             {
                 Sample s = _nvml.Read(); Live = s;
-                Say("Cooling down: " + s.TempC + " °C (resumes at " + ResumeAtC + " °C)…");
-                if (s.TempC <= ResumeAtC) break;
+                // A failed read (0 °C) is no reading, like in ColdWait: it must not end the cool-down of a hot GPU
+                // (audit F-07). The 10 minute limit still ends it.
+                bool read = s.TempC > 0;
+                if (read) Say("Cooling down: " + s.TempC + " °C (resumes at " + ResumeAtC + " °C)…");
+                if (read && s.TempC <= ResumeAtC) break;
                 Thread.Sleep(2000);
             }
             return !_stop;

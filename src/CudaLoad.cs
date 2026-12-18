@@ -187,12 +187,14 @@ LOOP:
             _thread.Start();
         }
 
-        public void Stop()
+        /// <summary>False = the worker is still inside the driver (a hung GPU waiting for its reset).</summary>
+        public bool Stop()
         {
             _stop = true;
             Thread t = _thread;
-            if (t != null) t.Join(3000);
+            bool ended = t == null || t.Join(3000);
             _thread = null;
+            return ended;
         }
 
         private void Loop()
@@ -249,14 +251,19 @@ LOOP:
 
         public void Dispose()
         {
-            Stop();
+            // A worker still blocked in the driver (driver reset taking longer than the wait) keeps using the context and
+            // the buffer: freeing them under it can take the app down. Leak them instead; the driver reset frees them
+            // (audit F-11).
+            bool ended = Stop();
             try
             {
-                if (_ctx != IntPtr.Zero)
+                if (ended && _ctx != IntPtr.Zero)
                 {
-                    cuCtxPushCurrent(_ctx);
-                    if (_buf != 0) cuMemFree(_buf);
-                    IntPtr d; cuCtxPopCurrent(out d);
+                    if (cuCtxPushCurrent(_ctx) == 0)
+                    {
+                        if (_buf != 0) cuMemFree(_buf);
+                        IntPtr d; cuCtxPopCurrent(out d);
+                    }
                     cuCtxDestroy(_ctx);
                 }
             }

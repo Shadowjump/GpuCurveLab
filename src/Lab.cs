@@ -496,23 +496,7 @@ namespace GpuLab
         {
             string line = string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss} {1} {2} {3} {4}", DateTime.Now, kind, mv, mhz, note ?? "");
             byte[] b = Encoding.UTF8.GetBytes(line.TrimEnd() + "\r\n");
-            lock (_gate)
-            {
-                for (int attempt = 0; ; attempt++)
-                {
-                    try
-                    {
-                        // Another program (antivirus, backup, a second lab window) may have the file open for a moment.
-                        using (var fs = new FileStream(Path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
-                        {
-                            fs.Write(b, 0, b.Length);
-                            fs.Flush(true);   // through the OS cache: must survive a hard freeze
-                        }
-                        return;
-                    }
-                    catch (IOException) { if (attempt >= 20) throw; Thread.Sleep(100); }
-                }
-            }
+            lock (_gate) JournalFile.Append(Path, b);
         }
 
         /// <summary>
@@ -522,20 +506,19 @@ namespace GpuLab
         public string Replay(List<ScanPoint> plan, bool resolveCrash)
         {
             if (!File.Exists(Path)) return null;
-            string[] lines;
-            using (var fs = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-            using (var sr = new StreamReader(fs, Encoding.UTF8))
-                lines = sr.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+            string[] lines = JournalFile.ReadCompleteLines(Path);
             string pendingKind = null; int pmv = 0, pmhz = 0;
             foreach (string raw in lines)
             {
                 string[] f = raw.Split(' ');
-                if (f.Length < 5) continue;   // also drops a half-written last line
+                if (f.Length < 5) continue;
                 string kind = f[2]; int mv, mhz, live = 0;
                 if (!Inv.TryInt(f[3], out mv) || !Inv.TryInt(f[4], out mhz)) continue;
                 if (kind == "RESET") { foreach (ScanPoint q in plan) q.Clear(); pendingKind = null; continue; }
                 if (kind == "WARMUP") continue;   // written inside a step when the loads reopen: the step is still open
-                if (f.Length >= 7 && f[5] == "live") Inv.TryInt(f[6], out live);
+                if (mv <= 0 || mhz < 0) continue;
+                // The voltage the step really ran at becomes a proof's voltage: only a plausible one counts (audit F-01).
+                if (f.Length >= 7 && f[5] == "live" && (!Inv.TryInt(f[6], out live) || live < MinLiveMv || live > MaxLiveMv)) live = 0;
                 if (kind == "TEST" || kind == "CONFIRM" || kind == "COLD") { pendingKind = kind; pmv = mv; pmhz = mhz; } else pendingKind = null;
                 ScanPoint sp = plan.FirstOrDefault(p => p.VoltageMv == mv);
                 if (sp != null) Search.Apply(sp, kind, mhz, live);
@@ -550,6 +533,75 @@ namespace GpuLab
         }
 
         public bool HasEntries { get { return File.Exists(Path) && new FileInfo(Path).Length > 0; } }
+
+        /// <summary>Range a "live" voltage must be in to be used (any RTX core voltage is well inside it).</summary>
+        public const int MinLiveMv = 400, MaxLiveMv = 1500;
+    }
+
+    /// <summary>
+    /// The journals' file access (scan and memory). Every entry ends in a line break and is flushed before the step runs, so
+    /// a last line without one was cut off by a crash mid-write: it counts for nothing (a cut "PASS 850 2700 live 885" must
+    /// not become "live 8", a cut "TEST 850 2700" not a FAIL at 27 MHz) (audit F-01). Reading ignores it; the next entry
+    /// first moves it to "&lt;journal&gt;.cut.txt" (kept, never deleted), so it can't turn into a whole line later.
+    /// </summary>
+    internal static class JournalFile
+    {
+        public static string[] ReadCompleteLines(string path)
+        {
+            string text;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            using (var sr = new StreamReader(fs, Encoding.UTF8))
+                text = sr.ReadToEnd();
+            int end = text.LastIndexOf('\n');
+            text = end < 0 ? "" : text.Substring(0, end + 1);
+            return text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        public static void Append(string path, byte[] entry)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    // Another program (antivirus, backup, a second lab window) may have the file open for a moment.
+                    using (var fs = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite))
+                    {
+                        if (fs.Length > 0)
+                        {
+                            fs.Seek(-1, SeekOrigin.End);
+                            if (fs.ReadByte() != '\n') SetCutAside(fs, path);
+                        }
+                        fs.Seek(0, SeekOrigin.End);
+                        fs.Write(entry, 0, entry.Length);
+                        fs.Flush(true);   // through the OS cache: must survive a hard freeze
+                    }
+                    return;
+                }
+                catch (IOException) { if (attempt >= 20) throw; Thread.Sleep(100); }
+            }
+        }
+
+        /// <summary>Moves the cut-off last line out of the journal into "&lt;journal&gt;.cut.txt" and ends the journal at the
+        /// last whole line.</summary>
+        private static void SetCutAside(FileStream fs, string path)
+        {
+            int tail = (int)Math.Min(fs.Length, 64 * 1024);
+            byte[] buf = new byte[tail];
+            fs.Seek(fs.Length - tail, SeekOrigin.Begin);
+            int got = 0; while (got < tail) { int r = fs.Read(buf, got, tail - got); if (r <= 0) break; got += r; }
+            int nl = Array.LastIndexOf(buf, (byte)'\n', got - 1);
+            if (nl < 0 && tail < fs.Length) { fs.Seek(0, SeekOrigin.End); fs.Write(new byte[] { 13, 10 }, 0, 2); return; }   // no line break in the last 64 KB: not a cut line, just keep entries apart
+            long keep = fs.Length - tail + nl + 1;
+            byte[] cut = new byte[got - (nl + 1)];
+            Array.Copy(buf, nl + 1, cut, 0, cut.Length);
+            using (var side = new FileStream(path + ".cut.txt", FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+            {
+                byte[] head = Encoding.UTF8.GetBytes(string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss} cut off at the end of the journal: ", DateTime.Now));
+                side.Write(head, 0, head.Length); side.Write(cut, 0, cut.Length); side.Write(new byte[] { 13, 10 }, 0, 2);
+                side.Flush(true);
+            }
+            fs.SetLength(keep);
+        }
     }
 
     /// <summary>Whole numbers in the lab's files and arguments: always written with the invariant culture, so always read

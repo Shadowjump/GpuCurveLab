@@ -156,7 +156,10 @@ namespace GpuLab
             if (s.BaseGbps <= 0) return new KeyValuePair<string, int>("BASE", 0);
             int ceil, lo, hi;
             bool open = Open(s, driverMax, out ceil, out lo, out hi);
-            if (open && lo < ceil) return new KeyValuePair<string, int>("TEST", Math.Min(lo + CoarseMhz, ceil / FineMhz * FineMhz));
+            // Steps are whole FineMhz: with a driver maximum that isn't one (+1025), the climb ends at +1000, not at the
+            // maximum, or it would test +1000 again and again (audit F-09).
+            int top = ceil / FineMhz * FineMhz;
+            if (open && lo < top) return new KeyValuePair<string, int>("TEST", Math.Min(lo + CoarseMhz, top));
             if (!open && hi - lo > FineMhz)
             {
                 int mid = (lo + (hi - lo) / 2) / FineMhz * FineMhz;
@@ -244,7 +247,14 @@ namespace GpuLab
                 try { if (vt != null) vt.Dispose(); } catch { }
                 try { if (!DryRun && owned && touched) NvCurve.SetMemOffset(0); } catch { }
                 if (locked && !DryRun) { Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }
-                try { if (owned) _journal.Write("STOP", 0, 0, ""); } catch { }
+                // Closes a step this run left open (an error mid-step is no crash). Nothing open, e.g. the scan could not
+                // start: no line, or a PC that can't do memory OC gets a journal and "Start over" (audit F-10).
+                try
+                {
+                    bool open; lock (State) open = State.Pending != null;
+                    if (owned && open) { _journal.Write("STOP", 0, 0, ""); lock (State) MemJournal.Apply(State, "STOP", 0, 0); }
+                }
+                catch { }
                 try { if (nv != null) nv.Dispose(); } catch { }
                 if (owned) try { gate.ReleaseMutex(); } catch { }
                 if (gate != null) gate.Dispose();
@@ -294,7 +304,14 @@ namespace GpuLab
                     // Too hot: idle until it cools, then this step starts again (nothing counted)
                     if (memC >= MemPauseC) Say(string.Format("Memory at {0} °C: pausing until {1} °C…", memC, MemPauseC - 15));
                     else Say(string.Format("GPU at {0} °C: pausing until {1} °C…", s.TempC, resumeC));
-                    Func<bool> hotNow = () => nv.Read().TempC > resumeC || NvCurve.MemoryTempC() > MemPauseC - 15;
+                    // A failed read (0 °C) of the sensor that called the pause is no reading: it must not end the pause on
+                    // a hot GPU (audit F-08). The 10 minute limit still ends it.
+                    bool waitCore = s.TempC >= pauseC, waitMem = memC >= MemPauseC;
+                    Func<bool> hotNow = () =>
+                    {
+                        int tc = nv.Read().TempC, mc = NvCurve.MemoryTempC();
+                        return tc > resumeC || (waitCore && tc <= 0) || mc > MemPauseC - 15 || (waitMem && mc <= 0);
+                    };
                     // Let go of the clock pins while it cools (pinned at full speed it barely cools), at most 10 minutes;
                     // then pin again for the step (audit F-12).
                     if (!DryRun) { Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }
@@ -410,16 +427,7 @@ namespace GpuLab
         {
             string line = string.Format(CultureInfo.InvariantCulture, "{0:yyyy-MM-dd HH:mm:ss} {1} {2} {3:F1} {4}", DateTime.Now, kind, mhz, gbps, note ?? "");
             byte[] b = Encoding.UTF8.GetBytes(line.TrimEnd() + "\r\n");
-            lock (_gate)
-                for (int attempt = 0; ; attempt++)
-                {
-                    try
-                    {
-                        using (var fs = new FileStream(Path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) { fs.Write(b, 0, b.Length); fs.Flush(true); }
-                        return;
-                    }
-                    catch (IOException) { if (attempt >= 20) throw; Thread.Sleep(100); }
-                }
+            lock (_gate) JournalFile.Append(Path, b);
         }
 
         /// <summary>The board power a BASE / PASS / CONFIRMED / SLOW line carries in its note ("W=111.7").</summary>
@@ -486,10 +494,7 @@ namespace GpuLab
             {
                 s.Clear();
                 if (!File.Exists(Path)) return null;
-                string[] lines;
-                using (var fs = new FileStream(Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (var sr = new StreamReader(fs, Encoding.UTF8))
-                    lines = sr.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries);
+                string[] lines = JournalFile.ReadCompleteLines(Path);
                 foreach (string raw in lines)
                 {
                     string[] f = raw.Split(' ');

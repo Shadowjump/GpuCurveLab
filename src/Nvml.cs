@@ -171,9 +171,11 @@ namespace GpuLab
 
         public Nvml()
         {
+            bool inited = false;
             try
             {
                 if (nvmlInit_v2() != 0) return;
+                inited = true;
                 Identity = "";
                 uint n; Count = nvmlDeviceGetCount_v2(out n) == 0 ? (int)n : 1;
                 if (nvmlDeviceGetHandleByIndex_v2(0, out _dev) != 0) { try { nvmlShutdown(); } catch { } return; }   // init succeeded: undo it (N-12)
@@ -185,7 +187,7 @@ namespace GpuLab
                 Ok = true;
             }
             catch (DllNotFoundException) { }
-            catch (EntryPointNotFoundException) { }
+            catch (EntryPointNotFoundException) { if (inited && !Ok) try { nvmlShutdown(); } catch { } }   // init took: undo it (audit F-19)
         }
 
         public Sample Read()

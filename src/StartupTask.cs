@@ -94,7 +94,7 @@ namespace GpuLab
         /// (no admin) counts as "may exist".</summary>
         private static bool TaskFileExists()
         {
-            try { return File.Exists(Path.Combine(Path.Combine(Environment.SystemDirectory, "Tasks"), Name)) || !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
+            try { using (WindowsIdentity me = WindowsIdentity.GetCurrent()) return File.Exists(Path.Combine(Path.Combine(Environment.SystemDirectory, "Tasks"), Name)) || !new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator); }
             catch { return true; }
         }
 
@@ -111,7 +111,7 @@ namespace GpuLab
             string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
-                File.WriteAllText(tmp, BuildXml(ExePath, WindowsIdentity.GetCurrent().User.Value), Encoding.Unicode);
+                using (WindowsIdentity me = WindowsIdentity.GetCurrent()) File.WriteAllText(tmp, BuildXml(ExePath, me.User.Value), Encoding.Unicode);
                 string o;
                 if (Run("/Create /TN \"" + Name + "\" /XML \"" + tmp + "\" /F", out o) != 0) { error = o.Trim(); return false; }
                 return true;

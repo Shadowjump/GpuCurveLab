@@ -10,7 +10,7 @@ it proved stable. One small exe, nothing to install, free and open source (GPL-3
 power for the same speed (the app's estimate).*
 
 It opens in the **Simple** view: three steps and three results to pick from. **Advanced** (top right) is the full lab:
-the chart, the tables, the manual flat curve, power limit, the point editor and memory overclock.
+the chart, the tables, the manual flat curve, power limit, the point editor and memory overclock (beta).
 
 - **Who it's for:** gaming laptops with an NVIDIA RTX GPU (MSI, ASUS, Lenovo, Dell, HP, Razer, Acer, …). On a laptop
   the GPU's power limit is set by the firmware and can't be raised, so the voltage is the one lever left: less
@@ -47,7 +47,7 @@ something goes wrong.
 
 1. **Laptop:** plug it in, use the most powerful mode your laptop has (e.g. Performance / Extreme), and make sure
    the NVIDIA GPU is the one that draws (discrete / dGPU mode, or set `GpuCurveLab.exe` to the NVIDIA GPU in
-   Windows *Settings → Display → Graphics*).
+   Windows *Settings → System → Display → Graphics*).
 2. **Reset other GPU tuning tools to stock** (Afterburner, the NVIDIA app's auto-tuning, M-Helper's GPU offsets):
    see [Using it with other GPU tools](#using-it-with-other-gpu-tools).
 3. Step 1, **Profile my GPU** (about 6 minutes, hands off).
@@ -160,7 +160,7 @@ Other tools may read (never write): `gpu-curve.txt` with `mv` > 0 means a lab cu
 
 ## Reporting a problem
 
-Press **GPU info…** in the app and [open an issue](../../issues) with that file attached. It holds the GPU, driver
+Press **GPU info…** in the app (Advanced view) and [open an issue](../../issues) with that file attached. It holds the GPU, driver
 and curve, no personal data. Say what you pressed and what happened.
 
 ## Build from source

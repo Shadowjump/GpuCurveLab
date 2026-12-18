@@ -39,12 +39,12 @@ namespace GpuLab
                 string old = File.Exists(idFile) ? File.ReadAllText(idFile).Trim() : "";
                 if (old == id) return null;
                 string moved = null;
+                var done = new System.Collections.Generic.List<string>();   // files moved aside
                 if (old.Length > 0)
                 {
                     string keep = Path.Combine(dir, "previous-gpu-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture));
                     // All or nothing (audit N-11): a file that stays locked puts back the ones already moved and leaves
                     // gpu-id.txt as it was, so the next start tries again instead of splitting the data in two.
-                    var done = new System.Collections.Generic.List<string>();
                     try
                     {
                         foreach (string f in PerGpuFiles)
@@ -76,6 +76,9 @@ namespace GpuLab
                     }
                 }
                 WriteAtomic(idFile, id);
+                // The reapply tick box IS the scheduled task: with the saved curve set aside it shows unticked, so the task
+                // goes too (it would only skip "another GPU" at every logon and wake) (audit F-14).
+                if (done.Contains("gpu-curve.txt")) try { StartupTask.Remove(); } catch { }
                 return moved == null ? null : "A different GPU is installed now, so the earlier profile, scan results and saved curve were set aside (" + moved + "). Profile this GPU to start.";
             }
             catch { return null; }

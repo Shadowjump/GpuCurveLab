@@ -55,6 +55,7 @@ namespace GpuLab
         private static readonly object Gate = new object();
         private static IntPtr _gpu;
         private static bool _inited;
+        private static int _initTick;
         public static string LastError = "";
 
         private static T Fn<T>(uint id) where T : class
@@ -68,8 +69,11 @@ namespace GpuLab
         {
             lock (Gate)
             {
-                if (_inited) return _gpu != IntPtr.Zero;
-                _inited = true;
+                if (_gpu != IntPtr.Zero) return true;
+                // A failed start (dGPU asleep, driver resetting) is tried again, at most every 5 s, instead of for the rest
+                // of the run: Re-read then works once the GPU is back (audit F-12).
+                if (_inited && unchecked(Environment.TickCount - _initTick) < 5000) return false;
+                _inited = true; _initTick = Environment.TickCount;
                 try
                 {
                     int r = Fn<D_Init>(ID_Initialize)();
@@ -331,7 +335,8 @@ namespace GpuLab
                             baseMhz = (maxK > 0 ? maxK : Marshal.ReadInt32(b, cb + 24)) / 1000;
                             bool editable = (Marshal.ReadInt32(b, 4) & 1) != 0 && (Marshal.ReadInt32(b, pb + 4) & 1) != 0 && (Marshal.ReadInt32(b, cb + 8) & 1) != 0;
                             if (!editable) { LastError = "memory clock is locked on this GPU"; return false; }
-                            return maxMhz > 0;
+                            if (maxMhz <= 0) { LastError = "memory clock cannot be raised on this GPU"; return false; }   // audit F-18
+                            return true;
                         }
                     }
                     LastError = "no P0 memory clock"; return false;
@@ -392,7 +397,11 @@ namespace GpuLab
             if (same()) return true;
             var offsets = keep.ToDictionary(p => p.Slot, p => p.OffsetMhz);
             if (WriteOffsets(offsets, true) && same()) return true;
-            LastError = "the memory clock was changed, but the GPU curve could not be put back (it is stock now)" + (LastError.Length > 0 ? ": " + LastError : " (read-back mismatch)");
+            string why = LastError.Length > 0 ? ": " + LastError : " (read-back mismatch)";
+            // A write that half took leaves a curve nobody tested: stock is the safe state, and what the message says
+            // (audit F-03).
+            bool stock = ResetToStock();
+            LastError = "the memory clock was changed, but the GPU curve could not be put back (" + (stock ? "it is stock now" : "and could not be set to stock either: press Reset to stock") + ")" + why;
             return false;
         }
 

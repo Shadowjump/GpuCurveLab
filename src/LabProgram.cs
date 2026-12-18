@@ -92,7 +92,7 @@ namespace GpuLab
                             else say("power limit: NOT set (" + perr + ")");
                         }
                     }
-                    bool needCore = false, needMem = false;
+                    bool needCore = false, needMem = false; int memBefore = 0;
                     if (c.Mv > 0)
                     {
                         List<CurvePoint> cur = NvCurve.Read();
@@ -105,7 +105,7 @@ namespace GpuLab
                         int mo, mmin, mmax, mbase;
                         if (!NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase)) say("memory: not adjustable now (" + NvCurve.LastError + "), skipped");
                         else if (mo == c.MemMhz) say("memory: already " + c.MemMhz.ToString("+0;-0") + " MHz");
-                        else needMem = true;
+                        else { needMem = true; memBefore = mo; }
                     }
                     if (!needCore && !needMem) return 0;
                     c.Pending = true;
@@ -116,7 +116,14 @@ namespace GpuLab
                     if (needMem)
                     {
                         if (NvCurve.SetMemOffset(c.MemMhz)) { any = memSet = true; say("memory: set to " + c.MemMhz.ToString("+0;-0") + " MHz"); }
-                        else say("memory NOT set: " + NvCurve.LastError);
+                        else
+                        {
+                            say("memory NOT set: " + NvCurve.LastError);
+                            // A failed call can still have changed the memory clock (it took, but the curve could not be put
+                            // back): then the crash guard below must stay up like for a success (audit F-03).
+                            int mo1, mn1, mx1, mb1;
+                            if (NvCurve.MemOffset(out mo1, out mn1, out mx1, out mb1) && mo1 != memBefore) { any = memSet = true; say("memory: it is at " + mo1.ToString("+0;-0") + " MHz now"); }
+                        }
                     }
                     if (needCore)
                     {

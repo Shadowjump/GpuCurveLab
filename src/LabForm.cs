@@ -209,6 +209,7 @@ namespace GpuLab
                 Microsoft.Win32.SystemEvents.PowerModeChanged -= onPower;
                 Microsoft.Win32.SystemEvents.SessionEnding -= onEnd;
                 _tray.Dispose();
+                if (_updHide != null) { _updHide.Stop(); _updHide.Dispose(); _updHide = null; }   // audit F-19
             };
             FormClosing += delegate
             {
@@ -306,6 +307,13 @@ namespace GpuLab
                 {
                     _chkBusy = true; _chkAuto.Checked = !_chkAuto.Checked; _chkBusy = false;
                     Blocked();
+                    return;
+                }
+                // Nor during a profile or scan: the task and the saved curve change when the GPU is idle (audit F-06)
+                if (LabBusy)
+                {
+                    _chkBusy = true; _chkAuto.Checked = !_chkAuto.Checked; _chkBusy = false;
+                    MessageBox.Show(this, "Wait until the profile / scan has finished.", "Reapply at startup / wake");
                     return;
                 }
                 if (_chkAuto.Checked)
@@ -484,9 +492,10 @@ namespace GpuLab
                         {
                             MinimumSize = new Size(MinimumSize.Width, Math.Min(MinimumSize.Height, _advMin.Height));
                             if (WindowState == FormWindowState.Normal) ClientSize = new Size(ClientSize.Width, ClientSize.Height + push);   // its Resize fits the cards
-                            else BeginInvoke((Action)FitToWindow);
+                            else Ui(FitToWindow);   // guarded: the window may be closing (audit F-05)
                             MinimumSize = _advMin;
                         }
+                        else Ui(delegate { if (_advanced) MinimumSize = _advMin; });   // after FitToWindow: the minimum follows too (audit F-05)
                     }
                 }
             }
@@ -616,9 +625,12 @@ namespace GpuLab
         {
             foreach (ListView lv in new[] { _lvScan, _lvPhases })
             {
-                if (lv.Items.Count == 0) continue;
+                if (lv.Items.Count == 0) { if (lv.Scrollable) lv.Scrollable = false; continue; }
+                // Measured from the top visible row (= under the header): row 0's Top goes negative once the list is
+                // scrolled down, which used to drop the scroll bar and leave the bottom rows unreachable (audit F-04).
                 Rectangle first = lv.Items[0].Bounds;
-                bool need = first.Top + first.Height * lv.Items.Count > lv.ClientSize.Height;
+                int top = lv.TopItem != null ? lv.TopItem.Bounds.Top : first.Top;
+                bool need = top + first.Height * lv.Items.Count > lv.ClientSize.Height;
                 if (need != lv.Scrollable) { lv.Scrollable = need; lv.Columns[lv.Columns.Count - 1].Width = -2; }
             }
         }
@@ -643,6 +655,8 @@ namespace GpuLab
             bool buttons = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible;
             int bottom = buttons ? _btnUseSame.Top - 6 : _cardScan.ClientSize.Height - 8;
             _lblReco.Height = Math.Max(20, bottom - _lblReco.Top);
+            // and across to the card's right margin: the card grows with the window, the text uses it (audit F-05)
+            if (_lblProfNote != null) _lblReco.Width = Math.Max(40, _cardScan.ClientSize.Width - _lblReco.Left - _lblProfNote.Left);
         }
 
         private static void FitHeight(Label l, Control card)
@@ -793,7 +807,7 @@ namespace GpuLab
 
         private void ShowUpdCard(Color stripe, string title, string text)
         {
-            if (_updHide != null) { _updHide.Stop(); _updHide = null; }
+            if (_updHide != null) { _updHide.Stop(); _updHide.Dispose(); _updHide = null; }
             _updStripe.BackColor = stripe; _updTitle.Text = title; _updText.Text = text; _updText.ForeColor = Dim;
             _updTrack.Visible = false; _updClose.Visible = true;
             _updOn = true; PlaceUpdCard();
@@ -1304,6 +1318,7 @@ namespace GpuLab
         private void RestartScan()
         {
             if (_scan != null && _scan.Running) return;
+            if (_phaseIdx >= 0) return;   // not during a profile either (audit F-06)
             if (ScanLock.HeldElsewhere()) return;
             if (Blocked()) return;
             if (!_journal.HasEntries) return;
@@ -1420,7 +1435,8 @@ namespace GpuLab
                 // The applied suggestion's button turns green and says so (a check mark in the text was too easy to miss).
                 SavedCurve on = AppliedLabCurve();
                 MarkUse(_btnUseSame, "same speed", same, on); MarkUse(_btnUseBest, "best efficiency", best, on); MarkUse(_btnUseMax, "max OC", max, on);
-                int g = _btnUseBest.Left - _btnUseSame.Right; if (g < 4) g = 8;   // keep the spacing when a label got longer
+                // Relayout's spacing: measuring the old gap after MarkUse changed a width grew it with every shorter label (audit F-05)
+                int g = Math.Max(6, _btnProfile.Height / 4);
                 _btnUseBest.Left = _btnUseSame.Right + g; _btnUseMax.Left = _btnUseBest.Right + g; _chkAuto2.Left = _btnUseMax.Right + g * 2; FitAuto2();
             }
             FitReco();

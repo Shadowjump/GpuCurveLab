@@ -232,7 +232,7 @@ namespace GpuLab
                 {
                     // columns over the scaled width (AutoScale moves and sizes the controls, not the column widths)
                     // (ClientSize already leaves out the scroll bar; the last column takes the rest, or the header shows a white gap)
-                    int[] share = { 16, 16, 20, 20 }; int cw = lv.ClientSize.Width, used = 0;
+                    int[] share = { 13, 13, 20, 17 }; int cw = lv.ClientSize.Width, used = 0;   // "Yours" gets the rest (37 %): "2565  (capped above)" fits at 125 % (audit F-17)
                     for (int i = 0; i < share.Length; i++) { lv.Columns[i].Width = cw * share[i] / 100; used += lv.Columns[i].Width; }
                     lv.Columns[share.Length].Width = Math.Max(60, cw - used);
                     num0 = num.Left;   // scaled by now

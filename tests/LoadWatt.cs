@@ -14,6 +14,8 @@ namespace GpuLab
             string mode = a[0]; int secs = int.Parse(a[1]);
             if (a.Length > 5) { GlLoadForm.Shells = int.Parse(a[2]); GlLoadForm.FixedMix = new LoadMix { Tex = int.Parse(a[3]), Math = int.Parse(a[4]) }; GlLoadForm.TexSize = int.Parse(a[5]); }
             var nv = new Nvml(); CudaLoad c = null; GlLoad g = null;
+            if (mode == "tune" && GlLoad.UseFlat) { Console.WriteLine("tune: this is a laptop GPU, the flat load has no mixes to tune"); return 1; }
+            if (a.Length > 5 && GlLoad.UseFlat) Console.WriteLine("note: laptop GPU, the flat load ignores the mix arguments");
             if (mode == "tune")
             {
                 g = new GlLoad("LoadWatt"); g.Intensity = 1;

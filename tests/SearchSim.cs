@@ -144,7 +144,8 @@ static class Sim {
         Console.WriteLine("curve-shape failures " + (bad - bad0));
     }
 
-    // Cold check at the end of the scan: journal kinds COLD (opens like a TEST), COLDOK / COLDNA (done), FAIL (reopen).
+    // Cold check at the end of the scan: journal kinds COLD (opens like a TEST), COLDOK / COLDNR (done), COLDNA (an old
+    // warm-goal result: due once more), FAIL (reopen).
     static void Cold(string dir) {
         int bad0 = bad; const int mv = 900, stock = 2400;
         string jp = Path.Combine(dir, "scan-journal.txt");
@@ -215,6 +216,65 @@ static class Sim {
     // fails 'confDrop' MHz below the edge (a longer run finds what a short one missed).
     static string MemDump(MemState s) { return s.BaseGbps.ToString("F1") + "/" + s.PassMhz + "/" + s.FailMhz + "/" + s.SlowMhz + "/" + s.LimitMhz + "/" + s.ConfirmedMhz + "/" + s.Done + "/" + string.Join(",", s.Result.Select(kv => kv.Key + kv.Value).ToArray()) + "/s:" + string.Join(",", s.SessionGbps.Select(kv => kv.Key + "=" + kv.Value.ToString("F1")).ToArray()); }
     static int memCoarse, memFine;
+    // Crash mid-write: a journal's last line without its line break is cut off and must count for nothing (audit F-01).
+    static void Truncated(string dir) {
+        int bad0 = bad; const int mv = 900, stock = 2400;
+        string jp = Path.Combine(dir, "scan-journal.txt");
+        Func<Journal> fresh = () => { if (File.Exists(jp)) File.Delete(jp); return new Journal(dir, false); };
+        Func<Journal, bool, ScanPoint> replay = (jj, crash) => { var rp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock }; jj.Replay(new List<ScanPoint> { rp }, crash); return rp; };
+        Action<string> cut = t => File.AppendAllText(jp, t);   // no line break: what a freeze mid-write leaves
+        // 1: a cut "PASS ... live 885" after a CONFIRM must not become a proof at 8 mV
+        { Journal j = fresh(); var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          Run(sp, 300, stock + 150, 0, stock + 150, 0, j, "trunc1", false);
+          j.Write("CONFIRM", mv, stock + 15, "");
+          cut("2026-12-18 01:14:55 PASS " + mv + " " + (stock + 15) + " live 8");
+          ScanPoint r = replay(j, false);
+          if (r.Proofs.Any(q => q.Mv < Journal.MinLiveMv)) Fail("trunc1: cut line made a proof " + Dump(r));
+          // the next entry goes on its own line: the cut text stays apart and still counts for nothing
+          j.Write("STOP", mv, stock + 15, "");
+          string[] lines = File.ReadAllLines(jp);
+          if (lines.Any(l => l.Contains("live 8"))) Fail("trunc1: cut text still in the journal");
+          if (!File.Exists(jp + ".cut.txt") || !File.ReadAllText(jp + ".cut.txt").Contains("live 8")) Fail("trunc1: cut text not kept aside");
+          if (!lines[lines.Length - 1].Contains(" STOP ") || !lines[lines.Length - 1].StartsWith("20")) Fail("trunc1: next entry glued: " + lines[lines.Length - 1]);
+          r = replay(j, false);
+          // the same journal without the cut text gives the same state
+          string sub = Path.Combine(dir, "clean"); Directory.CreateDirectory(sub);
+          File.WriteAllLines(Path.Combine(sub, "scan-journal.txt"), lines.Where(l => !l.Contains("live 8")).ToArray());
+          string want = Dump(replay(new Journal(sub, false), false));
+          if (Dump(r) != want) Fail("trunc1: replay " + Dump(r) + " vs " + want); }
+        // 2: a cut "TEST 900 27" is no open step: restart must not write FAIL 27
+        { Journal j = fresh(); var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          Run(sp, 300, stock + 150, 0, stock + 150, 0, j, "trunc2", false);
+          string want = Dump(sp);
+          cut("2026-12-18 01:14:55 TEST " + mv + " 27");
+          var rp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          string msg = j.Replay(new List<ScanPoint> { rp }, true);
+          if (msg != null || rp.FailMhz == 27 || Dump(rp) != want) Fail("trunc2: cut TEST counted: " + msg + " " + Dump(rp)); }
+        // 3: a whole line with an impossible live voltage keeps the proof at the step's own voltage
+        { Journal j = fresh();
+          j.Write("CONFIRM", mv, stock, ""); j.Write("PASS", mv, stock, "live 8");
+          ScanPoint r = replay(j, false);
+          if (r.Proofs.Count != 1 || r.Proofs[0].Mv != mv) Fail("trunc3: live 8 used " + Dump(r)); }
+        // 4: the memory journal ignores a cut last line too
+        { string mp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(mp)) File.Delete(mp);
+          var mj = new MemJournal(dir, false);
+          mj.Write("BASE", 0, 500.0, ""); mj.Write("TEST", 200, 0, ""); mj.Write("PASS", 200, 505.0, "");
+          File.AppendAllText(mp, "2026-12-18 01:14:55 TEST 4");
+          var ms = new MemState(); string msg = mj.Replay(ms, true);
+          if (msg != null || ms.FailMhz != 0 || ms.PassMhz != 200) Fail("trunc4: cut memory line counted: " + msg + " " + MemDump(ms)); }
+        // 5: a driver maximum off the 50 MHz grid ends the climb (it used to test +1000 again and again) (audit F-09)
+        { var st = new MemState(); st.BaseGbps = 500; int steps = 0;
+          while (true) {
+              var n = MemScan.Next(st, 1025);
+              if (n.Key == "DONE") break;
+              if (++steps > 40) { Fail("trunc5: memory scan with max +1025 does not end"); break; }
+              if (n.Value > 1025) Fail("trunc5: tested " + n.Value);
+              MemJournal.Apply(st, n.Key == "CONFIRM" ? "CONFIRMED" : "PASS", n.Value, 500 + n.Value / 100.0);
+          }
+          if (st.PassMhz != 1000 || st.ConfirmedMhz <= 0) Fail("trunc5: climb " + MemDump(st)); }
+        Console.WriteLine("truncated-line failures " + (bad - bad0));
+    }
+
     static void MemSim(string dir) {
         int bad0 = bad, runs = 0; const int driverMax = 3000; memCoarse = memFine = 0;
         foreach (int edge in new[] { 30, 120, 450, 990, 1370, 2210, 2980, 3500 })
@@ -317,7 +377,6 @@ static class Sim {
         foreach (int stock in new[] { 2010, 2467 })   // on a clock bin, and off one (real curves have both)
         {
         int[] ceils = { 0, 150, 300, 450, 600, 1000 };
-        var rnd = new Random(7);
         foreach (int ceil in ceils)
             for (int edgeOff = -400; edgeOff <= 1100; edgeOff += 35)
                 foreach (int limOff in new[] { 0, 90, 320, 700 })
@@ -365,6 +424,7 @@ static class Sim {
         }
         CurveShape(dir);
         Cold(dir);
+        Truncated(dir);
         MemSim(dir);
         Console.WriteLine(bad == 0 ? "ALL OK" : "FAILED " + bad);
         return bad == 0 ? 0 : 1;

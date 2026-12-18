@@ -170,7 +170,7 @@ namespace GpuLab
         {
             int i = Array.IndexOf(args, "--waitpid"); int pid;
             if (i >= 0 && i + 1 < args.Length && Inv.TryInt(args[i + 1], out pid))
-                try { Process.GetProcessById(pid).WaitForExit(20000); } catch { }   // already gone: fine
+                try { using (Process old = Process.GetProcessById(pid)) old.WaitForExit(20000); } catch { }   // already gone: fine
             try
             {
                 string exe = ExePath, dir = Path.GetDirectoryName(exe), name = Path.GetFileName(exe);

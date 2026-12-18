@@ -334,7 +334,9 @@ void main() {
                 {
                     Form f = UseFlat ? (Form)new FlatLoadForm() : new GlLoadForm();
                     f.Text = title;
-                    f.Shown += delegate { _ready.Set(); };
+                    // Close() before the window was up (the 15 s wait ran out) finds no handle to post to: close it here, or
+                    // a forgotten load window keeps the GPU at full load next to the new one (audit F-13).
+                    f.Shown += delegate { _ready.Set(); if (_closing && !f.IsDisposed) f.Close(); };
                     f.FormClosed += delegate { _closed = true; };
                     _form = f;
                     Application.Run(f);

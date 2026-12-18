@@ -57,7 +57,7 @@ namespace GpuLab
             ext("cuMemcpyDtoH").Invoke(null, new object[] { host, err, (UIntPtr)4 });
             Console.WriteLine("copied half, wrong seed: " + host[0] + " bad (want " + (n4 / 2) + ")");
             if (host[0] != n4 / 2) fails++;
-            IntPtr d; object[] pa = { IntPtr.Zero }; ext("cuCtxPopCurrent").Invoke(null, pa);
+            object[] pa = { IntPtr.Zero }; ext("cuCtxPopCurrent").Invoke(null, pa);
             v.Dispose();
 
             // --- 3D load: intensity 0 must stop drawing; full -> 0 -> full must not upset the flat load's tuned passes

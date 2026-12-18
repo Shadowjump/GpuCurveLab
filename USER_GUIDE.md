@@ -31,7 +31,8 @@ Lab finds your chip's limit by testing it, and only uses what it proved.
 
 The lab has two views, switched at the top right (it remembers your choice):
 
-- **Simple** (the default): live clock, temperature and power, then three steps: **1 Learn your GPU**, **2 Find your
+- **Simple** (the default): live clock, temperature, power and what limits the clock (**Limited by**; the temperature
+  tile also shows the memory temperature when the GPU reports it), then three steps: **1 Learn your GPU**, **2 Find your
   best settings**, **3 Choose a setting** (three result cards with **Apply**), plus **Reset to stock** and **Reapply at
   startup / wake**. **Settings** holds the scan options, the safety margin and the point editor switch. Important messages (a crash that was
   cleaned up, reapply switched off) and the update offer open as small windows here.
@@ -98,9 +99,9 @@ frame-rate cap and profile again.
   when you report a problem.
 - **Power limit** (only on cards that allow it, mostly desktops): percent of the card's default. Set it before
   profiling.
-- **Memory overclock (beta)…**: opens the memory window (see *Memory overclock* below). The label next to it shows the
+- **Memory overclock (beta)…**: opens the memory window (see *Memory overclock (beta)* below). The label next to it shows the
   memory setting now in the driver.
-- **Reapply at startup / wake**: puts your curve (and memory setting) back after every reboot and sleep. When the
+- **Reapply at startup / wake**: puts your curve (and memory setting and power limit) back after every reboot and sleep. When the
   scan has results this tick box sits next to the result buttons instead.
 
 ### 3. Auto-tuner
@@ -164,7 +165,7 @@ speed and result:
 The best offset is the lowest one within 0.5 % of the top speed; it's confirmed with a 5-minute run, and
 **Apply +X MHz** uses one 50 MHz step under it; to use a lower one instead, click any passed row at or under the best first. **Memory to stock** removes it. The scan takes 10–25 minutes; your
 curve runs at stock meanwhile and comes back when it ends or you stop it. Stop / crash / close: progress is kept,
-**Continue** carries on (a crash counts as errors at that step). On laptops faster memory takes a little of the power
+**Continue memory scan** carries on (a crash counts as errors at that step). On laptops faster memory takes a little of the power
 limit, so compare your FPS before and after.
 
 ## 4. During a scan
@@ -216,6 +217,6 @@ the same tested curve. Profile in the mode you game in.
 delete `GpuCurveLab.exe` and the folder `C:\ProgramData\GpuCurveLab`.
 
 **It says it can't read the curve.** Your GPU or driver doesn't expose it. Nothing was changed. Send the
-**GPU info…** report in an issue.
+**GPU info…** report (Advanced view) in an issue.
 
-**Something else went wrong.** [Open an issue](../../issues) with the **GPU info…** report attached and what you did.
+**Something else went wrong.** [Open an issue](../../issues) with the **GPU info…** report (Advanced view) attached and what you did.

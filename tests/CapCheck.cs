@@ -1,4 +1,4 @@
-﻿// Live check of the clock-cap path: CurveStore.Write with a flat clock more than 1000 MHz under the curve's top,
+﻿// Live check of the clock-cap path: CurveApply.Write with a flat clock more than 1000 MHz under the curve's top,
 // read back, then stock + no cap again. Compile with src, /main:GpuLab.CapCheck. Admin. Args: mv mhz
 using System;
 using System.Linq;
