@@ -685,6 +685,66 @@ static class Sim {
         Console.WriteLine("memory scenarios " + runs + ", failures " + (bad - bad0) + " (test steps: " + memCoarse + " short, " + memFine + " long)");
     }
 
+    /// <summary>RTX 5090 laptop report (0.3.8): rows above a proven clock searched down from it, at the lower row's voltage.</summary>
+    static void AboveProof(string dir) {
+        int bad0 = bad;
+        Func<List<ScanPoint>> fresh = () => new[] { new[] { 815, 2115 }, new[] { 840, 2220 }, new[] { 865, 2317 }, new[] { 890, 2407 }, new[] { 940, 2572 } }
+            .Select((v, i) => new ScanPoint { Slot = i, VoltageMv = v[0], StockMhz = v[1] }).ToList();
+        // limit / edge: 0 = none. Returns the tested clocks.
+        Func<List<ScanPoint>, ScanPoint, int, int, int, Journal, List<int>> search = (pl, sp, hint, limit, edge, j) => {
+            var tested = new List<int>(); sp.State = "testing";
+            for (int i = 0; i < 100; i++) {
+                int proven = Smart.ProvenBelow(pl, sp);
+                NextStep n = Search.Next(sp, hint, 300, 0, 60, 300, proven);
+                if (j != null) j.Write(n.Kind, sp.VoltageMv, n.Mhz, n.Note);
+                Search.Apply(sp, n.Kind, n.Mhz, 0);
+                if (n.Kind == "DONE" || n.Kind == "SKIP") return tested;
+                tested.Add(n.Mhz);
+                if (n.Mhz <= proven) Fail("proof: " + sp.VoltageMv + " mV tested " + n.Mhz + ", " + proven + " is proven lower");
+                if (n.Mhz > sp.StockMhz + 300) Fail("proof: above the ceiling");
+                string r = limit > 0 && n.Mhz >= limit ? "LIMIT" : edge > 0 && n.Mhz > edge ? "FAIL" : "PASS";
+                if (j != null) j.Write(r, sp.VoltageMv, n.Mhz, r == "PASS" ? "live " + sp.VoltageMv + " mV" : "");
+                Search.Apply(sp, r, n.Mhz, r == "PASS" ? sp.VoltageMv : 0);
+            }
+            Fail("proof: no convergence at " + sp.VoltageMv); return tested;
+        };
+        Action<ScanPoint, int, int> confirm = (sp, mhz, live) => { Search.Apply(sp, "CONFIRM", mhz, 0); Search.Apply(sp, "PASS", mhz, live); Search.Apply(sp, "DONE", mhz, 0); };
+        // nothing above the proof can be reached: a few steps, then "same as lower", and it survives a replay
+        {
+            string jp = Path.Combine(dir, "scan-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            var j = new Journal(dir, false); var pl = fresh(); confirm(pl[1], 2520, 850);
+            var t = search(pl, pl[2], 2520, 2530, 0, j);
+            if (t.Count == 0 || t.Count > 3 || pl[2].State != "limited" || pl[2].AsLowerMhz != 2520 || pl[2].ColdDue) Fail("proof: limit case " + string.Join(" ", t) + " " + Dump(pl[2]));
+            if (Smart.ProvenAt(pl, 865) != 2520 || Smart.ProofGone(pl, pl[2])) Fail("proof: limit case lost the proof");
+            var rp = fresh(); j.Replay(rp, false);
+            if (rp[2].State != "limited" || rp[2].AsLowerMhz != 2520) Fail("proof: replay " + Dump(rp[2]));
+            // the lower clock fails its cold check: this row is searched after all
+            Search.Apply(pl[1], "COLD", 2520, 0); Search.Apply(pl[1], "FAIL", 2520, 0);
+            if (!Smart.ProofGone(pl, pl[2])) Fail("proof: gone proof not noticed");
+            search(pl, pl[2], 0, 2530, 2475, null);
+            if (pl[2].State != "done" || pl[2].StableMhz != 2475) Fail("proof: search after a gone proof " + Dump(pl[2]));
+            if (Smart.ProofGone(pl, pl[2])) Fail("proof: still gone");
+        }
+        // every edge and limit: the best reachable clock is still found
+        foreach (int proven in new[] { 2160, 2325, 2520, 2610 }) foreach (int hint in new[] { proven, proven + 75 })
+            for (int edge = proven; edge <= proven + 300; edge += 15) foreach (bool lim in new[] { false, true }) {
+                var pl = fresh(); confirm(pl[0], proven, 815);
+                search(pl, pl[2], hint, lim ? edge + 15 : 0, lim ? 0 : edge, null);
+                int cap = (2317 + 300) / 15 * 15, want = Math.Max(proven, Math.Min(edge, cap));
+                int got = Smart.ProvenAt(pl, 865);
+                if (got != want) Fail("proof: " + proven + " hint " + hint + " edge " + edge + (lim ? " limit" : " fail") + " found " + got + ", want " + want);
+                if (want > proven && pl[2].State != "done" || want == proven && pl[2].State != "limited") Fail("proof: state " + Dump(pl[2]));
+            }
+        // below stock: a number only when stock really failed
+        {
+            var pl = fresh(); confirm(pl[1], 2520, 850); Search.Apply(pl[4], "LIMIT", 2565, 0);
+            if (Smart.StockFailed(pl, pl[4])) Fail("proof: a limit read as a failed stock clock");
+            Search.Apply(pl[4], "FAIL", 2565, 0);
+            if (!Smart.StockFailed(pl, pl[4])) Fail("proof: failed stock clock not seen");
+        }
+        Console.WriteLine("above-proof failures " + (bad - bad0));
+    }
+
     static int Main(string[] a) {
         // a[1] = one part of the suite (run.ps1 runs all of them at the same time, each in its own folder); none = everything
         string dir = a[0], part = a.Length > 1 ? a[1] : ""; const int mv = 900;
@@ -739,7 +799,7 @@ static class Sim {
                 }
         Console.WriteLine("ceiling-change failures " + (bad - bad0));
         }
-        if (part == "" || part == "rest") { CurveShape(dir); Cold(dir); Truncated(dir); Refute(dir); Issues(dir); }
+        if (part == "" || part == "rest") { CurveShape(dir); Cold(dir); Truncated(dir); Refute(dir); AboveProof(dir); Issues(dir); }
         if (part == "" || part.StartsWith("mem")) MemSim(dir, part == "" ? -1 : part[3] - '0');
         Console.WriteLine(bad == 0 ? (part == "" ? "ALL OK" : part + " OK") : "FAILED " + bad);
         return bad == 0 ? 0 : 1;

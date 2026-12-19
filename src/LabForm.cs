@@ -1293,7 +1293,7 @@ namespace GpuLab
             RecoverFromCrash(RebuildPlan());   // pick up anything the other lab window wrote meanwhile
             if (!_plan.Any(p => p.Scheduled)) { _lblScan.Text = "The curve has no points in the range the profile found, so there is nothing to scan. Profile again."; return; }
             Smart.Reopen(_plan, Ceiling);
-            int left = _plan.Count(p => p.Todo), cold = _plan.Count(p => p.ColdDue);
+            int left = _plan.Count(p => p.Todo || Smart.ProofGone(_plan, p)), cold = _plan.Count(p => p.ColdDue);
             if (left == 0 && cold == 0) { _lblScan.Text = "Every voltage in the range is already tested and cold-checked. Change the range, or Start over to scan again."; RefreshScanList(); return; }
             if (left == 0 && ask && !_dry && MessageBox.Show(this, string.Format("Cold-check the {0} voltages found so far? Takes about {1}–{2} minutes: the GPU cools down, then each found clock runs briefly on the cool GPU, where it really reaches that clock.\n\n" +
                 "A clock that fails is searched again lower (a short black screen is possible). The curve and the memory clock are stock when it ends.", cold, cold * 2, cold * 3), "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
@@ -1381,7 +1381,7 @@ namespace GpuLab
                 if (_numStep != null) { _numStep.Enabled = true; _numFrom.Enabled = _numTo.Enabled = _curve != null && _typicalMv > 0; }
                 // "left" also counts finished voltages that a raised ceiling gives room again (StartScan reopens them).
                 bool any = _plan.Any(p => p.State != "planned");
-                bool left = _plan.Any(p => p.Todo || p.ColdDue || Smart.HasRoom(p, Ceiling));
+                bool left = _plan.Any(p => p.Todo || p.ColdDue || Smart.ProofGone(_plan, p) || Smart.HasRoom(p, Ceiling));
                 _btnScan.Enabled = left; _btnScan.Text = any && left ? "Continue scan" : "Start scan";
             }
             string prog = ScanProgressText();
@@ -1420,7 +1420,7 @@ namespace GpuLab
                 // not counted any more. Said here, or the row reads "done" next to a lower clock or none (audit FB-01).
                 if (p.Finished && p.ProofList.Any(q => q.Mhz > proven && q.Mv <= p.VoltageMv && Smart.Refuted(_plan, q))) state = "voided: failed at a higher mV";
                 var it = new ListViewItem(new[] { p.VoltageMv + " mV", p.StockMhz.ToString(), p.Finished && proven > 0 ? proven.ToString() : p.PassMhz > 0 && !p.Finished ? "≥ " + p.PassMhz : "—",
-                    p.Finished && proven > 0 ? (proven - p.StockMhz).ToString("+0;-0;0") : "—", p.Finished && proven > 0 ? ((double)proven / p.VoltageMv).ToString("F2") : "—", state });
+                    p.Finished && proven > 0 && (proven >= p.StockMhz || Smart.StockFailed(_plan, p)) ? (proven - p.StockMhz).ToString("+0;-0;0") : "—", p.Finished && proven > 0 ? ((double)proven / p.VoltageMv).ToString("F2") : "—", state });
                 it.ForeColor = p.State == "done" ? Good : p.State == "failed" ? Accent : p.State == "limited" ? Dim : p.State == "testing" ? Warn : Txt;
                 _lvScan.Items.Add(it);
             }

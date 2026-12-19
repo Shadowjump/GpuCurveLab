@@ -141,6 +141,7 @@ The **table** has one row per tested voltage:
 | not tested: can't hold clocks this low | the driver refuses a clock cap on this GPU, so clocks that low can't be tested (not a failure) |
 | done | best clock found and confirmed with a 2-minute run (or the length you set) |
 | same as lower voltage | a higher voltage didn't give more clock, so it uses the lower one's result |
+| — under *Gain* | nothing above the stock clock was proven at this voltage (often the power limit). It doesn't mean stock is unstable there; a minus number is only shown when stock, or less, really failed |
 | X needs Y mV, as lower · X needs Y mV | the GPU ran X, but at the higher voltage Y: it doesn't count for this voltage |
 | voided: failed at a higher mV | this voltage's pass no longer counts: the same clock, or a lower one, failed at a higher voltage. More voltage never makes a clock less stable, so the failure wins. The row then shows what a lower voltage proved, or nothing; the recommendations already leave the voided pass out, so there is nothing you need to do |
 | cold check due | waiting for the cold check (also shown after *same as lower*) |

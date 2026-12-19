@@ -142,6 +142,7 @@ namespace GpuLab
                     {
                         if (_stop) break;
                         if (sp.State == "done") { hint = Math.Max(hint, sp.StableMhz); continue; }
+                        if (Smart.ProofGone(_plan, sp)) sp.State = "planned";
                         if (!sp.Todo) continue;
                         Current = sp; sp.State = "testing"; Changed_();
                         if (!SearchPoint(sp, hint)) break;   // stopped / aborted
@@ -201,7 +202,7 @@ namespace GpuLab
         {
             while (!_stop)
             {
-                NextStep n = Search.Next(sp, hint, _maxAbove, _minMhz, CoarseMhz, MaxBelowMhz);
+                NextStep n = Search.Next(sp, hint, _maxAbove, _minMhz, CoarseMhz, MaxBelowMhz, Smart.ProvenBelow(_plan, sp));
                 if (n.Kind == "DONE" || n.Kind == "SKIP") { Record(sp, n.Kind, n.Mhz, n.Note, 0); Changed_(); return true; }
                 StepResult r = Step(sp, n.Mhz, n.Kind == "CONFIRM" ? ConfirmSeconds : StepSeconds, n.Kind);
                 if (r == StepResult.Stopped || r == StepResult.Abort) return false;

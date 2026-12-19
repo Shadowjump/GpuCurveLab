@@ -88,6 +88,8 @@ namespace GpuLab
         /// The scan thread changes it while the UI thread draws it: change it only under lock (Proofs), read ProofList (audit N-03).
         public readonly List<Proof> Proofs = new List<Proof>();
         public Proof[] ProofList { get { lock (Proofs) return Proofs.ToArray(); } }
+        /// <summary>SKIP line's clock: nothing above this clock, proven at a lower voltage, ran here. 0 = skipped for another reason.</summary>
+        public int AsLowerMhz;
         public int LiveMv;                       // voltage the GPU really ran at in the best passing step
         public string Pending;                   // "TEST"/"CONFIRM" started, no result yet
         public string State = "planned";        // planned / testing / done / failed / limited
@@ -120,7 +122,7 @@ namespace GpuLab
         /// <summary>The voltage a result really holds for: the planned one, or the higher one the GPU ran at ("ran at X mV").</summary>
         public int ProvenMv { get { return Math.Max(VoltageMv, LiveMv); } }
         public double MhzPerMv { get { return StableMhz > 0 && VoltageMv > 0 ? (double)StableMhz / VoltageMv : 0; } }
-        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = HighMv = HighFromMhz = HighToMhz = 0; ColdReached = ColdWarm = false; Pending = StartedKind = null; lock (Proofs) Proofs.Clear(); State = "planned"; }
+        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = AsLowerMhz = HighMv = HighFromMhz = HighToMhz = 0; ColdReached = ColdWarm = false; Pending = StartedKind = null; lock (Proofs) Proofs.Clear(); State = "planned"; }
     }
 
     /// <summary>A clock that survived the long confirm run, at the voltage the GPU really ran it.</summary>
@@ -194,7 +196,8 @@ namespace GpuLab
         /// <param name="minMhz">lowest flat clock the driver's offset range can express, 0 = unknown</param>
         /// <param name="coarse">the climb's step (the user's, 60 at most)</param>
         /// <param name="maxBelow">how far below stock the search goes before it gives up on a voltage</param>
-        public static NextStep Next(ScanPoint sp, int hint, int maxAboveStock, int minMhz, int coarse = CoarseMhz, int maxBelow = MaxBelowStockMhz)
+        /// <param name="proven">clock proven at this voltage or lower by other rows (Smart.ProvenBelow), 0 = none: only clocks above it are tested</param>
+        public static NextStep Next(ScanPoint sp, int hint, int maxAboveStock, int minMhz, int coarse = CoarseMhz, int maxBelow = MaxBelowStockMhz, int proven = 0)
         {
             int lo = sp.PassMhz, hi = MinNz(sp.FailMhz, sp.LimitMhz);
             int floor = Math.Max(sp.StockMhz - maxBelow, minMhz);
@@ -203,6 +206,20 @@ namespace GpuLab
             // proves the ceiling, a fail up there says nothing about it.
             if (lo > ceil) lo = (ceil / FineMhz) * FineMhz;
             if (hi > ceil) hi = 0;
+            // A lower voltage already proved a clock at least as high as this row's own best. The points under this one are
+            // raised to it, so testing it (or less) again only runs the lower voltage a second time: on an RTX 5090 laptop the
+            // rows 865-940 mV all ran at 855 mV, missed the 2520 proven there by one bin and searched DOWN from it.
+            if (proven > 0 && lo <= proven && sp.FloorMv == 0)
+            {
+                int ceilBin = (ceil / FineMhz) * FineMhz, from = Math.Min(proven, ceilBin), over = from - sp.StockMhz;
+                int up = over >= CarefulAboveStockMhz ? FineMhz : over >= SlowAboveStockMhz ? Math.Min(coarse, SlowStepMhz) : coarse;
+                int f = hi == 0 ? Math.Min(Bin(Math.Max(sp.StockMhz, hint)), ceilBin) : Math.Min(Bin(hi - coarse), hi - FineMhz);
+                if (f <= from && hi == 0) f = Math.Min(Bin(from + up), ceilBin);
+                else if (f <= from && hi - from > FineMhz) f = Math.Min(Math.Max(Bin(from + (hi - from) / 2), from + FineMhz), Bin(from + up));
+                if (f > from && f >= minMhz && (hi == 0 || f < hi)) return Make("TEST", f, "");
+                return lo > 0 && sp.ConfirmedMhz == lo ? Make("DONE", lo, "confirmed")
+                                                       : Make("SKIP", proven, "nothing above the " + proven + " MHz a lower voltage already proved");
+            }
             if (lo == 0)
             {
                 int f = hi == 0 ? Bin(Math.Max(sp.StockMhz, hint)) : Bin(hi - coarse);
@@ -290,7 +307,7 @@ namespace GpuLab
                     if (mhz <= 0 && sp.Untried) { sp.Pending = null; break; }
                     sp.StableMhz = mhz; sp.State = mhz > 0 ? "done" : "failed"; sp.Pending = null; break;
                 case "SKIP":
-                    sp.StableMhz = 0; sp.State = "limited"; sp.Pending = null; break;
+                    sp.StableMhz = 0; sp.AsLowerMhz = mhz; sp.State = "limited"; sp.Pending = null; break;
                 default:   // STOP / PAUSE: the step did not finish and says nothing about stability
                     sp.Pending = null; if (kind != "PAUSE") sp.StartedKind = null; break;
             }
@@ -440,6 +457,31 @@ namespace GpuLab
                     foreach (Proof p in sp.ProofList)
                         if (p.Mv <= mv && p.Mhz > best && !Refuted(pts, p)) best = p.Mhz;
             return best;
+        }
+
+        /// <summary>ProvenAt this row's voltage, by the other rows only: what the row doesn't have to test again.</summary>
+        public static int ProvenBelow(List<ScanPoint> pts, ScanPoint row)
+        {
+            int best = 0;
+            foreach (ScanPoint sp in pts)
+                if (sp != row)
+                    foreach (Proof p in sp.ProofList)
+                        if (p.Mv <= row.VoltageMv && p.Mhz > best && !Refuted(pts, p)) best = p.Mhz;
+            return best;
+        }
+
+        /// <summary>The row was skipped because of a lower voltage's clock that no longer counts (it failed its cold check,
+        /// or later at a higher voltage): the row has to be searched after all.</summary>
+        public static bool ProofGone(List<ScanPoint> pts, ScanPoint row)
+        {
+            return row.Scheduled && row.State == "limited" && row.AsLowerMhz > 0 && ProvenBelow(pts, row) < row.AsLowerMhz;
+        }
+
+        /// <summary>Stock itself, or less, failed at this voltage or a higher one. Without that a proven clock under stock says
+        /// only that nothing better was proven here (power limit, or the row's test ran at a higher voltage).</summary>
+        public static bool StockFailed(List<ScanPoint> pts, ScanPoint row)
+        {
+            return pts.Any(q => q.FailMhz > 0 && q.FailMhz <= row.StockMhz && q.VoltageMv >= row.VoltageMv);
         }
 
         /// <summary>
