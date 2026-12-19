@@ -73,7 +73,9 @@ Watts and clock are the honest numbers.
 **Profile my GPU** (*Profile again* in the Simple view once there is a profile) runs the app's own 3D load in a window for about 6 minutes: idle, light, medium, full. The table
 shows the clock, voltage, power and temperature at each level and what held the GPU back. The **Full** row is your
 *usual full load*: the scan is planned around it. Run the profile again if you change the laptop's power mode, the
-power limit or the cooling (e.g. a cooling pad).
+power limit or the cooling (e.g. a cooling pad). Scan results are filed under the voltages planned from that usual
+voltage, so after a profile that lands a few mV away the list can start empty: nothing is deleted, and the profile
+before it is kept as `profile.prev.txt` in the data folder.
 
 **Busy** is how much of the time the GPU was working. The full step has to keep it busy: on laptops the load raises
 its own work per frame until the GPU is at least 95 % busy. If the full step still ends with the GPU half idle (under
@@ -128,6 +130,7 @@ The **table** has one row per tested voltage:
 | done | best clock found and confirmed with a 2-minute run |
 | same as lower voltage | a higher voltage didn't give more clock, so it uses the lower one's result |
 | as lower · X needs Y mV | the next clock up only ran at a higher voltage than this one |
+| voided: failed at a higher mV | this voltage's pass no longer counts: the same clock, or a lower one, failed at a higher voltage. More voltage never makes a clock less stable, so the failure wins. **Start over** tests it again |
 | cold check due | waiting for the cold check (also shown after *same as lower*) |
 | cold ✓ | passed the cold check |
 | cold: not reached | even cool, the GPU didn't stay at the clock long enough to judge (not a failure) |
@@ -190,7 +193,8 @@ is the problem, turn on the **Point editor** and lower that point.
 
 When you're happy, tick **Reapply at startup / wake**. It creates a Windows scheduled task named
 `GpuCurveLab Reapply`. If the PC ever crashes within 60 seconds of a reapply, the reapply switches itself off and you
-start with a stock GPU.
+start with a stock GPU. If the app was closed by force in the middle of a scan, the next reapply first puts the curve
+the scan left behind back to stock.
 
 ## 6. Questions
 

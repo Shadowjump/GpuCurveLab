@@ -62,7 +62,26 @@ namespace GpuLab
                 {
                     SavedCurve c = CurveStore.Load();
                     int plMw = PowerStore.LoadMw();
-                    if (!c.Auto || (c.Mv <= 0 && plMw <= 0 && c.MemMhz == 0)) return 0;
+                    if (!c.Auto) return 0;
+                    // A journal step with no result that no earlier reapply dealt with (see "cut off" below; audit FB-03).
+                    string coreOpen = null, memOpen = null; bool coreNew = false, memNew = false;
+                    string seenFile = Path.Combine(LabPaths.Dir, "reapply-seen.txt");
+                    try
+                    {
+                        string seen = File.Exists(seenFile) ? File.ReadAllText(seenFile) : "";
+                        coreOpen = new Journal(LabPaths.Dir, false).OpenStep(); memOpen = new MemJournal(LabPaths.Dir, false).OpenStep();
+                        coreNew = coreOpen != null && !seen.Contains("scan " + coreOpen + "\n");
+                        memNew = memOpen != null && !seen.Contains("memory " + memOpen + "\n");
+                    }
+                    catch { coreNew = memNew = false; }
+                    if (c.Mv <= 0 && plMw <= 0 && c.MemMhz == 0 && !coreNew && !memNew) return 0;
+                    if (c.Pending && GuardSignal.HeldElsewhere())
+                    {
+                        // The marker is the open lab window's own: it applied something less than 60 s ago and is alive.
+                        // Read as a crash, this switched reapply off after a wake or logon with nothing wrong (audit FB-02).
+                        say("the lab window applied a curve or memory clock less than " + CurveStore.GuardSeconds + " s ago (its own guard): skipped");
+                        return 0;
+                    }
                     if (c.Pending)
                     {
                         c.Auto = false; c.Pending = false;
@@ -72,7 +91,7 @@ namespace GpuLab
                         // Off means off: the task goes too, or it keeps starting (and exiting) at every logon and wake (audit N-06).
                         // Ticking "Reapply at startup / wake" again installs it again.
                         try { StartupTask.Remove(); } catch { }
-                        say("GUARD: " + c.Note + " Reapply switched off, task removed, curve left stock.");
+                        say("GUARD: " + c.Note + " Reapply switched off, task removed, nothing applied.");
                         return 3;
                     }
                     if (ScanLock.HeldElsewhere()) { say("a scan is running: skipped"); return 0; }
@@ -92,6 +111,31 @@ namespace GpuLab
                             else say("power limit: NOT set (" + perr + ")");
                         }
                     }
+                    // A scan that died with the lab (process ended, logoff) leaves the clock it was testing on the GPU, and
+                    // only the lab window put it back: until then every wake found "a curve is already applied" and games
+                    // ran an untested clock (audit FB-03). No scan is running (checked above, after the journals were read),
+                    // so an open step is a dead one. The journal is not touched: the window still writes the step down as
+                    // failed. Once per open step (reapply-seen.txt), or every wake would reset and reapply.
+                    // NOT run on hardware yet.
+                    bool memDead = false;
+                    try
+                    {
+                        List<CurvePoint> left = coreNew || memNew ? NvCurve.Read() : null;
+                        bool edited = left != null && left.Any(p => p.OffsetMhz != 0);
+                        if (coreNew && edited)
+                            say(NvCurve.ResetToStock() ? "a scan was cut off mid-test (" + coreOpen + "): the curve it left was put back to stock"
+                                                       : "a scan was cut off mid-test (" + coreOpen + "), and its curve could NOT be reset: " + NvCurve.LastError);
+                        if (memNew)
+                        {
+                            memDead = true;
+                            // the memory scan's clock pins; the core one only on a stock curve (a lab curve may need its cap)
+                            Nvml.UnlockMemClock(); if (left != null && !edited) Nvml.UnlockClocks();
+                            say("a memory scan was cut off mid-test (" + memOpen + ")");
+                        }
+                        if (coreNew || memNew)
+                            File.WriteAllText(seenFile, (coreOpen != null ? "scan " + coreOpen + "\n" : "") + (memOpen != null ? "memory " + memOpen + "\n" : ""));
+                    }
+                    catch (Exception ex) { say("could not deal with a cut-off scan: " + ex.Message); }
                     bool needCore = false, needMem = false; int memBefore = 0;
                     if (c.Mv > 0)
                     {
@@ -100,11 +144,11 @@ namespace GpuLab
                         if (cur.Any(p => p.OffsetMhz != 0)) say("a curve is already applied: nothing to do");
                         else needCore = true;
                     }
-                    if (c.MemMhz != 0)
+                    if (c.MemMhz != 0 || memDead)   // after a dead memory scan also when stock is what was saved: its test offset goes
                     {
                         int mo, mmin, mmax, mbase;
                         if (!NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase)) say("memory: not adjustable now (" + NvCurve.LastError + "), skipped");
-                        else if (mo == c.MemMhz) say("memory: already " + c.MemMhz.ToString("+0;-0") + " MHz");
+                        else if (mo == c.MemMhz) say("memory: already " + c.MemMhz.ToString("+0;-0;0") + " MHz");
                         else { needMem = true; memBefore = mo; }
                     }
                     if (!needCore && !needMem) return 0;
@@ -115,7 +159,7 @@ namespace GpuLab
                     // put back, and the curve (with its clock cap) is then written once (audit F-14). NOT run on hardware yet.
                     if (needMem)
                     {
-                        if (NvCurve.SetMemOffset(c.MemMhz)) { any = memSet = true; say("memory: set to " + c.MemMhz.ToString("+0;-0") + " MHz"); }
+                        if (NvCurve.SetMemOffset(c.MemMhz)) { any = memSet = true; say("memory: set to " + c.MemMhz.ToString("+0;-0;0") + " MHz"); }
                         else
                         {
                             say("memory NOT set: " + NvCurve.LastError);

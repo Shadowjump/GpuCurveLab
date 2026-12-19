@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Security;
 using System.Security.Principal;
 using System.Text;
@@ -111,9 +112,22 @@ namespace GpuLab
             string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
-                using (WindowsIdentity me = WindowsIdentity.GetCurrent()) File.WriteAllText(tmp, BuildXml(ExePath, me.User.Value), Encoding.Unicode);
-                string o;
-                if (Run("/Create /TN \"" + Name + "\" /XML \"" + tmp + "\" /F", out o) != 0) { error = o.Trim(); return false; }
+                string xml;
+                using (WindowsIdentity me = WindowsIdentity.GetCurrent()) xml = BuildXml(ExePath, me.User.Value);
+                File.WriteAllText(tmp, xml, Encoding.Unicode);
+                // %TEMP% can be written by this user's programs that are NOT elevated, and schtasks registers what it reads
+                // there to run with highest privileges. So the file is held open against writing, deleting and renaming
+                // while schtasks reads it, and its bytes are compared with what was written first (audit FB-12).
+                using (var hold = new FileStream(tmp, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    byte[] want = Encoding.Unicode.GetPreamble().Concat(Encoding.Unicode.GetBytes(xml)).ToArray();
+                    byte[] got = new byte[want.Length + 1];
+                    int n = 0, r;
+                    while (n < got.Length && (r = hold.Read(got, n, got.Length - n)) > 0) n += r;
+                    if (n != want.Length || !want.SequenceEqual(got.Take(n))) { error = "the task file was changed by another program"; return false; }
+                    string o;
+                    if (Run("/Create /TN \"" + Name + "\" /XML \"" + tmp + "\" /F", out o) != 0) { error = o.Trim(); return false; }
+                }
                 return true;
             }
             catch (Exception ex) { error = ex.Message; return false; }

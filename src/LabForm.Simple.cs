@@ -524,7 +524,7 @@ namespace GpuLab
             if (s != null)
             {
                 _sTile["Clock"].Text = s.CoreMhz > 0 ? s.CoreMhz + " MHz" : "—";   // 0 = GPU asleep (laptop idle) (audit F-24)
-                _sTile["Temp"].Text = s.TempC + " °C";
+                _sTile["Temp"].Text = s.TempC > 0 ? s.TempC + " °C" : "—";
                 int memC = _lastMemC;   // memory junction, on cards that report it (read once per tick in Tick)
                 Label th = (Label)_sTile["Temp"].Parent.Controls[0];
                 string head = memC > 0 ? "TEMP · MEM " + memC + " °C" : "TEMP";

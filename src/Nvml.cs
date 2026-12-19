@@ -96,6 +96,7 @@ namespace GpuLab
                     IntPtr d;
                     r = nvmlDeviceGetHandleByIndex_v2(0, out d);
                     if (r == 0) r = nvmlDeviceSetGpuLockedClocks(d, (uint)Math.Max(0, minMhz), (uint)Math.Max(1, maxMhz));
+                    if (r == 0) _lockSet = true;
                     if (r != 0) error = r == 3 ? "the driver doesn't allow a GPU clock cap on this card" : r == 4 ? "no permission for a GPU clock cap (run as Administrator)" : "GPU clock cap failed (NVML " + r + ")";
                     return r == 0;
                 }
@@ -105,13 +106,19 @@ namespace GpuLab
             catch (EntryPointNotFoundException) { error = "this driver has no GPU clock cap"; return false; }
         }
 
+        private static volatile bool _lockSet;
+        /// <summary>This process set a clock cap or pin and has not managed to remove it since. Asked only where the user
+        /// can be told (end of a scan, Reset to stock): cards that refuse clock locks never set one, so they never
+        /// report this (audit FB-11).</summary>
+        public static bool LockLeft { get { return _lockSet; } }
+
         /// <summary>Removes the clock cap (harmless when none is set).</summary>
         public static void UnlockClocks()
         {
             try
             {
                 if (nvmlInit_v2() != 0) return;
-                try { IntPtr d; if (nvmlDeviceGetHandleByIndex_v2(0, out d) == 0) nvmlDeviceResetGpuLockedClocks(d); }
+                try { IntPtr d; if (nvmlDeviceGetHandleByIndex_v2(0, out d) == 0 && nvmlDeviceResetGpuLockedClocks(d) == 0) _lockSet = false; }
                 finally { nvmlShutdown(); }
             }
             catch { }
@@ -192,7 +199,7 @@ namespace GpuLab
 
         public Sample Read()
         {
-            Sample s = new Sample { Time = DateTime.Now };
+            Sample s = new Sample { Time = Mono.Now };   // only ever used for elapsed time (Profile.Summarize's settled tail)
             if (!Ok) return s;
             uint v; int p; Util u; ulong r;
             if (nvmlDeviceGetClockInfo(_dev, 0, out v) == 0) s.CoreMhz = (int)v;

@@ -93,14 +93,16 @@ namespace GpuLab
             // previous file back.
             if (_blocked != null || LabBusy) return false;   // every caller checks too; this is the last line (audit F-03)
             SavedCurve prev = CurveStore.Load();
+            GuardSignal.Hold();   // up before the marker: a wake reapply that reads the marker now knows the lab is alive (audit FB-02)
             want.Auto = _chkAuto.Checked; want.Pending = true; want.Note = "";
-            if (!CurveStore.Save(want)) { MessageBox.Show(owner, "Could not write gpu-curve.txt (the crash guard needs it).\n\nNothing was applied.", "Apply curve"); return false; }
+            if (!CurveStore.Save(want)) { GuardSignal.Release(); MessageBox.Show(owner, "Could not write gpu-curve.txt (the crash guard needs it).\n\nNothing was applied.", "Apply curve"); return false; }
             string problem;
             bool ok = CurveApply.Write(want, _plan, out problem);
             ReadCurve();
             if (!ok)
             {
                 prev.Pending = false; CurveStore.Save(prev);
+                _guard.Stop(); GuardSignal.Release();
                 MessageBox.Show(owner, "Could not apply: " + problem + ".\n\nNothing was applied: the curve is stock.", "Apply curve");
                 return false;
             }

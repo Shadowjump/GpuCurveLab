@@ -41,7 +41,7 @@ namespace GpuLab
                         line("power limit: now " + w(pn) + ", default " + w(pd) + ", range " + w(pmin) + " - " + w(pmax) + ", adjustable here: " + settable + ", saved by the lab: " + w(PowerStore.LoadMw()));
                         Sample s = nv.Read(); s.VoltageMv = NvCurve.VoltageMv();
                         line(string.Format("now: {0} MHz, {1} mV, {2} C, {3:F0} W (limit {4:F0} W), load {5}%, memory {6} MHz, P{7}, held back by: {8}",
-                            s.CoreMhz, s.VoltageMv, s.TempC, s.PowerW, s.PowerLimitW, s.LoadPct, s.MemMhz, s.PState, Nvml.ReasonText(s.Reasons)));
+                            s.CoreMhz, s.VoltageMv, s.TempC, s.PowerW, s.PowerLimitW, s.LoadPct, s.MemMhz, s.PState, Nvml.ReasonText(s.Reasons & ~0x400UL)));   // same mask as the window's tiles
                     }
                 }
             }

@@ -225,15 +225,24 @@ namespace GpuLab
             if (_rtx50 < 0)
             {
                 var name = new StringBuilder(64);
-                try { _rtx50 = Fn<D_Name>(ID_FullName)(_gpu, name) == 0 && Regex.IsMatch(name.ToString(), @"\bRTX\s*50[5-9]0\b") ? 1 : 0; }
+                // Only an answer is remembered: a name call that failed once (GPU asleep, driver restarting) used to
+                // mean "not an RTX 50" until the lab was restarted (audit FB-06).
+                try { if (Fn<D_Name>(ID_FullName)(_gpu, name) == 0) _rtx50 = Regex.IsMatch(name.ToString(), @"\bRTX\s*50[5-9]0\b") ? 1 : 0; }
                 catch { _rtx50 = 0; }
             }
             return _rtx50 == 1;
         }
 
+        // A first look that found no sensor at all is tried again (every 5 s, 5 times) before "this GPU reports none"
+        // is final: at start-up the GPU can be asleep or the driver restarting, and that one miss switched the memory
+        // temperature off for the whole run, and with it the memory scan's heat pause (audit FB-06).
+        private static int _thermMisses; private static DateTime _thermNext = DateTime.MinValue;
+        private static void ThermMiss() { if (++_thermMisses >= 5) _thermBits = 0; else _thermNext = Mono.Now.AddSeconds(5); }
+
         public static int MemoryTempC()
         {
             if (_thermBits == 0 || !Init()) return 0;
+            if (_thermBits < 0 && Mono.Now < _thermNext) return 0;
             lock (Gate)
             {
                 IntPtr b = Alloc(ThermSize, ThermVer);
@@ -250,6 +259,7 @@ namespace GpuLab
                             Marshal.WriteInt32(b, 0, ThermVer); Marshal.WriteInt32(b, 4, 1 << n);
                             if (f(_gpu, b) != 0) break;
                         }
+                        if (n == 0) { ThermMiss(); return 0; }   // nothing answered: maybe only for now
                         _thermBits = n;
                         if (n <= Rtx50MemSlot) { _thermBits = 0; return 0; }   // no memory slot: stop asking
                         for (int i = 0; i < ThermSize; i += 4) Marshal.WriteInt32(b, i, 0);
@@ -267,7 +277,7 @@ namespace GpuLab
                     if (mem == 0 && Rtx50()) mem = at(Rtx50MemSlot);
                     return mem;
                 }
-                catch { _thermBits = 0; return 0; }   // function missing on this driver: stop asking
+                catch { if (_thermBits < 0) ThermMiss(); else _thermBits = 0; return 0; }   // function missing on this driver: stop asking
                 finally { Marshal.FreeHGlobal(b); }
             }
         }

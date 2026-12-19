@@ -221,6 +221,7 @@ namespace GpuLab
                 if (_memScan != null && !_memScan.Running) RestoreAfterMemScan();   // the scan's Changed callback is dropped while closing
                 _timer.Stop(); _phaseIdx = -1;
                 if (_guard.Enabled) { _guard.Stop(); CurveStore.ClearPending(); }   // clean close: not a crash
+                GuardSignal.Release();
                 if (_load != null) { _load.Close(); _load = null; }
                 _nvml.Dispose();
             };
@@ -337,7 +338,7 @@ namespace GpuLab
             _lblPlUnit = Note("%", new Point(150, 152), 20, 20); _lblPlUnit.AutoSize = true;
             _btnPl = Btn("Set", new Point(170, 148), 50, Line); _btnPl.Click += delegate { SetPowerLimit(); };
             foreach (Control c in new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl }) { c.Visible = false; cur.Controls.Add(c); }
-            _guard.Tick += delegate { _guard.Stop(); CurveStore.ClearPending(); };
+            _guard.Tick += delegate { _guard.Stop(); CurveStore.ClearPending(); GuardSignal.Release(); };   // marker first, then the signal (audit FB-02)
             _savedNote = saved.Note;
 
             // ---- Scanner card
@@ -804,6 +805,9 @@ namespace GpuLab
         }
 
         private bool LabBusy { get { return _phaseIdx >= 0 || (_scan != null && _scan.Running); } }
+        /// <summary>An update restarts the lab: not during a profile or scan, the memory scan included (it was left out, so
+        /// "Update and restart" cut a running memory scan off; audit FB-08).</summary>
+        private bool UpdateMustWait { get { return LabBusy || MemScanRunning; } }
 
         private void ShowUpdCard(Color stripe, string title, string text)
         {
@@ -827,7 +831,7 @@ namespace GpuLab
         private void RefreshUpdateCard()
         {
             if (_upd == null || !_updOn || _updWorking || _updStripe.BackColor != Accent) return;
-            bool busy = LabBusy;
+            bool busy = UpdateMustWait;
             _updGo.Enabled = !busy;
             string t = busy ? "Finish or stop the profile / scan first, then update."
                             : "You have " + Updater.Text(Updater.Current) + ". The lab updates and reopens by itself.";
@@ -847,7 +851,7 @@ namespace GpuLab
         {
             UpdateInfo u = _upd;
             if (u == null || _updWorking) return;
-            if (LabBusy) { UpdateFailed("finish or stop the profile / scan first"); return; }
+            if (UpdateMustWait) { UpdateFailed("finish or stop the profile / scan first"); return; }
             _updWorking = true;
             _updGo.Visible = false; _updNotes.Visible = false; _updClose.Visible = false;
             _updTitle.Text = "Updating to " + Updater.Text(u.Version);
@@ -872,7 +876,7 @@ namespace GpuLab
         private void Install(string file, UpdateInfo u)
         {
             if (_closing || IsDisposed) { try { File.Delete(file); } catch { } return; }   // the user closed the lab meanwhile: no swap, no relaunch
-            if (LabBusy) { try { File.Delete(file); } catch { } UpdateFailed("a profile or scan was started"); return; }
+            if (UpdateMustWait) { try { File.Delete(file); } catch { } UpdateFailed("a profile or scan was started"); return; }
             _updBar.Width = _updTrack.ClientSize.Width;
             _updText.Text = "Checked. Restarting…";
             _updCard.Refresh();
@@ -907,7 +911,7 @@ namespace GpuLab
             _last = s;
             _tile["Core"].Text = s.CoreMhz > 0 ? s.CoreMhz + " MHz" : "—";   // 0 = GPU asleep (laptop idle)
             _tile["Voltage"].Text = s.VoltageMv > 0 ? s.VoltageMv + " mV" : "—";
-            _tile["Temp"].Text = s.TempC + " °C";
+            _tile["Temp"].Text = s.TempC > 0 ? s.TempC + " °C" : "—";   // a failed read is no reading
             _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
             int memC = NvCurve.MemoryTempC();   // the memory's own temperature, on cards that report one
             _lastMemC = memC;   // Simple view reuses it: one sensor read per tick (audit F-17)
@@ -1030,9 +1034,15 @@ namespace GpuLab
         private SavedCurve AppliedLabCurve()
         {
             if (_curve == null || !_curve.Any(p => p.OffsetMhz != 0)) return null;
-            SavedCurve c = CurveStore.Load();
-            return c.Mv > 0 && c.Mhz > 0 ? c : null;
+            // Asked twice a second while a curve is applied: the file is read again only when it changed (audit FB-13).
+            // A copy goes out, so no caller can change what the next one gets.
+            DateTime stamp;
+            try { stamp = File.GetLastWriteTimeUtc(CurveStore.FilePath); } catch { stamp = DateTime.MinValue; }
+            if (_appliedRead == null || stamp != _appliedStamp || stamp == DateTime.MinValue) { _appliedRead = CurveStore.Load(); _appliedStamp = stamp; }
+            SavedCurve c = _appliedRead;
+            return c.Mv > 0 && c.Mhz > 0 ? c.WithFlat(c.Mv, c.Mhz, c.Margin, c.Lowered) : null;
         }
+        private SavedCurve _appliedRead; private DateTime _appliedStamp;
 
         private void PrefillSafe()
         {
@@ -1080,12 +1090,17 @@ namespace GpuLab
             if (_blocked != null || LabBusy) return;   // StartProfile calls this before the profile starts
             if (_memForm != null && !_memForm.IsDisposed) { _memForm.Activate(); return; }
             if (!NvCurve.ResetToStock()) MessageBox.Show(this, "Could not reset: " + NvCurve.LastError, "Reset");
-            else if (_memOk && _memNow != 0 && !NvCurve.SetMemOffset(0)) MessageBox.Show(this, "The curve is stock, but the memory clock could not be reset: " + NvCurve.LastError, "Reset");
             else
             {
+                string memErr = _memOk && _memNow != 0 && !NvCurve.SetMemOffset(0) ? NvCurve.LastError ?? "unknown error" : null;
                 // Stock is now the user's choice: nothing to bring back at the next startup. The tick box is kept.
+                // Saved as soon as the curve is stock: when only the memory reset failed, the file used to stay as it
+                // was and the curve came back at the next startup or wake (audit FB-09).
                 _guard.Stop();
                 CurveStore.Save(new SavedCurve { Auto = _chkAuto.Checked });
+                GuardSignal.Release();
+                if (memErr != null) MessageBox.Show(this, "The curve is stock, but the memory clock could not be reset: " + memErr + "\n\nIt will not be set again at startup; a restart of the PC clears it.", "Reset");
+                else if (Nvml.LockLeft) MessageBox.Show(this, "The curve is stock, but the GPU clock cap could not be removed. A restart of the PC clears it.", "Reset");
             }
             ReadCurve(); ReadMemory();
             RefreshScanList();
@@ -1124,7 +1139,7 @@ namespace GpuLab
             _phaseIdx++;
             if (_phaseIdx >= _phases.Count) { FinishProfile(); return; }
             Phase p = _phases[_phaseIdx];
-            _phaseStart = DateTime.Now;
+            _phaseStart = Mono.Now;   // not the wall clock: a time sync or DST step ended the phase early or stretched it (audit FB-10)
             if (p.Intensity <= 0) { if (_load != null) { _load.Close(); _load = null; } }
             else
             {
@@ -1142,7 +1157,7 @@ namespace GpuLab
         private void ProfileTick(Sample s)
         {
             Phase p = _phases[_phaseIdx];
-            int left = p.Seconds - (int)(DateTime.Now - _phaseStart).TotalSeconds;
+            int left = p.Seconds - (int)(Mono.Now - _phaseStart).TotalSeconds;
             int total = _phases.Skip(_phaseIdx + 1).Sum(x => x.Seconds) + Math.Max(0, left);
             if (_tuner == null) { s.Phase = p.Name; p.Samples.Add(s); }
             _lblProfile.Text = _tuner != null ? string.Format("Finding the heaviest load for this GPU (once) · {0} of {1} · {2}:{3:00} left", _tuner.Index, _tuner.Count, total / 60, total % 60)
@@ -1225,6 +1240,9 @@ namespace GpuLab
             sb.AppendLine("typical " + _typicalMv + " " + _typicalMhz + " " + DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
             foreach (Phase p in _phases)
                 sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "phase {0} {1} {2} {3:F1} {4} {5} {6} {7}", p.Name, p.MedMhz, p.MedMv, p.MedW, p.MedTempC, p.MaxTempC, p.MainLimit.Replace(' ', '_'), p.MedLoadPct));
+            // The scan results are filed under the voltages planned from the OLD usual voltage: a new profile that lands
+            // 5 mV off shows none of them. Nothing is deleted, and with the old numbers kept here they can be brought back.
+            try { if (File.Exists(ProfilePath)) File.Copy(ProfilePath, Path.Combine(_dir, "profile.prev.txt"), true); } catch { }
             try { LabPaths.WriteAtomic(ProfilePath, sb.ToString()); return true; }   // never half-written (audit N-11)
             catch (Exception ex) { _lblProfile.Text = "The profile could not be saved: " + ex.Message; return false; }
         }
@@ -1411,6 +1429,9 @@ namespace GpuLab
                     if (!own) state = coldNote.Length > 0 ? "same as lower" + coldNote : "same as lower voltage";   // short: the column fits ~30 characters
                     if (p.StableMhz > proven && p.LiveMv > p.VoltageMv) state = (own ? "done" : "as lower") + " · " + p.StableMhz + " needs " + p.LiveMv + " mV";
                 }
+                // A pass that a later failure contradicts (the same clock, or a lower one, failed at a higher voltage) is
+                // not counted any more. Said here, or the row reads "done" next to a lower clock or none (audit FB-01).
+                if (p.Finished && p.ProofList.Any(q => q.Mhz > proven && q.Mv <= p.VoltageMv && Smart.Refuted(_plan, q))) state = "voided: failed at a higher mV";
                 var it = new ListViewItem(new[] { p.VoltageMv + " mV", p.StockMhz.ToString(), p.Finished && proven > 0 ? proven.ToString() : p.PassMhz > 0 && !p.Finished ? "≥ " + p.PassMhz : "—",
                     p.Finished && proven > 0 ? (proven - p.StockMhz).ToString("+0;-0;0") : "—", p.Finished && proven > 0 ? ((double)proven / p.VoltageMv).ToString("F2") : "—", state });
                 it.ForeColor = p.State == "done" ? Good : p.State == "failed" ? Accent : p.State == "limited" ? Dim : p.State == "testing" ? Warn : Txt;

@@ -265,6 +265,50 @@ namespace GpuLab
     }
 
     /// <summary>
+    /// "A lab window is inside its own 60 s crash guard." The startup / wake reapply reads the guard marker in
+    /// gpu-curve.txt as "the PC died within 60 s of an apply". A wake or logon while the open window had just applied
+    /// something tripped it with no crash at all: reapply switched itself off and removed its task (audit FB-02). The
+    /// window holds this named event while its guard runs; it goes away with the process, so a PC or a lab that really
+    /// died still counts. An event, not a mutex: the guard is started and ended from different threads.
+    /// </summary>
+    internal static class GuardSignal
+    {
+        public const string Name = @"Global\GpuCurveLab.Guard";
+        private static readonly object Gate = new object();
+        private static EventWaitHandle _held;
+
+        public static void Hold()
+        {
+            lock (Gate)
+            {
+                if (_held != null) return;
+                try { _held = new EventWaitHandle(false, EventResetMode.ManualReset, Name); } catch { }
+            }
+        }
+
+        public static void Release()
+        {
+            lock (Gate)
+            {
+                if (_held == null) return;
+                try { _held.Close(); } catch { }
+                _held = null;
+            }
+        }
+
+        /// <summary>Another process holds the signal (this one does not).</summary>
+        public static bool HeldElsewhere() { lock (Gate) if (_held != null) return false; return Exists(Name); }
+
+        public static bool Exists(string name)
+        {
+            try { using (EventWaitHandle.OpenExisting(name)) return true; }
+            catch (WaitHandleCannotBeOpenedException) { return false; }
+            catch (UnauthorizedAccessException) { return true; }   // it is there, held by a process this one may not open
+            catch { return false; }
+        }
+    }
+
+    /// <summary>
     /// The "smart" part. The useful undervolt is: keep the clock the GPU actually reaches in long full load
     /// (power / heat limited) but at a lower voltage, so the same performance costs less power (cooler, quieter, and
     /// under a power limit it then clocks higher). So the scan tests voltages from 200 mV (a setting, 200 at most) below the usual full-load
@@ -320,15 +364,30 @@ namespace GpuLab
         // A row's planned voltage is NOT what its result holds for: the GPU often ran a step at a higher voltage (the
         // "885 mV" 2790 MHz ran at 910 mV). So everything below reads the proofs: clock + real voltage of each confirm run.
 
-        /// <summary>Highest clock that passed a 2-minute run at a real voltage of 'mv' or lower; 0 = nothing.</summary>
+        /// <summary>Highest clock that passed a 2-minute run at a real voltage of 'mv' or lower; 0 = nothing.
+        /// Passes a later failure contradicts are left out (Refuted).</summary>
         public static int ProvenAt(List<ScanPoint> pts, int mv)
         {
             int best = 0;
             if (pts != null)
                 foreach (ScanPoint sp in pts)
                     foreach (Proof p in sp.ProofList)
-                        if (p.Mv <= mv && p.Mhz > best) best = p.Mhz;
+                        if (p.Mv <= mv && p.Mhz > best && !Refuted(pts, p)) best = p.Mhz;
             return best;
+        }
+
+        /// <summary>
+        /// A pass stops counting once the same clock, or a lower one, FAILED at that voltage or a higher one. More voltage
+        /// never makes a clock less stable, so one of the two results is wrong, and the safe reading is the failure. (A row
+        /// only drops its OWN passes on a fail: 2700 MHz passed at 850 mV was still handed to the 875 mV point after
+        /// 2655 MHz had failed there; audit FB-01.) Only read here: the journal and the rows keep everything.
+        /// </summary>
+        public static bool Refuted(List<ScanPoint> pts, Proof p)
+        {
+            if (pts != null)
+                foreach (ScanPoint q in pts)
+                    if (q.FailMhz > 0 && q.FailMhz <= p.Mhz && q.VoltageMv >= p.Mv) return true;
+            return false;
         }
 
         /// <summary>The one test every "is this safe" question goes through (Apply dialog, picks, tests).</summary>
@@ -532,6 +591,29 @@ namespace GpuLab
         }
 
         public bool HasEntries { get { return File.Exists(Path) && new FileInfo(Path).Length > 0; } }
+
+        /// <summary>
+        /// The journal line of a step that was started and never got a result ("… TEST 885 2730"), or null. Reads the
+        /// lines the way Replay does, needs no plan and writes nothing: the startup / wake reapply asks it whether a scan
+        /// died with its clock still on the GPU (audit FB-03).
+        /// </summary>
+        public string OpenStep()
+        {
+            if (!File.Exists(Path)) return null;
+            string open = null;
+            foreach (string raw in JournalFile.ReadCompleteLines(Path))
+            {
+                string[] f = raw.Split(' ');
+                if (f.Length < 5) continue;
+                int mv, mhz;
+                if (!Inv.TryInt(f[3], out mv) || !Inv.TryInt(f[4], out mhz)) continue;
+                string kind = f[2];
+                if (kind == "RESET") { open = null; continue; }
+                if (kind == "WARMUP") continue;
+                open = kind == "TEST" || kind == "CONFIRM" || kind == "COLD" ? raw : null;
+            }
+            return open;
+        }
 
         /// <summary>Range a "live" voltage must be in to be used (any RTX core voltage is well inside it).</summary>
         public const int MinLiveMv = 400, MaxLiveMv = 1500;

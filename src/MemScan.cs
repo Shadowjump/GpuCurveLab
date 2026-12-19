@@ -100,6 +100,9 @@ namespace GpuLab
         private volatile bool _stop, _running;
 
         public bool Running { get { return _running; } }
+        /// <summary>Set when the scan could not put the memory clock back to stock at its end (why); the window follows it
+        /// up (audit FB-07).</summary>
+        public volatile string ResetProblem;
         public int DriverMax { get { return _driverMax; } }
 
         public MemScan(MemJournal journal) { _journal = journal; }
@@ -245,7 +248,8 @@ namespace GpuLab
             finally
             {
                 try { if (vt != null) vt.Dispose(); } catch { }
-                try { if (!DryRun && owned && touched) NvCurve.SetMemOffset(0); } catch { }
+                try { if (!DryRun && owned && touched && !NvCurve.SetMemOffset(0)) ResetProblem = NvCurve.LastError ?? "unknown error"; }
+                catch (Exception ex) { ResetProblem = ex.Message; }
                 if (locked && !DryRun) { Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }
                 // Closes a step this run left open (an error mid-step is no crash). Nothing open, e.g. the scan could not
                 // start: no line, or a PC that can't do memory OC gets a journal and "Start over" (audit F-10).
@@ -485,6 +489,24 @@ namespace GpuLab
         {
             if (s.PassMhz >= mhz) s.PassMhz = s.Result.Where(kv => kv.Key < mhz && kv.Value == "pass").Select(kv => kv.Key).DefaultIfEmpty(0).Max();
             if (s.ConfirmedMhz >= mhz) { s.ConfirmedMhz = 0; s.Done = false; }
+        }
+
+        /// <summary>The journal line of a memory step that was started and never got a result, or null. Replay's reading,
+        /// nothing written: for the startup / wake reapply (audit FB-03).</summary>
+        public string OpenStep()
+        {
+            if (!File.Exists(Path)) return null;
+            var s = new MemState(); string open = null;
+            foreach (string raw in JournalFile.ReadCompleteLines(Path))
+            {
+                string[] f = raw.Split(' ');
+                if (f.Length < 5) continue;
+                int mhz; double g;
+                if (!Inv.TryInt(f[3], out mhz) || !double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out g)) continue;
+                Apply(s, f[2], mhz, g);
+                open = s.Pending != null ? (f[2] == "BASE" || f[2] == "TEST" || f[2] == "CONFIRM" ? raw : open) : null;
+            }
+            return open;
         }
 
         /// <summary>Rebuilds the state. A step left open (crash / freeze) is written down as a FAIL if resolveCrash; returns that message.</summary>

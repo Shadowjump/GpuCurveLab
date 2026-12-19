@@ -214,6 +214,134 @@ static class Sim {
     // Memory scan search (MemScan.Next + MemJournal.Apply/Replay) against modeled memory: errors from 'edge' up,
     // bandwidth rising with the clock up to 'peak', then falling (the memory repeating bad transfers), and a confirm that
     // fails 'confDrop' MHz below the edge (a longer run finds what a short one missed).
+    // 0.3.7 (audit 2026-12-19): a FAIL at a higher voltage against a pass at a lower one, the journals' open step as the
+    // startup reapply reads it, and the lab window's guard signal.
+    static void Refute(string dir) {
+        int bad0 = bad;
+        var curve = new List<CurvePoint>();
+        for (int i = 0; i < 9; i++) curve.Add(new CurvePoint { Slot = i, VoltageMv = 800 + 25 * i, FreqMhz = 2400 + 60 * i, OffsetMhz = 0 });
+        Func<List<ScanPoint>> fresh = () => Smart.PlanScan(curve, 1000, 200, false);
+        Func<List<ScanPoint>, int, ScanPoint> row = (pl, mv) => pl.First(p => p.VoltageMv == mv);
+        Action<ScanPoint, int, int> confirm = (sp, mhz, live) => { Search.Apply(sp, "CONFIRM", mhz, 0); Search.Apply(sp, "PASS", mhz, live); Search.Apply(sp, "DONE", mhz, 0); };
+        Action<ScanPoint, int> fail = (sp, mhz) => { Search.Apply(sp, "TEST", mhz, 0); Search.Apply(sp, "FAIL", mhz, 0); };
+        CurvePoint c875 = curve.First(p => p.VoltageMv == 875);
+        // 1: the audit's case. 850 mV confirms 2700; 875 mV fails 2700, 2670, 2655 and ends at 2640.
+        {
+            var pl = fresh(); ScanPoint a = row(pl, 850), b = row(pl, 875);
+            confirm(a, 2700, 850);
+            if (Smart.ProvenAt(pl, 875) != 2700) Fail("refute1: setup " + Smart.ProvenAt(pl, 875));
+            Run(b, 300, 2640, 0, 2640, a.StableMhz, null, "refute1", false);
+            if (b.StableMhz != 2640 || b.FailMhz != 2655) Fail("refute1: 875 mV ended " + Dump(b));
+            if (Smart.ProvenAt(pl, 875) != 2640) Fail("refute1: proven at 875 mV is " + Smart.ProvenAt(pl, 875) + ", want its own 2640");
+            if (Smart.ProvenAt(pl, 850) != 0) Fail("refute1: the refuted 850 mV pass still counts: " + Smart.ProvenAt(pl, 850));
+            if (Smart.IsTested(pl, 875, 2700) || Smart.IsTested(pl, 850, 2700) || Smart.IsTested(pl, 1000, 2700)) Fail("refute1: 2700 still TESTED");
+            if (!Smart.IsTested(pl, 875, 2640) || !Smart.IsTested(pl, 1000, 2640)) Fail("refute1: 2640 not tested");
+            Dictionary<int, int> d = Smart.Flatten(curve, 950, 2850, pl, 15);
+            if (c875.BaseMhz + d[c875.Slot] != 2625) Fail("refute1: Flatten gives the 875 mV point " + (c875.BaseMhz + d[c875.Slot]) + ", want 2640 - 15");
+            foreach (Smart.Pick k in new[] { Smart.MaxOc(pl, 15), Smart.BestEfficiency(pl, 15) })
+                if (k == null || k.Mhz != 2625 || k.Mv != 875) Fail("refute1: pick " + (k == null ? "none" : k.Mhz + "@" + k.Mv));
+            if (a.StableMhz != 2700 || a.ProofList.Length != 1) Fail("refute1: the 850 mV row itself was changed: " + Dump(a));   // only read differently
+        }
+        // 2: what does NOT refute a pass
+        {
+            var pl = fresh(); confirm(row(pl, 850), 2700, 850);
+            Search.Apply(row(pl, 875), "TEST", 2700, 0); Search.Apply(row(pl, 875), "LIMIT", 2700, 0);   // not reached is no instability
+            if (Smart.ProvenAt(pl, 875) != 2700) Fail("refute2: a LIMIT refuted a pass");
+            pl = fresh(); confirm(row(pl, 850), 2700, 850); fail(row(pl, 875), 2715);                     // a higher clock failed
+            if (Smart.ProvenAt(pl, 875) != 2700) Fail("refute2: a fail at a higher clock refuted a pass");
+            pl = fresh(); confirm(row(pl, 875), 2700, 875); fail(row(pl, 850), 2600);                     // a fail at a LOWER voltage
+            if (Smart.ProvenAt(pl, 875) != 2700 || Smart.ProvenAt(pl, 850) != 0) Fail("refute2: a fail at a lower voltage refuted a pass above it");
+            pl = fresh(); confirm(row(pl, 850), 2700, 880); fail(row(pl, 875), 2700);                     // the pass really ran at 880 mV, above the failing row
+            if (Smart.ProvenAt(pl, 900) != 2700 || Smart.ProvenAt(pl, 875) != 0) Fail("refute2: live voltage above the failing row");
+            pl = fresh(); confirm(row(pl, 825), 2580, 825); confirm(row(pl, 850), 2700, 850); fail(row(pl, 875), 2700);   // lower passes stay
+            if (Smart.ProvenAt(pl, 875) != 2580 || Smart.ProvenAt(pl, 850) != 2580) Fail("refute2: the pass under the failed clock was lost: " + Smart.ProvenAt(pl, 875));
+        }
+        // 3: a cold-check FAIL refutes the same way
+        {
+            var pl = fresh(); ScanPoint a = row(pl, 850), b = row(pl, 875);
+            confirm(a, 2700, 850); confirm(b, 2700, 875);
+            Search.Apply(b, "COLD", 2700, 0); Search.Apply(b, "FAIL", 2700, 0);
+            if (Smart.ProvenAt(pl, 1000) != 0) Fail("refute3: cold fail at 875 mV left " + Smart.ProvenAt(pl, 1000));
+        }
+        // 4: whatever the results are (also ones that contradict each other): no voltage is ever given a clock that failed
+        //    at it, by the proofs or by the curve Apply builds
+        var rnd = new Random(19);
+        for (int t = 0; t < 4000; t++) {
+            var pl = fresh(); int hint = 0;
+            foreach (ScanPoint sp in pl) {
+                if (rnd.Next(5) == 0) continue;   // not scanned
+                int edge = sp.StockMhz + rnd.Next(-90, 330);   // NOT rising with voltage: forces contradictions
+                Run(sp, 300, edge, 0, edge - 15 * rnd.Next(0, 3), hint, null, "refute4", false);
+                if (sp.State == "done") hint = Math.Max(hint, sp.StableMhz);
+            }
+            foreach (ScanPoint q in pl.Where(x => x.FailMhz > 0)) {
+                int pv = Smart.ProvenAt(pl, q.VoltageMv);
+                if (pv >= q.FailMhz) { Fail("refute4: " + q.VoltageMv + " mV proven " + pv + " but " + q.FailMhz + " failed there"); break; }
+            }
+            int amv = 800 + 25 * rnd.Next(0, 9), amhz = 2400 + 15 * rnd.Next(0, 60), margin = 15 * rnd.Next(1, 4);
+            Dictionary<int, int> d = Smart.Flatten(curve, amv, amhz, pl, margin);
+            foreach (CurvePoint p in curve.Where(x => x.VoltageMv < amv)) {
+                int got = p.BaseMhz + d[p.Slot];
+                ScanPoint q = pl.FirstOrDefault(x => x.VoltageMv == p.VoltageMv);
+                if (got > p.BaseMhz && got > Smart.ProvenAt(pl, p.VoltageMv)) { Fail("refute4: curve gives " + p.VoltageMv + " mV an unproven " + got); break; }
+                if (q != null && q.FailMhz > 0 && got > p.BaseMhz && got >= q.FailMhz) { Fail("refute4: curve gives " + p.VoltageMv + " mV " + got + ", failed there at " + q.FailMhz); break; }
+            }
+        }
+        // 5: the open step of the scan journal, as the startup reapply reads it (never written, same reading as Replay)
+        {
+            const int mv = 900; string jp = Path.Combine(dir, "scan-journal.txt");
+            Func<Journal> newJ = () => { if (File.Exists(jp)) File.Delete(jp); return new Journal(dir, false); };
+            Func<Journal, bool> pending = jj => { var rp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = 2400 }; jj.Replay(new List<ScanPoint> { rp }, false); return rp.Pending != null; };
+            Journal j = newJ();
+            if (j.OpenStep() != null) Fail("open5: no journal file");
+            foreach (string kind in new[] { "TEST", "CONFIRM", "COLD" }) {
+                j = newJ(); j.Write("TEST", mv, 2500, ""); j.Write("PASS", mv, 2500, "live 900 mV");
+                if (j.OpenStep() != null) Fail("open5: closed journal reads open");
+                j.Write(kind, mv, 2550, "");
+                string o = j.OpenStep();
+                if (o == null || !o.EndsWith(" " + kind + " " + mv + " 2550") || !pending(j)) Fail("open5: " + kind + " not open: " + o);
+                j.Write("WARMUP", 0, 2400, "took 20 s");   // written inside a step: still open
+                if (j.OpenStep() != o) Fail("open5: WARMUP closed the " + kind);
+                long len = new FileInfo(jp).Length;
+                foreach (string end in new[] { "PASS", "FAIL", "LIMIT", "STOP", "PAUSE", "COLDOK", "RESET" }) {
+                    File.AppendAllText(jp, "2026-12-19 03:00:00 " + end + " " + mv + " 2550\r\n");
+                    if (j.OpenStep() != null || pending(j)) Fail("open5: " + end + " left the " + kind + " open");
+                    using (var fs = new FileStream(jp, FileMode.Open)) fs.SetLength(len);
+                }
+                if (new FileInfo(jp).Length != len || j.OpenStep() != o) Fail("open5: reading changed the journal");
+            }
+            j = newJ(); j.Write("TEST", mv, 2500, ""); j.Write("PASS", mv, 2500, "");
+            File.AppendAllText(jp, "2026-12-19 03:00:00 TEST 900 26");   // cut off mid-write: counts for nothing
+            if (j.OpenStep() != null) Fail("open5: a cut-off line reads as an open step");
+            j = newJ(); j.Write("TEST", mv, 2550, "");
+            if (j.OpenStep() == null || j.Replay(new List<ScanPoint> { new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = 2400 } }, true) == null || j.OpenStep() != null) Fail("open5: crash resolve and OpenStep disagree");
+            File.Delete(jp);
+        }
+        // 6: the memory journal's open step
+        {
+            string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            var j = new MemJournal(dir, false);
+            Func<bool> pending = () => { var st = new MemState(); j.Replay(st, false); return st.Pending != null; };
+            if (j.OpenStep() != null) Fail("open6: no file");
+            j.Write("BASE", 0, 0, ""); if (j.OpenStep() == null || !pending()) Fail("open6: BASE start not open");
+            j.Write("BASE", 0, 500, ""); if (j.OpenStep() != null || pending()) Fail("open6: BASE result left open");
+            j.Write("TEST", 200, 0, ""); string o = j.OpenStep(); if (o == null || !o.Contains(" TEST 200 ") || !pending()) Fail("open6: TEST not open: " + o);
+            j.Write("PASS", 200, 507, ""); if (j.OpenStep() != null) Fail("open6: PASS left open");
+            j.Write("CONFIRM", 200, 0, ""); if (j.OpenStep() == null) Fail("open6: CONFIRM not open");
+            j.Write("STOP", 0, 0, ""); if (j.OpenStep() != null || pending()) Fail("open6: STOP left open");
+            j.Write("TEST", 400, 0, ""); j.Write("RESET", 0, 0, ""); if (j.OpenStep() != null || pending()) Fail("open6: RESET left open");
+            File.Delete(jp);
+        }
+        // 7: the guard signal: seen while a handle is open, gone when it is closed (a dead process closes it too)
+        {
+            string name = @"Local\GpuCurveLab.Guard.Sim-" + Guid.NewGuid().ToString("N");
+            if (GuardSignal.Exists(name)) Fail("guard7: seen before it exists");
+            using (new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.ManualReset, name))
+                if (!GuardSignal.Exists(name)) Fail("guard7: not seen while held");
+            if (GuardSignal.Exists(name)) Fail("guard7: still seen after it was closed");
+        }
+        Console.WriteLine("refuted-pass / open-step / guard failures " + (bad - bad0));
+    }
     static string MemDump(MemState s) { return s.BaseGbps.ToString("F1") + "/" + s.PassMhz + "/" + s.FailMhz + "/" + s.SlowMhz + "/" + s.LimitMhz + "/" + s.ConfirmedMhz + "/" + s.Done + "/" + string.Join(",", s.Result.Select(kv => kv.Key + kv.Value).ToArray()) + "/s:" + string.Join(",", s.SessionGbps.Select(kv => kv.Key + "=" + kv.Value.ToString("F1")).ToArray()); }
     static int memCoarse, memFine;
     // Crash mid-write: a journal's last line without its line break is cut off and must count for nothing (audit F-01).
@@ -320,6 +448,7 @@ static class Sim {
                         }
                         var rp = new MemState(); j.Replay(rp, false);
                         if (MemDump(rp) != MemDump(st)) Fail(tag + " replay differs: " + MemDump(rp) + " vs " + MemDump(st));
+                        if ((j.OpenStep() != null) != (rp.Pending != null)) Fail(tag + " OpenStep disagrees with the replay");
                     }
         // a crash mid-step = FAIL at that offset, and the scan continues below it
         {
@@ -399,6 +528,7 @@ static class Sim {
                                 var rp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
                                 j.Replay(new List<ScanPoint> { rp }, false);
                                 if (Dump(rp) != Dump(sp)) Fail(tag + " replay differs: " + Dump(rp) + " vs " + Dump(sp));
+                                if (j.OpenStep() != null) Fail(tag + " finished scan reads as an open step");
                             }
                         }
         Console.WriteLine("scenarios " + runs + ", failures " + bad);
@@ -425,6 +555,7 @@ static class Sim {
         CurveShape(dir);
         Cold(dir);
         Truncated(dir);
+        Refute(dir);
         MemSim(dir);
         Console.WriteLine(bad == 0 ? "ALL OK" : "FAILED " + bad);
         return bad == 0 ? 0 : 1;
