@@ -128,7 +128,7 @@ namespace GpuLab
                 if (err != null) { Say(err); return; }
 
                 // which settings this run used: for the report (read by nothing)
-                _journal.Write("OPTIONS", 0, 0, RangeText + ", ceiling stock +" + _maxAbove + " MHz, "
+                _journal.Write("OPTIONS", 0, 0, RangeText + ", up to stock +" + _maxAbove + " MHz, "
                     + new ScanTuning { CoarseMhz = CoarseMhz, MaxBelowMhz = MaxBelowMhz, StepSeconds = StepSeconds, ConfirmSeconds = ConfirmSeconds });
                 Smart.Reopen(_plan, _maxAbove);   // points that stopped at an older, lower ceiling
                 // voltages an earlier run had to leave out because the clocks could not be held that low: now they can
@@ -238,7 +238,7 @@ namespace GpuLab
                         Record(sp, "PASS", f, why, liveMv); return StepResult.Pass;
                     case Outcome.Limit:
                         Record(sp, "LIMIT", f, why, ranAt);
-                        Say(string.Format("{0} MHz @ {1} mV: {2}. That's a ceiling, not a crash.", f, sp.VoltageMv, why));
+                        Say(string.Format("{0} MHz @ {1} mV: {2}. That's a limit, not a crash.", f, sp.VoltageMv, why));
                         return StepResult.Limit;
                     case Outcome.Stopped:
                         Record(sp, "STOP", f, why, 0); return StepResult.Stopped;

@@ -110,7 +110,7 @@ frame-rate cap and profile again.
 - **Start scan / Continue scan**: starts, or carries on after a stop or crash.
 - **Stop**: ends the current step cleanly; progress is kept.
 - **Start over**: forgets all scan results and starts from zero (the profile stays).
-- **Ceiling: stock + N MHz**: how far above the stock clock it may try (default 300). Higher values are allowed but
+- **Try up to: stock + N MHz**: how far above the stock clock it may try (default 300). Higher values are allowed but
   raise the risk of a hard freeze; above 300 it climbs one clock step at a time.
 - **Voltages A to B mV**: which voltages it tests. Until you change them they follow your profile: 200 mV below the
   usual full-load voltage up to it. Go lower to look for settings that use less power, or shorten the range for a
@@ -141,6 +141,7 @@ The **table** has one row per tested voltage:
 | not tested: can't hold clocks this low | the driver refuses a clock cap on this GPU, so clocks that low can't be tested (not a failure) |
 | done | best clock found and confirmed with a 2-minute run (or the length you set) |
 | same as lower voltage | a higher voltage didn't give more clock, so it uses the lower one's result |
+| passed +300, may go higher | every clock up to your *Try up to* setting passed, so your setting ended the search, not the GPU. Raise it and press *Continue scan* to go on from there (also shown as *N @ M mV, may go higher* when the GPU ran it at M mV) |
 | — under *Gain* | nothing above the stock clock was proven at this voltage (often the power limit). It doesn't mean stock is unstable there; a minus number is only shown when stock, or less, really failed |
 | X needs Y mV, as lower · X needs Y mV | the GPU ran X, but at the higher voltage Y: it doesn't count for this voltage |
 | voided: failed at a higher mV | this voltage's pass no longer counts: the same clock, or a lower one, failed at a higher voltage. More voltage never makes a clock less stable, so the failure wins. The row then shows what a lower voltage proved, or nothing; the recommendations already leave the voided pass out, so there is nothing you need to do |

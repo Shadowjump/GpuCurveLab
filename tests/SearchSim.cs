@@ -742,6 +742,15 @@ static class Sim {
             Search.Apply(pl[4], "FAIL", 2565, 0);
             if (!Smart.StockFailed(pl, pl[4])) Fail("proof: failed stock clock not seen");
         }
+        // "passed +N, may go higher": only when the user's setting ended the search
+        {
+            var pl = fresh(); search(pl, pl[1], 0, 0, 0, null);
+            if (!Smart.StoppedBySetting(pl[1], 300) || Smart.StoppedBySetting(pl[1], 450) || Smart.StoppedBySetting(pl[1], 150)) Fail("setting: free climb " + Dump(pl[1]));
+            foreach (int edge in new[] { 2235, 2400, 2490, 2505 }) foreach (bool lim in new[] { false, true }) {
+                pl = fresh(); search(pl, pl[1], 0, lim ? edge + 15 : 0, lim ? 0 : edge, null);
+                if (Smart.StoppedBySetting(pl[1], 300)) Fail("setting: a real limit at " + edge + " reads as the setting " + Dump(pl[1]));
+            }
+        }
         Console.WriteLine("above-proof failures " + (bad - bad0));
     }
 

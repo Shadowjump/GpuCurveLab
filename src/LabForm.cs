@@ -122,7 +122,7 @@ namespace GpuLab
             // names for screen readers: the number boxes have no label of their own (audit F-23)
             _numMv.AccessibleName = "Flat curve voltage (mV)"; _numMhz.AccessibleName = "Flat curve clock (MHz)";
             _numMargin.AccessibleName = "Safety margin (MHz)"; _numPl.AccessibleName = "Power limit (percent)";
-            _numMax.AccessibleName = "Scan ceiling above stock (MHz)";
+            _numMax.AccessibleName = "Try up to this far above stock (MHz)";
             _chart.AccessibleName = "Voltage and clock chart";
             foreach (Control c in Controls) _advControls.Add(c);   // everything so far is the Advanced view
             BuildSimple();
@@ -342,13 +342,13 @@ namespace GpuLab
 
             // ---- Scanner card
             var scan = _cardScan = CardPanel("3. AUTO-TUNER", new Point(12, 520), new Size(1216, 268));
-            _lvScan = List(new Point(12, 34), new Size(560, 222), new[] { "Voltage", "Stock MHz", "Stable MHz", "Gain", "MHz per mV", "State" }, new[] { 60, 78, 82, 46, 88, 186 });
+            _lvScan = List(new Point(12, 34), new Size(560, 222), new[] { "Voltage", "Stock MHz", "Stable MHz", "Gain", "MHz per mV", "State" }, new[] { 60, 78, 82, 46, 88, 186 }); _lvScan.ShowItemToolTips = true;
             scan.Controls.Add(_lvScan);
             _btnScan = Btn("Start scan", new Point(586, 34), 130, Accent); _btnScan.Click += delegate { StartScan(true); };
             _btnStopScan = Btn("Stop", new Point(722, 34), 70, Line); _btnStopScan.Enabled = false; _btnStopScan.Click += delegate { if (_scan != null) { _scan.Stop(); _lblScan.Text = "Stopping…"; } };
             _btnRestart = Btn("Start over", new Point(798, 34), 100, Line); _btnRestart.Click += delegate { RestartScan(); };
             scan.Controls.Add(_btnScan); scan.Controls.Add(_btnStopScan); scan.Controls.Add(_btnRestart);
-            _lblMax = Note("Ceiling: stock +", new Point(912, 34), 100, 20); _lblMax.AutoSize = true; scan.Controls.Add(_lblMax);
+            _lblMax = Note("Try up to: stock +", new Point(912, 34), 100, 20); _lblMax.AutoSize = true; scan.Controls.Add(_lblMax);
             _numMax = Num(new Point(1016, 31), 0, 5000, Math.Max(0, Math.Min(5000, _maxAbove))); _numMax.Increment = 15; scan.Controls.Add(_numMax);
             _lblMaxUnit = Note("MHz", new Point(1084, 34), 40, 20); _lblMaxUnit.AutoSize = true; scan.Controls.Add(_lblMaxUnit);
             BuildRange(scan);
@@ -1300,7 +1300,7 @@ namespace GpuLab
             if (left > 0 && ask && !_dry && MessageBox.Show(this, string.Format("Scan {0} voltages? It takes roughly {1}–{2} minutes with the GPU at full load and the fans loud, plus a short cold check of each result at the end.\n\n" +
                 "Games or the driver may crash during it (black screen for a few seconds, rarely a freeze). That's how it finds the limit. Progress is saved, so just open this app again and press Continue.\n\n" +
                 "Close games and other GPU apps first, and leave the PC alone meanwhile. Any curve or memory overclock you applied is removed: both are stock when the scan ends (Apply them again, or they come back at the next startup / wake if reapply is on).{3}", left, left * MinutesLow, left * MinutesHigh,
-                _maxAbove > Search.DefaultMaxAboveStockMhz ? string.Format("\n\nYou set the ceiling to stock +{0} MHz{1}. Far above stock a failed step is more likely to freeze the whole PC (hard reset needed) than to give a short black screen. The scan climbs in the smallest steps up there, but the risk is yours.", _maxAbove, Ceiling < _maxAbove ? " (the driver allows +" + Ceiling + ")" : "") : ""),
+                _maxAbove > Search.DefaultMaxAboveStockMhz ? string.Format("\n\nYou set the scan to try up to stock +{0} MHz{1}. Far above stock a failed step is more likely to freeze the whole PC (hard reset needed) than to give a short black screen. The scan climbs in the smallest steps up there, but the risk is yours.", _maxAbove, Ceiling < _maxAbove ? " (the driver allows +" + Ceiling + ")" : "") : ""),
                 "Auto-tuner", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
             _scan = new ScanEngine(_journal, _plan) { DryRun = _dry, MaxAboveStockMhz = _maxAbove, TypicalMv = _typicalMv, TypicalMhz = _typicalMhz, RangeText = RangeText(),
@@ -1392,6 +1392,7 @@ namespace GpuLab
             foreach (ScanPoint p in _plan)
             {
                 bool ceiling = p.LimitMhz > 0 && (p.FailMhz == 0 || p.LimitMhz < p.FailMhz);   // stopped by power / heat, not by a crash
+                bool more = Smart.StoppedBySetting(p, Ceiling);   // ended at the user's own maximum, not at the GPU's
                 string state = cur == p && (_scan.StepKind == "COLD" || _scan.StepKind == "COLDWAIT") ? (_scan.StepKind == "COLD" ? "cold check " + _scan.CurrentMhz : "cooling for cold check")
                     : !p.Finished && cur == p ? (_scan.StepKind == "CONFIRM" ? "confirming " : "testing ") + _scan.CurrentMhz
                     : !p.Scheduled && !p.Finished ? "outside the range" + (p.PassMhz > 0 ? " · ok so far " + p.PassMhz : "")
@@ -1401,7 +1402,7 @@ namespace GpuLab
                     : p.State == "limited" && p.StuckMv > 0 ? "ran at " + p.StuckMv + " mV instead"
                     : p.State == "limited" ? "can't reach it (power limit)"
                     : p.State == "failed" ? "nothing stable"
-                    : p.State == "done" ? (ceiling ? "power-limited" : "done") + (p.ColdDue ? " · cold check due" : p.NeedsCold ? " · not cold-checked" : p.ColdReached ? " · cold ✓" : " · cold: not reached")
+                    : p.State == "done" ? (more ? "passed +" + Ceiling + ", may go higher" : ceiling ? "power-limited" : "done") + (more ? "" : p.ColdDue ? " · cold check due" : p.NeedsCold ? " · not cold-checked" : p.ColdReached ? " · cold ✓" : " · cold: not reached")
                     : p.State;
                 // The Stable column is what is PROVEN at this real voltage (2-minute runs at this voltage or lower), not
                 // the row's own search result, which the GPU may have run at a higher voltage.
@@ -1412,15 +1413,16 @@ namespace GpuLab
                     // the cold-check note stays on these rows too, so both views count the same cold checks (audit F-27)
                     string coldNote = p.State != "done" ? "" : p.ColdDue ? " · cold check due" : p.NeedsCold ? "" : p.ColdReached ? " · cold ✓" : "";
                     if (!own) state = coldNote.Length > 0 ? "same as lower" + coldNote : "same as lower voltage";   // short: the column fits ~30 characters
-                    if (p.StableMhz > proven && p.LiveMv > p.VoltageMv) state = (own ? "done" : "as lower") + " · " + p.StableMhz + " needs " + p.LiveMv + " mV";
+                    if (p.StableMhz > proven && p.LiveMv > p.VoltageMv) state = more ? p.StableMhz + " @ " + p.LiveMv + " mV, may go higher" : (own ? "done" : "as lower") + " · " + p.StableMhz + " needs " + p.LiveMv + " mV";
                 }
                 // Nothing proven at this voltage or lower: the row's own clock ran at a higher one.
-                else if (p.State == "done" && p.StableMhz > 0 && p.LiveMv > p.VoltageMv) state = p.StableMhz + " needs " + p.LiveMv + " mV";
+                else if (p.State == "done" && p.StableMhz > 0 && p.LiveMv > p.VoltageMv) state = more ? p.StableMhz + " @ " + p.LiveMv + " mV, may go higher" : p.StableMhz + " needs " + p.LiveMv + " mV";
                 // A pass that a later failure contradicts (the same clock, or a lower one, failed at a higher voltage) is
                 // not counted any more. Said here, or the row reads "done" next to a lower clock or none (audit FB-01).
                 if (p.Finished && p.ProofList.Any(q => q.Mhz > proven && q.Mv <= p.VoltageMv && Smart.Refuted(_plan, q))) state = "voided: failed at a higher mV";
                 var it = new ListViewItem(new[] { p.VoltageMv + " mV", p.StockMhz.ToString(), p.Finished && proven > 0 ? proven.ToString() : p.PassMhz > 0 && !p.Finished ? "≥ " + p.PassMhz : "—",
                     p.Finished && proven > 0 && (proven >= p.StockMhz || Smart.StockFailed(_plan, p)) ? (proven - p.StockMhz).ToString("+0;-0;0") : "—", p.Finished && proven > 0 ? ((double)proven / p.VoltageMv).ToString("F2") : "—", state });
+                it.ToolTipText = state;   // a long one is cut off in the column
                 it.ForeColor = p.State == "done" ? Good : p.State == "failed" ? Accent : p.State == "limited" ? Dim : p.State == "testing" ? Warn : Txt;
                 _lvScan.Items.Add(it);
             }

@@ -560,6 +560,16 @@ namespace GpuLab
             return p.Scheduled && p.State == "done" && p.PassMhz > 0 && Search.Next(p, 0, maxAboveStock - Search.FineMhz, 0).Kind == "TEST";
         }
 
+        /// <summary>The search of this row ended at the highest clock the user's setting allows, with nothing failed or
+        /// unreachable up to there: the GPU may do more. One clock bin of slack, as in HasRoom.</summary>
+        public static bool StoppedBySetting(ScanPoint p, int maxAboveStock)
+        {
+            if (p.State != "done" || p.StableMhz <= 0 || maxAboveStock <= 0) return false;
+            int top = p.StockMhz + maxAboveStock;
+            return p.StableMhz > top - 2 * Search.FineMhz && p.StableMhz <= top + Search.FineMhz
+                && (p.FailMhz == 0 || p.FailMhz > top) && (p.LimitMhz == 0 || p.LimitMhz > top);
+        }
+
         /// <summary>Reopens finished points that have room left under a (raised) ceiling. Returns how many.</summary>
         public static int Reopen(List<ScanPoint> pts, int maxAboveStock)
         {

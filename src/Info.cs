@@ -66,7 +66,7 @@ namespace GpuLab
             line("");
             line("[Lab files] " + LabPaths.Dir);
             line("test load: " + (GlLoad.UseFlat ? "flat shader (laptop GPU), " + FlatLoadForm.StoredPasses + " pass(es) per frame" : "furry donut"));
-            line("scan ceiling setting: stock +" + LabSettings.LoadMaxAboveStockMhz() + " MHz");
+            line("scan tries up to: stock +" + LabSettings.LoadMaxAboveStockMhz() + " MHz");
             // what a scan started now would use; what earlier runs used is in their journals' OPTIONS lines
             ScanRange r = LabSettings.LoadRange();
             line("scan voltages: " + (r.FromMv > 0 ? r.FromMv + " mV" : "usual - " + r.BelowUsualMv + " mV") + " to " + (r.ToMv > 0 ? r.ToMv + " mV" : "usual") + ", every " + r.StepMv + " mV");

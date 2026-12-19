@@ -156,7 +156,7 @@ namespace GpuLab
                 Label head = text("SCAN", Dim, SStep); head.Margin = new Padding(0); col.Controls.Add(head);
                 NumericUpDown max = twin(_numMax), from = twin(_numFrom), to = twin(_numTo), step = twin(_numStep);
                 from.Enabled = to.Enabled = !busy && _numFrom.Enabled;
-                row(new Control[] { inline("Ceiling: stock +"), max, inline("MHz") });
+                row(new Control[] { inline("Try up to: stock +"), max, inline("MHz") });
                 note("The highest clock the scan tries at each voltage. Above +" + Search.DefaultMaxAboveStockMhz + " MHz it warns before it starts: a failed step that high can freeze the PC.");
                 row(new Control[] { inline("Voltages"), from, inline("to"), to, inline("mV, every"), step, inline("mV") });
                 note(RangeNote.Replace("\n", " ") + (_typicalMv > 0 ? "" : " Profile the GPU first to set it."));
