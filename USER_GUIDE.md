@@ -130,7 +130,7 @@ The **table** has one row per tested voltage:
 | done | best clock found and confirmed with a 2-minute run |
 | same as lower voltage | a higher voltage didn't give more clock, so it uses the lower one's result |
 | as lower · X needs Y mV | the next clock up only ran at a higher voltage than this one |
-| voided: failed at a higher mV | this voltage's pass no longer counts: the same clock, or a lower one, failed at a higher voltage. More voltage never makes a clock less stable, so the failure wins. **Start over** tests it again |
+| voided: failed at a higher mV | this voltage's pass no longer counts: the same clock, or a lower one, failed at a higher voltage. More voltage never makes a clock less stable, so the failure wins. The row then shows what a lower voltage proved, or nothing; the recommendations already leave the voided pass out, so there is nothing you need to do |
 | cold check due | waiting for the cold check (also shown after *same as lower*) |
 | cold ✓ | passed the cold check |
 | cold: not reached | even cool, the GPU didn't stay at the clock long enough to judge (not a failure) |

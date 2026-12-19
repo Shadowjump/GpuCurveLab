@@ -149,7 +149,7 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 
 Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `mem-journal.txt`, `gpu-curve.txt`,
 `power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `load-mix.txt`,
-`flat-load.txt` (laptops).
+`flat-load.txt` (laptops), `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`.
 Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
 `--noupdate` to skip the check.

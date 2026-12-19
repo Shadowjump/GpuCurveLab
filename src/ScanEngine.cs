@@ -285,7 +285,7 @@ namespace GpuLab
                             string e = RestartLoads();
                             if (e != null) { _abort = e; _stop = true; return StepResult.Abort; }
                         }
-                        else if (!LoadsAlive(5))
+                        else if (!LoadsAlive(DryRun ? 1 : 5))
                         {
                             // A wrong result is often followed by a driver reset a second or two later. Found here, on
                             // the stock curve, it is not blamed on the next clock (audit FB-04).

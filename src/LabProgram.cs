@@ -117,16 +117,28 @@ namespace GpuLab
                     // so an open step is a dead one. The journal is not touched: the window still writes the step down as
                     // failed. Once per open step (reapply-seen.txt), or every wake would reset and reapply.
                     // NOT run on hardware yet.
-                    bool memDead = false;
+                    // Only a curve that IS the scan's is reset: flat at the step's clock from the step's voltage up (stock
+                    // clocks move ~20 MHz with temperature, so within 3 bins). The user's own curve, put back by an earlier
+                    // reapply after a reboot, or another tool's, is left alone. The memory offset likewise (below).
+                    bool memDead = false; int memDeadMhz = 0;
                     try
                     {
                         List<CurvePoint> left = coreNew || memNew ? NvCurve.Read() : null;
                         bool edited = left != null && left.Any(p => p.OffsetMhz != 0);
                         if (coreNew && edited)
-                            say(NvCurve.ResetToStock() ? "a scan was cut off mid-test (" + coreOpen + "): the curve it left was put back to stock"
-                                                       : "a scan was cut off mid-test (" + coreOpen + "), and its curve could NOT be reset: " + NvCurve.LastError);
+                        {
+                            string[] f = coreOpen.Split(' '); int omv = 0, omhz = 0;
+                            CurvePoint at = f.Length >= 5 && Inv.TryInt(f[3], out omv) && Inv.TryInt(f[4], out omhz) ? Smart.Anchor(left, omv) : null;
+                            if (at == null || at.OffsetMhz == 0 || Math.Abs(at.FreqMhz - omhz) > 3 * Search.FineMhz)
+                                say("a scan was cut off mid-test (" + coreOpen + "); the curve on the GPU is not that test's, left as it is");
+                            else
+                                say(NvCurve.ResetToStock() ? "a scan was cut off mid-test (" + coreOpen + "): the curve it left was put back to stock"
+                                                           : "a scan was cut off mid-test (" + coreOpen + "), and its curve could NOT be reset: " + NvCurve.LastError);
+                        }
                         if (memNew)
                         {
+                            string[] f = memOpen.Split(' ');
+                            if (f.Length >= 4) Inv.TryInt(f[3], out memDeadMhz);
                             memDead = true;
                             // the memory scan's clock pins; the core one only on a stock curve (a lab curve may need its cap)
                             Nvml.UnlockMemClock(); if (left != null && !edited) Nvml.UnlockClocks();
@@ -149,6 +161,7 @@ namespace GpuLab
                         int mo, mmin, mmax, mbase;
                         if (!NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase)) say("memory: not adjustable now (" + NvCurve.LastError + "), skipped");
                         else if (mo == c.MemMhz) say("memory: already " + c.MemMhz.ToString("+0;-0;0") + " MHz");
+                        else if (c.MemMhz == 0 && mo != memDeadMhz) say("memory: at " + mo.ToString("+0;-0;0") + " MHz, not the cut-off scan's offset: left as it is");
                         else { needMem = true; memBefore = mo; }
                     }
                     if (!needCore && !needMem) return 0;
