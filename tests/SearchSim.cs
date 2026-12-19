@@ -7,6 +7,185 @@ static class Sim {
     static int bad = 0, runs = 0;
     static void Fail(string s) { bad++; if (bad < 30) Console.WriteLine("FAIL " + s); }
     // edge = highest truly stable clock; limit = lowest clock the GPU can't reach (0 = none); confirmEdge = highest clock surviving the long run
+    static ScanRange Range(int below, bool fine) { return new ScanRange { BelowUsualMv = below, StepMv = fine ? ScanRange.FineStepMv : Search.PlanStepMv }; }
+    static List<ScanPoint> Plan(List<CurvePoint> c, int typ, int below, bool fine) { return Smart.PlanScan(c, typ, Range(below, fine)).Where(p => p.Scheduled).ToList(); }
+    // the voltages 0.3.7 planned: the automatic range must still give exactly these (the journal is keyed by voltage)
+    static List<int> Plan037(List<CurvePoint> curve, int typicalMv, int belowMv, bool fine) {
+        var plan = new List<int>(); int lo = typicalMv - Math.Max(25, belowMv), last = -100;
+        foreach (CurvePoint p in curve) { if (p.VoltageMv < lo || p.VoltageMv > typicalMv + 5 || p.VoltageMv - last < 25) continue; plan.Add(p.VoltageMv); last = p.VoltageMv; }
+        if (!fine) return plan;
+        var all = new List<int>();
+        for (int i = 0; i < plan.Count; i++) {
+            all.Add(plan[i]); if (i + 1 == plan.Count) break;
+            int a = plan[i], b = plan[i + 1], mid2 = a + b;
+            CurvePoint m = curve.Where(p => p.VoltageMv > a && p.VoltageMv < b && all.All(q => q != p.VoltageMv)).OrderBy(p => Math.Abs(2 * p.VoltageMv - mid2)).ThenBy(p => p.VoltageMv).FirstOrDefault();
+            if (m != null) all.Add(m.VoltageMv);
+        }
+        return all;
+    }
+    // GitHub issues 3 and 4 (0.3.8): voltage range and step, test options, unconfirmed memory results, what a step did.
+    static void Issues(string dir) {
+        int bad0 = bad;
+        // the reporter's laptop: 127 points, 450-1237 mV, 6.25 mV apart (shown as whole mV)
+        var c = new List<CurvePoint>();
+        for (int i = 0; i < 127; i++) { int mv = (int)(450 + 6.25 * i); c.Add(new CurvePoint { Slot = i, VoltageMv = mv, FreqMhz = mv < 493 ? 210 : 210 + (int)((mv - 493) * 2.45), OffsetMhz = 0 }); }
+        foreach (int typ in new[] { 700, 881, 955, 1075, 1081, 1237 }) foreach (int below in new[] { 25, 100, 150, 200 }) foreach (bool fine in new[] { false, true }) {
+            string got = string.Join(" ", Plan(c, typ, below, fine).Select(p => p.VoltageMv.ToString()).ToArray()), want = string.Join(" ", Plan037(c, typ, below, fine).Select(v => v.ToString()).ToArray());
+            if (got != want) Fail("range: automatic " + typ + "-" + below + (fine ? " fine" : "") + " is " + got + ", 0.3.7 gave " + want);
+        }
+        Func<int, int, int, List<ScanPoint>> sched = (from, to, step) => Smart.PlanScan(c, 1075, new ScanRange { FromMv = from, ToMv = to, StepMv = step }).Where(p => p.Scheduled).ToList();
+        var low = sched(695, 800, 25);
+        if (low.Count < 4 || low[0].VoltageMv < 695 || low[0].VoltageMv > 706 || low.Last().VoltageMv > 800) Fail("range: 695-800 is " + string.Join(" ", low.Select(p => p.VoltageMv.ToString()).ToArray()));
+        if (sched(700, 0, 25).Last().VoltageMv > 1080 || sched(700, 0, 25).Last().VoltageMv < 1050) Fail("range: open top");
+        if (sched(700, 800, 5).Count != c.Count(p => p.VoltageMv >= 700 && p.VoltageMv <= 800)) Fail("range: step 5 is not every point");
+        if (sched(450, 1237, 5).Count != 127) Fail("range: whole curve " + sched(450, 1237, 5).Count);
+        if (sched(1300, 1400, 25).Count != sched(0, 0, 25).Count) Fail("range: nothing in it does not fall back to the automatic one");
+        foreach (int step in new[] { 5, 10, 12, 18, 25, 40, 50 }) {
+            var p = sched(600, 1000, step); if (p.Count == 0 || p.Select(x => x.VoltageMv).Distinct().Count() != p.Count) Fail("range: step " + step);
+            for (int i = 1; i < p.Count; i++) { int d = p[i].VoltageMv - p[i - 1].VoltageMv; if (d <= 0 || d > step + 8) Fail("range: step " + step + " has a gap of " + d); }
+        }
+        // results outside the range: kept and proven, not tested any further
+        {
+            string jp = Path.Combine(dir, "scan-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            var j = new Journal(dir, false);
+            j.Write("CONFIRM", 881, 1905, ""); j.Write("PASS", 881, 1905, "live 881 mV 1905 MHz 100%"); j.Write("DONE", 881, 1905, "confirmed");
+            j.Write("OPTIONS", 0, 0, "9 voltages 875-1075 mV (automatic), every 25 mV");
+            j.Write("TEST", 906, 1935, ""); j.Write("PASS", 906, 1935, ""); j.Write("TEST", 931, 1995, ""); j.Write("FAIL", 931, 1995, "x");
+            if (j.OpenStep() != null) Fail("range: OPTIONS left a step open");
+            var full = Smart.PlanScan(c, 1075, new ScanRange { FromMv = 700, ToMv = 800 }); string m = j.Replay(full, true); var v = Smart.Visible(full);
+            if (m != null) Fail("range: crash message " + m);
+            ScanPoint done = v.FirstOrDefault(p => p.VoltageMv == 881), open = v.FirstOrDefault(p => p.VoltageMv == 906);
+            if (done == null || done.Scheduled || done.ColdDue || !done.NeedsCold || Smart.ProvenAt(v, 881) != 1905) Fail("range: the result outside it is lost");
+            if (open == null || open.Todo || open.Finished) Fail("range: an unfinished voltage outside it is still tested");
+            if (v.Count(p => p.Todo) != sched(700, 800, 25).Count) Fail("range: to do " + v.Count(p => p.Todo));
+            for (int i = 1; i < v.Count; i++) if (v[i].VoltageMv <= v[i - 1].VoltageMv) Fail("range: list not sorted");
+            File.Delete(jp);
+        }
+        // a voltage whose clocks can't be held (no cap) is not "unstable": it was never tested; old journals said so
+        {
+            var sp = new ScanPoint { Slot = 1, VoltageMv = 760, StockMhz = 937 }; NextStep s = Search.Next(sp, 0, 300, 2285);
+            if (s.Kind != "SKIP" || !s.Note.StartsWith("not tested")) Fail("untested: " + s.Kind + " " + s.Note);
+            Search.Apply(sp, s.Kind, s.Mhz, 0); if (!sp.Finished || sp.State != "limited" || !sp.Untried) Fail("untested: live state " + sp.State);
+            Smart.Reopen(new List<ScanPoint> { sp }, 300); if (!sp.Finished) Fail("untested: the window's plan reads as unfinished");
+            sp.State = "planned"; if (Search.Next(sp, 0, 300, 0).Kind != "TEST") Fail("untested: not tried again with a cap");
+            var old = new ScanPoint { Slot = 1, VoltageMv = 760, StockMhz = 937 }; Search.Apply(old, "DONE", 0, 0);
+            if (old.Finished || old.Touched) Fail("untested: an old DONE 0 without a test still counts as a result");
+            var real = new ScanPoint { Slot = 1, VoltageMv = 760, StockMhz = 937 }; Search.Apply(real, "TEST", 930, 0); Search.Apply(real, "FAIL", 930, 0); Search.Apply(real, "DONE", 0, 0);
+            if (real.State != "failed") Fail("untested: a tested voltage must stay failed");
+        }
+        // the climb step and the lowest clock
+        foreach (int coarse in new[] { 15, 30, 45, 60 }) foreach (int below in new[] { 60, 300, 600 })
+            for (int off = -700; off <= 400; off += 35) {
+                var sp = new ScanPoint { Slot = 1, VoltageMv = 700, StockMhz = 1417 }; int edge = 1417 + off, n = 0; string tag = "tuning " + coarse + "/" + below + " edge " + off;
+                while (true) {
+                    if (++n > 200) { Fail(tag + " no end"); break; }
+                    NextStep s = Search.Next(sp, 0, 300, 0, coarse, below);
+                    if (s.Kind == "DONE" || s.Kind == "SKIP") { Search.Apply(sp, s.Kind, s.Mhz, 0); break; }
+                    if (s.Mhz < 1417 - below || s.Mhz % 15 != 0) Fail(tag + " tested " + s.Mhz);
+                    if (sp.PassMhz > 0 && s.Mhz - sp.PassMhz > coarse) Fail(tag + " jump " + (s.Mhz - sp.PassMhz));
+                    Search.Apply(sp, s.Kind, s.Mhz, 0); Search.Apply(sp, s.Mhz <= edge ? "PASS" : "FAIL", s.Mhz, s.Mhz <= edge ? 700 : 0);
+                }
+                int want = Math.Min(edge, 1417 + 300) / 15 * 15;
+                if (edge >= 1417 - below + coarse && sp.StableMhz != want) Fail(tag + " found " + sp.StableMhz + ", want " + want);
+                if (sp.StableMhz > edge) Fail(tag + " above the truth");
+            }
+        // the pause after a voltage jump really cools: their full load was 75 C, the old resume point 78 C
+        if (CoolTrack.JumpGoal(78, 75) != 60 || CoolTrack.JumpGoal(65, 90) != 65 || CoolTrack.JumpGoal(78, 0) != 78 || CoolTrack.JumpGoal(78, 45) != 40) Fail("jump goal");
+        // their memory journal: +600 passed 30 s, +800 gave a CUDA error, no confirm
+        {
+            string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            File.WriteAllLines(jp, new[] { "2026-12-19 16:06:41 BASE 0 0.0", "2026-12-19 16:07:12 BASE 0 177.0 6001 MHz core 1710 W=44.1", "2026-12-19 16:07:12 TEST 200 0.0", "2026-12-19 16:07:43 PASS 200 185.7 6201 MHz core 1710 W=45.7",
+                "2026-12-19 16:07:43 TEST 400 0.0", "2026-12-19 16:08:14 PASS 400 191.9 6401 MHz core 1710 W=46.6", "2026-12-19 16:08:14 TEST 600 0.0", "2026-12-19 16:08:45 PASS 600 198.3 6601 MHz core 1710 W=47.8",
+                "2026-12-19 16:08:45 TEST 800 0.0", "2026-12-19 16:08:52 STOP 800 0.0 could not set the offset", "2026-12-19 16:12:28 BASE 0 0.0", "2026-12-19 16:12:59 BASE 0 179.6 6001 MHz core 1710 W=44.4",
+                "2026-12-19 16:12:59 TEST 800 0.0", "2026-12-19 16:13:00 FAIL 800 0.0 CUDA / driver error: CUDA error 700" });
+            var j = new MemJournal(dir, false); var st = new MemState(); j.Replay(st, false);
+            if (st.Best() != 600 || st.Confirmed() || st.Pick(0, 50) != 0 || st.Pick(600, 50) != 0 || st.Pick(200, 50) != 0) Fail("issue 3: an unconfirmed offset can be applied");
+            if (!st.Detail.ContainsKey(800) || st.Detail[800].Why != "CUDA / driver error: CUDA error 700" || st.Watts[600] != 47.8) Fail("issue 3: reason / power not read");
+            var n = MemScan.Next(st, 3000); if (n.Key != "TEST" || n.Value != 700) Fail("issue 3: next is " + n.Key + " " + n.Value);
+            j.Write("STOP", 0, 0, "after the error: the memory test could not start again: x"); j.Write("OPTIONS", 0, 0, new MemTuning() + " vram=2560 of 4096 MB");
+            var s2 = new MemState(); if (j.Replay(s2, true) != null || MemDump(s2) != MemDump(st) || j.OpenStep() != null) Fail("issue 3: STOP / OPTIONS lines changed the result");
+            j.Write("CONFIRM", 600, 0, ""); j.Write("CONFIRMED", 600, 198.0, "6601 MHz core 1710 W=47.8 early=198.1 late=197.9 n=130 s=300 vram=2560 T=64 Tm=80 sw=14 bw=197.5-198.4");
+            j.Replay(st, false); MemDetail d = st.Detail[600];
+            if (!st.Confirmed() || st.Pick(0, 50) != 550 || st.Pick(0, 100) != 500 || st.Pick(400, 50) != 400 || st.Pick(800, 50) != 550) Fail("issue 3: confirmed pick");
+            if (d.Checks != 130 || d.Seconds != 300 || d.VramMb != 2560 || d.MaxC != 64 || d.MaxMemC != 80 || d.Switches != 14 || d.Bandwidth != "197.5-198.4" || d.Why != null) Fail("issue 3: detail " + d.Text());
+            if (d.Text() != "130 checks of 2.5 GB in 5 min, 14 clock switches, 197.5-198.4 GB/s, GPU max 64 \u00B0C, memory max 80 \u00B0C") Fail("issue 3: text " + d.Text());
+            st.CapMhz = 400; if (st.Best() != 400 || st.Confirmed() || MemScan.Next(st, 400).Key != "CONFIRM" || MemScan.Next(st, 400).Value != 400) Fail("memory maximum: " + st.Best());
+            j.Write("CONFIRM", 600, 0, ""); var s3 = new MemState(); j.Replay(s3, true);
+            if (s3.FailMhz != 600 || s3.Confirmed() || s3.Detail[600].Why == null || s3.Detail[600].Checks != 0) Fail("issue 3: crash in the confirm");
+            File.Delete(jp);
+        }
+        // a finished voltage at the ceiling stays finished when the stock curve reads one bin higher; a raised ceiling reopens it
+        {
+            Func<int, int, bool> room = (stock, ceil) => Smart.HasRoom(new ScanPoint { VoltageMv = 835, StockMhz = stock, PassMhz = 2655, ConfirmedMhz = 2655, StableMhz = 2655, State = "done" }, ceil);
+            if (room(2205, 450) || room(2212, 450) || room(2220, 450) || !room(2205, 480) || !room(2205, 600)) Fail("room: one bin of drift");
+        }
+        // the GPU's lowest load voltage (RTX 5080: 800 mV at every clock of the 760 mV row): two clocks, then the right reason
+        {
+            Func<int, ScanPoint> pt = mv => new ScanPoint { VoltageMv = mv, StockMhz = 930 };
+            // issue 4's pattern: the GPU jumps to its usual full-load voltage but idles far lower: the whole search runs, no minimum claimed
+            foreach (int idle in new[] { 0, 620 })
+            {
+                Search.IdleMv = idle; var q = new ScanPoint { VoltageMv = 906, StockMhz = 1600 }; int t = 0; NextStep m;
+                while ((m = Search.Next(q, 0, 450, 0)).Kind == "TEST" && t < 20) { t++; Search.Apply(q, "LIMIT", m.Mhz, 1075); }
+                if (t < 5 || q.FloorMv != 0 || m.Kind != "SKIP" || !m.Note.Contains("1075 mV instead")) Fail("floor: issue 4, idle " + idle + ": " + t + " tests, " + m.Kind + " " + m.Note);
+                // one step that holds the voltage and it goes on as usual
+                q = new ScanPoint { VoltageMv = 906, StockMhz = 1600 }; Search.Apply(q, "LIMIT", 1605, 1075); Search.Apply(q, "LIMIT", 1545, 1075); Search.Apply(q, "PASS", 1485, 905); if (Search.Next(q, 0, 450, 0).Kind != "TEST") Fail("floor: issue 4 pass");
+            }
+            Search.IdleMv = 800;
+            var sp = pt(760); int tests = 0; NextStep n;
+            while ((n = Search.Next(sp, 0, 450, 0)).Kind == "TEST" && tests < 20) { tests++; Search.Apply(sp, "TEST", n.Mhz, 0); Search.Apply(sp, "LIMIT", n.Mhz, 800); }
+            if (tests != 2 || n.Kind != "SKIP" || !n.Note.Contains("800 mV")) Fail("floor: " + tests + " tests, then " + n.Kind + " " + n.Note);
+            // fine steps: 15 MHz apart proves nothing yet, 60 does
+            sp = pt(760); tests = 0; while ((n = Search.Next(sp, 0, 450, 0, 15)).Kind == "TEST" && tests < 40) { tests++; Search.Apply(sp, "LIMIT", n.Mhz, 800); }
+            if (tests != 5 || n.Kind != "SKIP") Fail("floor, fine steps: " + tests + " " + n.Kind);
+            // the voltage comes down with the clock, a power limit in between, or a later pass: not the floor
+            sp = pt(760); Search.Apply(sp, "LIMIT", 930, 840); Search.Apply(sp, "LIMIT", 870, 820); if (sp.FloorMv != 0 || Search.Next(sp, 0, 450, 0).Kind != "TEST") Fail("floor: falling voltage");
+            sp = pt(760); Search.Apply(sp, "LIMIT", 930, 800); Search.Apply(sp, "LIMIT", 870, 0); if (sp.FloorMv != 0) Fail("floor: power limit");
+            sp = pt(760); Search.Apply(sp, "LIMIT", 930, 800); Search.Apply(sp, "LIMIT", 870, 800); Search.Apply(sp, "PASS", 810, 765); if (sp.FloorMv != 0) Fail("floor: pass");
+            // the same from the journal, with its old closing line
+            string jp = Path.Combine(dir, "scan-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            File.WriteAllLines(jp, new[] { "2026-12-19 15:51:00 TEST 760 930", "2026-12-19 15:51:20 LIMIT 760 930 GPU ran at 800 mV instead of 760 mV", "2026-12-19 15:51:44 TEST 760 870", "2026-12-19 15:52:05 LIMIT 760 870 GPU ran at 800 mV instead of 760 mV",
+                "2026-12-19 15:54:19 SKIP 760 0 could not be reached (power or heat limit)", "2026-12-19 15:55:00 TEST 785 1500", "2026-12-19 15:55:30 LIMIT 785 1500 GPU only reached 1400 MHz at 785 mV (held back by power limit)" });
+            var pl = new List<ScanPoint> { pt(760), pt(785) }; new Journal(dir, false).Replay(pl, false);
+            if (pl[0].FloorMv != 800 || pl[0].State != "limited" || pl[1].FloorMv != 0 || pl[1].HighMv != 0) Fail("floor from the journal: " + pl[0].FloorMv + " " + pl[0].State + " " + pl[1].HighMv);
+            File.Delete(jp); Search.IdleMv = 0;
+        }
+        // RTX 5080, driver 621.24: the test ran at 14801, not 15001 MHz; every offset was applied but called "not reached"
+        {
+            string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+            File.WriteAllLines(jp, new[] { "2026-12-19 13:34:32 BASE 0 0.0", "2026-12-19 13:35:05 BASE 0 807.1 14801 MHz core 2310 W=163.0 n=414 s=30 vram=12736 T=51 Tm=80 bw=714.7-809.3",
+                "2026-12-19 13:35:05 TEST 200 0.0", "2026-12-19 13:35:35 LIMIT 200 805.8 memory ran 15001 MHz, not 15201 n=418 s=30", "2026-12-19 13:35:35 TEST 100 0.0", "2026-12-19 13:36:35 LIMIT 100 798.7 memory ran 14901 MHz, not 15101 n=818 s=60",
+                "2026-12-19 13:36:35 TEST 50 0.0", "2026-12-19 13:37:35 LIMIT 50 796.7 memory ran 14851 MHz, not 15051 n=818 s=60", "2026-12-19 13:37:35 DONE 0 0.0 stock is best" });
+            var j = new MemJournal(dir, false); var st = new MemState(); string m = j.Replay(st, true); var n = MemScan.Next(st, 2800);
+            if (m != null || st.Done || st.LimitMhz != 0 || st.Result.Count != 0 || n.Key != "TEST" || n.Value != 200) Fail("gap: old journal gives " + MemDump(st) + " next " + n.Key + " " + n.Value);
+            // a real limit (the driver ignored the offset) stays one
+            File.WriteAllLines(jp, new[] { "2026-12-19 13:35:05 BASE 0 807.1 15001 MHz core 2310 W=163.0", "2026-12-19 13:35:05 TEST 200 0.0", "2026-12-19 13:35:35 LIMIT 200 805.8 memory ran 15001 MHz, not 15201",
+                "2026-12-19 13:35:35 TEST 100 0.0", "2026-12-19 13:36:35 LIMIT 100 798.7 memory ran 15001 MHz, not 15101", "2026-12-19 13:36:35 TEST 50 0.0", "2026-12-19 13:37:35 LIMIT 50 796.7 memory ran 15001 MHz, not 15051", "2026-12-19 13:37:35 DONE 0 0.0 stock is best" });
+            j.Replay(st, true); if (!st.Done || st.LimitMhz != 50) Fail("gap: a real limit was dropped " + MemDump(st));
+            if (MemScan.GapOf(15001, 14801) != 200 || MemScan.GapOf(15001, 15001) != 0 || MemScan.GapOf(14001, 11001) != 0 || MemScan.GapOf(15001, 0) != 0 || MemScan.GapOf(15001, 15201) != 0) Fail("gap size");
+            File.Delete(jp);
+        }
+        // an unfinished 0.3.7 scan (median speeds) continued with the 90th percentile: the old steps keep their gain over stock
+        {
+            string jp = Path.Combine(dir, "mem-journal.txt"); var j = new MemJournal(dir, false); var st = new MemState();
+            var old = new List<string> { "2026-12-01 10:00:00 BASE 0 0.0", "2026-12-01 10:00:30 BASE 0 800.0 15001 MHz core 2310 W=160.0", "2026-12-01 10:00:30 TEST 200 0.0", "2026-12-01 10:01:00 PASS 200 808.0 15201 MHz core 2310 W=161.0" };
+            File.WriteAllLines(jp, old.ToArray()); j.Replay(st, false); if (st.Best() != 200 || Math.Abs(st.Gbps[200] - 808) > 0.01) Fail("p90: old journal alone " + MemDump(st));
+            old.Add("2026-12-19 10:00:00 BASE 0 0.0"); File.WriteAllLines(jp, old.ToArray()); j.Replay(st, false); if (Math.Abs(st.Gbps[200] - 808) > 0.01) Fail("p90: scaled by an opening line");
+            old.Add("2026-12-19 10:00:30 BASE 0 808.0 15001 MHz core 2310 W=160.0 n=1 s=30 bw=1.0-2.0" + MemJournal.P90); File.WriteAllLines(jp, old.ToArray()); j.Replay(st, false);
+            if (st.Best() != 200 || Math.Abs(st.Gbps[200] - 816.08) > 0.01) Fail("p90: gain over stock lost " + MemDump(st));
+            old.Add("2026-12-20 10:00:30 BASE 0 820.0 15001 MHz core 2310 W=160.0" + MemJournal.P90); File.WriteAllLines(jp, old.ToArray()); j.Replay(st, false); if (Math.Abs(st.Gbps[200] - 816.08) > 0.01) Fail("p90: scaled twice");
+            File.Delete(jp);
+        }
+        // options files: out-of-range numbers never make a bigger step or a shorter test than the defaults
+        {
+            var t = new MemTuning { StartMhz = 0, MaxMhz = -5, CoarseMhz = 900, FineMhz = 3, MarginMhz = 0, CoarseSeconds = 1, StepSeconds = 1, ConfirmSeconds = 1 }.Clamp();
+            if (t.CoarseMhz != 200 || t.FineMhz != 25 || t.MarginMhz != 50 || t.StartMhz != 25 || t.MaxMhz != 0 || t.CoarseSeconds != 30 || t.StepSeconds != 60 || t.ConfirmSeconds != 300) Fail("memory options clamp " + t);
+            var s = new ScanTuning { CoarseMhz = 500, MaxBelowMhz = 5000, StepSeconds = 1, ConfirmSeconds = 1 }.Clamp();
+            if (s.CoarseMhz != 60 || s.MaxBelowMhz != 900 || s.StepSeconds != 30 || s.ConfirmSeconds != 120) Fail("scan options clamp " + s);
+            if (new MemTuning().Clamp().ToString() != new MemTuning().ToString() || new ScanTuning().Clamp().ToString() != new ScanTuning().ToString()) Fail("the defaults are not inside their own ranges");
+        }
+        Console.WriteLine("issue 3 / 4 failures " + (bad - bad0));
+    }
     static int Run(ScanPoint sp, int ceil, int edge, int limit, int confirmEdge, int hint, Journal j, string tag, bool checkSteps) {
         int steps = 0;
         while (true) {
@@ -37,22 +216,22 @@ static class Sim {
         var stock = new List<CurvePoint>();
         for (int mv = 600, slot = 0; mv <= 1100; mv += 5, slot++) { int f = 800 + (mv - 600) * 5; stock.Add(new CurvePoint { Slot = slot, VoltageMv = mv, FreqMhz = f, OffsetMhz = 0 }); }
         Func<int, int> stockAt = mv => 800 + (mv - 600) * 5;
-        var plan = Smart.PlanScan(stock, 1010, 150);
+        var plan = Plan(stock, 1010, 150, false);
         if (plan.Count != 7 || plan[0].VoltageMv != 860 || plan[6].VoltageMv != 1010) Fail("shape: plan " + plan.Count);
-        if (Smart.PlanScan(stock, 1010, 200).Count != 9) Fail("shape: wider plan " + Smart.PlanScan(stock, 1010, 200).Count);
+        if (Plan(stock, 1010, 200, false).Count != 9) Fail("shape: wider plan " + Plan(stock, 1010, 200, false).Count);
         // finer voltage steps: every normal point kept (same voltages = same journal rows), one real point between each pair
         {
-            var fine = Smart.PlanScan(stock, 1010, 150, true);
+            var fine = Plan(stock, 1010, 150, true);
             if (fine.Count != 13) Fail("fine: plan " + fine.Count);
             if (plan.Any(c => !fine.Any(f => f.VoltageMv == c.VoltageMv && f.Slot == c.Slot))) Fail("fine: lost a normal point");
             for (int i = 1; i < fine.Count; i++) if (fine[i].VoltageMv <= fine[i - 1].VoltageMv) Fail("fine: not sorted at " + i);
             if (fine[1].VoltageMv != 870) Fail("fine: midpoint of 860/885 is " + fine[1].VoltageMv + ", want 870 (tie goes low)");
-            if (Smart.PlanScan(stock, 1010, 150, false).Count != 7) Fail("fine off changed the plan");
+            if (Plan(stock, 1010, 150, false).Count != 7) Fail("fine off changed the plan");
             // the real RTX 5070 Ti laptop curve: points 5-10 mV apart, unevenly
             var real = new List<CurvePoint>(); int sl = 0;
             foreach (int v in new[] { 785,790,795,800,810,815,820,825,835,840,845,850,860,865,870,875,885,890,895,900,910,915,920,925,935,940,945,950,960,965,970,975,985,990,995,1000,1010,1015 })
                 real.Add(new CurvePoint { Slot = sl++, VoltageMv = v, FreqMhz = 2000 + v, OffsetMhz = 0 });
-            var rc = Smart.PlanScan(real, 1010, 200); var rf = Smart.PlanScan(real, 1010, 200, true);
+            var rc = Plan(real, 1010, 200, false); var rf = Plan(real, 1010, 200, true);
             if (rf.Count != rc.Count * 2 - 1) Fail("fine real: " + rc.Count + " -> " + rf.Count);
             for (int i = 1; i < rf.Count; i++) { int d = rf[i].VoltageMv - rf[i - 1].VoltageMv; if (d < 5 || d > 20) Fail("fine real: gap " + d + " mV at " + rf[i].VoltageMv); }
             Console.WriteLine("fine plan (real curve): " + string.Join(" ", rf.Select(q => q.VoltageMv.ToString()).ToArray()));
@@ -61,12 +240,14 @@ static class Sim {
             var jj = new Journal(a0, false); int midMv = rf[1].VoltageMv;
             jj.Write("TEST", midMv, 2800, ""); jj.Write("PASS", midMv, 2800, "live " + midMv + " mV 2800 MHz 97%");
             jj.Write("TEST", rc[0].VoltageMv, 2700, ""); jj.Write("PASS", rc[0].VoltageMv, 2700, "");
-            var full = Smart.PlanScan(real, 1010, 200, true); jj.Replay(full, false);
-            var off = Smart.Visible(full, false); var on = Smart.Visible(full, true);
+            var fullOff = Smart.PlanScan(real, 1010, Range(200, false)); jj.Replay(fullOff, false);
+            var fullOn = Smart.PlanScan(real, 1010, Range(200, true)); jj.Replay(fullOn, false);
+            var off = Smart.Visible(fullOff); var on = Smart.Visible(fullOn);
             if (on.Count != rf.Count) Fail("fine journal: on shows " + on.Count);
             // off: the normal rows + only the in-between row that holds a result (its proof must stay usable)
             if (off.Count != rc.Count + 1 || off[1].VoltageMv != midMv || off[1].PassMhz != 2800 || off[0].PassMhz != 2700) Fail("fine journal: off shows " + off.Count + " rows");
-            if (Smart.Visible(Smart.PlanScan(real, 1010, 200, true), false).Count != rc.Count) Fail("fine off, nothing scanned: extra rows");
+            if (off[1].Scheduled || off[1].Todo || !off[0].Scheduled) Fail("fine journal: the in-between row is still tested with fine off");
+            if (Smart.Visible(Smart.PlanScan(real, 1010, Range(200, false))).Count != rc.Count) Fail("fine off, nothing scanned: extra rows");
             File.Delete(jp);
         }
         // proofs at REAL voltages (a row often runs a little off its planned voltage)
@@ -220,7 +401,7 @@ static class Sim {
         int bad0 = bad;
         var curve = new List<CurvePoint>();
         for (int i = 0; i < 9; i++) curve.Add(new CurvePoint { Slot = i, VoltageMv = 800 + 25 * i, FreqMhz = 2400 + 60 * i, OffsetMhz = 0 });
-        Func<List<ScanPoint>> fresh = () => Smart.PlanScan(curve, 1000, 200, false);
+        Func<List<ScanPoint>> fresh = () => Plan(curve, 1000, 200, false);
         Func<List<ScanPoint>, int, ScanPoint> row = (pl, mv) => pl.First(p => p.VoltageMv == mv);
         Action<ScanPoint, int, int> confirm = (sp, mhz, live) => { Search.Apply(sp, "CONFIRM", mhz, 0); Search.Apply(sp, "PASS", mhz, live); Search.Apply(sp, "DONE", mhz, 0); };
         Action<ScanPoint, int> fail = (sp, mhz) => { Search.Apply(sp, "TEST", mhz, 0); Search.Apply(sp, "FAIL", mhz, 0); };
@@ -403,22 +584,25 @@ static class Sim {
         Console.WriteLine("truncated-line failures " + (bad - bad0));
     }
 
-    static void MemSim(string dir) {
-        int bad0 = bad, runs = 0; const int driverMax = 3000; memCoarse = memFine = 0;
+    static void MemSim(string dir, int only) {
+        int bad0 = bad, runs = 0; memCoarse = memFine = 0;
+        var tunes = new[] { new MemTuning(), new MemTuning { CoarseMhz = 100, FineMhz = 25 }, new MemTuning { StartMhz = 625, CoarseMhz = 75 }, new MemTuning { FineMhz = 25, MaxMhz = 1025 } };
+        foreach (MemTuning tune in only < 0 ? tunes : new[] { tunes[only] })
         foreach (int edge in new[] { 30, 120, 450, 990, 1370, 2210, 2980, 3500 })
             foreach (int peak in new[] { 0, 300, 800, 1500, 2600, 9999 })
                 foreach (int confDrop in new[] { 0, 60, 260 })
                     foreach (int reach in new[] { 9999, 700 }) {
                         runs++;
-                        string tag = string.Format("mem edge {0} peak {1} conf-{2} reach {3}", edge, peak, confDrop, reach);
+                        int driverMax = tune.MaxMhz > 0 ? tune.MaxMhz : 3000, fineMhz = tune.FineMhz;
+                        string tag = "[" + tune.StartMhz + "/" + tune.CoarseMhz + "/" + fineMhz + "/" + driverMax + "] " + string.Format("mem edge {0} peak {1} conf-{2} reach {3}", edge, peak, confDrop, reach);
                         Func<int, double> bw = f => 500 * (1 + Math.Min(f, peak) / 14001.0) * (f > peak ? 1 - (f - peak) / 100.0 * 0.03 : 1);
                         string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
                         var j = new MemJournal(dir, false); var st = new MemState(); int steps = 0;
                         Action<string, int, double> rec = (k, f, g) => { j.Write(k, f, g, ""); MemJournal.Apply(st, k, f, g); };
                         while (true) {
-                            var n = MemScan.Next(st, driverMax);
+                            var n = MemScan.Next(st, driverMax, tune);
                             if (n.Key == "DONE") { rec("DONE", n.Value, 0); break; }
-                            if (++steps > 60) { Fail(tag + " no end"); break; }
+                            if (++steps > 110) { Fail(tag + " no end"); break; }
                             int f = n.Value;
                             if (f > driverMax || f < 0) Fail(tag + " tested " + f);
                             // step length: short (2) only while nothing above has failed / slowed / been out of reach
@@ -442,8 +626,8 @@ static class Sim {
                         // near the true sweet spot: the lowest clock within 0.5 % of the best bandwidth below every limit
                         int top = Math.Min(Math.Min(edge - confDrop - 1, reach), driverMax);
                         if (top >= 50) {
-                            double peakBw = Enumerable.Range(0, top / 50 + 1).Select(i => bw(i * 50)).Max();
-                            int ideal = Enumerable.Range(0, top / 50 + 1).Select(i => i * 50).First(x => bw(x) >= peakBw * 0.995);
+                            double peakBw = Enumerable.Range(0, top / fineMhz + 1).Select(i => bw(i * fineMhz)).Max();
+                            int ideal = Enumerable.Range(0, top / fineMhz + 1).Select(i => i * fineMhz).First(x => bw(x) >= peakBw * 0.995);
                             if (ideal >= 100 && Math.Abs(best - ideal) > 100) Fail(tag + " best " + best + " far from " + ideal);
                         }
                         var rp = new MemState(); j.Replay(rp, false);
@@ -502,9 +686,12 @@ static class Sim {
     }
 
     static int Main(string[] a) {
-        string dir = a[0]; const int mv = 900;
+        // a[1] = one part of the suite (run.ps1 runs all of them at the same time, each in its own folder); none = everything
+        string dir = a[0], part = a.Length > 1 ? a[1] : ""; const int mv = 900;
+        if (part != "" && Array.IndexOf(new[] { "core0", "core1", "mem0", "mem1", "mem2", "mem3", "rest" }, part) < 0) { Console.WriteLine("unknown part " + part); return 2; }
         foreach (int stock in new[] { 2010, 2467 })   // on a clock bin, and off one (real curves have both)
         {
+        if (part != "" && part != (stock == 2010 ? "core0" : "core1")) { runs += 9288; continue; }   // same numbering, so the same scenarios get a journal
         int[] ceils = { 0, 150, 300, 450, 600, 1000 };
         foreach (int ceil in ceils)
             for (int edgeOff = -400; edgeOff <= 1100; edgeOff += 35)
@@ -552,12 +739,9 @@ static class Sim {
                 }
         Console.WriteLine("ceiling-change failures " + (bad - bad0));
         }
-        CurveShape(dir);
-        Cold(dir);
-        Truncated(dir);
-        Refute(dir);
-        MemSim(dir);
-        Console.WriteLine(bad == 0 ? "ALL OK" : "FAILED " + bad);
+        if (part == "" || part == "rest") { CurveShape(dir); Cold(dir); Truncated(dir); Refute(dir); Issues(dir); }
+        if (part == "" || part.StartsWith("mem")) MemSim(dir, part == "" ? -1 : part[3] - '0');
+        Console.WriteLine(bad == 0 ? (part == "" ? "ALL OK" : part + " OK") : "FAILED " + bad);
         return bad == 0 ? 0 : 1;
     }
 }}

@@ -8,10 +8,60 @@ using System.Threading;
 
 namespace GpuLab
 {
+    /// <summary>The memory scan's options (Memory window, Options…). The defaults are what the scan always did.</summary>
+    internal sealed class MemTuning
+    {
+        public int StartMhz = 200;                 // the first offset tested
+        public int MaxMhz;                         // highest offset tested, 0 = the driver's maximum
+        public int CoarseMhz = 200, FineMhz = 50;  // the climb's step; the smallest step near the limit
+        public int MarginMhz = 50;                 // what Apply sets sits this far under the confirmed best
+        public int CoarseSeconds = 30, StepSeconds = 60, ConfirmSeconds = 300;
+
+        /// <summary>Into the allowed ranges. Steps can only be made smaller and tests only longer than the defaults: a bigger
+        /// jump is more likely to hang the PC, a shorter test misses more.</summary>
+        public MemTuning Clamp()
+        {
+            Func<int, int, int, int, int> fit = (v, lo, hi, grid) => Math.Max(lo, Math.Min(hi, (int)Math.Round(v / (double)grid) * grid));
+            CoarseMhz = fit(CoarseMhz, 50, 200, 25); FineMhz = fit(FineMhz, 25, 50, 25);
+            StartMhz = fit(StartMhz, 25, 1000, 25); MarginMhz = fit(MarginMhz, 50, 300, 25);
+            MaxMhz = MaxMhz <= 0 ? 0 : fit(MaxMhz, 25, 6000, 25);
+            CoarseSeconds = fit(CoarseSeconds, 30, 300, 1); StepSeconds = fit(StepSeconds, 60, 600, 1); ConfirmSeconds = fit(ConfirmSeconds, 300, 3600, 1);
+            return this;
+        }
+
+        public override string ToString()
+        {
+            return string.Format(CultureInfo.InvariantCulture, "start=+{0} max={1} coarse={2} fine={3} margin={4} climb={5}s near-limit={6}s confirm={7}s",
+                StartMhz, MaxMhz > 0 ? "+" + MaxMhz : "driver", CoarseMhz, FineMhz, MarginMhz, CoarseSeconds, StepSeconds, ConfirmSeconds);
+        }
+    }
+
+    /// <summary>What one memory step really did, from the note of its journal line. 0 / null = not written down (journals
+    /// before 0.3.8).</summary>
+    internal sealed class MemDetail
+    {
+        public int Seconds, Checks, VramMb, MaxC, MaxMemC, Switches;
+        public string Bandwidth;                   // "197.9-198.5": lowest and highest reading
+        public string Why;                         // FAIL / SLOW / LIMIT: the reason in words
+
+        /// <summary>"14 checks of 2.5 GB in 30 s, 197.9-198.5 GB/s, GPU max 61 °C", "" = nothing known.</summary>
+        public string Text()
+        {
+            var p = new List<string>();
+            if (Checks > 0) p.Add(Checks + (Checks == 1 ? " check" : " checks") + (VramMb > 0 ? string.Format(CultureInfo.InvariantCulture, " of {0:0.0} GB", VramMb / 1024.0) : "") + (Seconds > 0 ? " in " + MemScan.Duration(Seconds) : ""));
+            if (Switches > 0) p.Add(Switches + " clock switches");
+            if (Bandwidth != null) p.Add(Bandwidth + " GB/s");
+            if (MaxC > 0) p.Add("GPU max " + MaxC + " °C");
+            if (MaxMemC > 0) p.Add("memory max " + MaxMemC + " °C");
+            return string.Join(", ", p.ToArray());
+        }
+    }
+
     /// <summary>What the memory scan knows. Rebuilt from mem-journal.txt, the same way the core scan's plan is.</summary>
     internal sealed class MemState
     {
         public double BaseGbps;                  // bandwidth at stock (0 = not measured yet)
+        public double MedianBase;                // stock as the earlier steps were compared with it, while that was a median (MemJournal.P90)
         public int PassMhz;                      // highest offset with no errors (0 = stock only)
         public int FailMhz;                      // lowest offset with errors / a crash (0 = none yet)
         public int SlowMhz;                      // lowest offset where bandwidth went DOWN (the memory repeating bad transfers)
@@ -23,13 +73,19 @@ namespace GpuLab
         /// <summary>Bandwidth of the passes since the last BASE (each start / Continue measures stock again): same
         /// temperature and clocks, so these compare tightly (0.02 % apart at one clock), unlike other days' (~2.4 %).</summary>
         public readonly SortedDictionary<int, double> SessionGbps = new SortedDictionary<int, double>();
+        /// <summary>offset → what its last finished step did (checks, VRAM, temperature, reason). For the window only: no
+        /// decision reads it.</summary>
+        public readonly SortedDictionary<int, MemDetail> Detail = new SortedDictionary<int, MemDetail>();
         public string Pending;                   // TEST / CONFIRM started, no result yet
         public int PendingMhz;
         public bool Done;
+        /// <summary>The user's maximum offset (0 = none): an earlier pass above it is not the best and is not confirmed. A
+        /// setting, not a result: Clear leaves it.</summary>
+        public int CapMhz;
 
         public void Clear()
         {
-            BaseGbps = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Watts.Clear(); SessionGbps.Clear(); Pending = null; PendingMhz = 0; Done = false;
+            BaseGbps = MedianBase = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Watts.Clear(); SessionGbps.Clear(); Detail.Clear(); Pending = null; PendingMhz = 0; Done = false;
         }
 
         /// <summary>The upper bound: nothing at or above it is worth testing.</summary>
@@ -40,6 +96,21 @@ namespace GpuLab
             return c;
         }
 
+        /// <summary>What Apply may set: 0 until the best offset passed the long confirm run; then one safety step under it, or
+        /// 'chosen' (a passed row at or under it). Only call this "too close to stock" when Confirmed() is true: an
+        /// unconfirmed best gives 0 as well, and the window used to tell people to stay at stock (issue 3).</summary>
+        public int Pick(int chosen, int marginMhz)
+        {
+            int best = Best();
+            if (!Confirmed()) return 0;
+            string r;
+            if (chosen > 0 && chosen <= best && Result.TryGetValue(chosen, out r) && r == "pass") return chosen;
+            return Math.Max(0, best - marginMhz);
+        }
+
+        /// <summary>The best offset passed the long confirm run, not just its short test.</summary>
+        public bool Confirmed() { int b = Best(); return b > 0 && ConfirmedMhz == b; }
+
         /// <summary>
         /// The sweet spot: the lowest passing offset within 0.5 % of the best bandwidth seen (measurements repeat to ~0.1 %). Past it the memory may still pass
         /// but gives (almost) nothing more, and on GDDR6X / GDDR7 it is getting closer to the point where it slows down.
@@ -47,7 +118,7 @@ namespace GpuLab
         /// </summary>
         public int Best()
         {
-            var ok = Gbps.Where(kv => kv.Key > 0 && kv.Key <= PassMhz && (FailMhz == 0 || kv.Key < FailMhz) && Result.ContainsKey(kv.Key) && Result[kv.Key] == "pass").ToList();
+            var ok = Gbps.Where(kv => kv.Key > 0 && kv.Key <= PassMhz && (CapMhz <= 0 || kv.Key <= CapMhz) && (FailMhz == 0 || kv.Key < FailMhz) && Result.ContainsKey(kv.Key) && Result[kv.Key] == "pass").ToList();
             if (ok.Count == 0) return 0;
             double top = ok.Max(kv => kv.Value);
             if (BaseGbps > 0 && top <= BaseGbps * 1.005) return 0;   // faster memory, no more speed: not worth it
@@ -66,11 +137,12 @@ namespace GpuLab
     ///   LIMIT  the GPU never ran the memory at that clock (driver / power): a ceiling, not instability
     ///   PASS   no errors, ran the clock; its bandwidth is kept
     /// Coarse steps up to the first FAIL / SLOW, then halving down to 50 MHz, then the sweet spot (MemState.Best) gets a
-    /// 5-minute confirm. The offset is always back at 0 when the scan ends; a crash mid-step counts as a FAIL.
+    /// 5-minute confirm, which also switches the memory clock down and up while it holds test data. The offset is always back at 0 when the scan ends; a crash mid-step counts as a FAIL.
     /// </summary>
     internal sealed class MemScan
     {
-        public const int CoarseMhz = 200, FineMhz = 50, MarginMhz = 50;
+        /// <summary>Steps, limits and test lengths (the user's options).</summary>
+        public MemTuning Tuning = new MemTuning();
         // Coarse climb steps are shorter: far under the edge a clock passes or fails in seconds, and whatever is applied
         // has passed the 5-minute confirm anyway. Near the edge (bisection, look-above) steps keep the full minute.
         public int StepSeconds = 60, CoarseSeconds = 30, ConfirmSeconds = ConfirmRealSeconds, BaseSeconds = 30;
@@ -90,12 +162,23 @@ namespace GpuLab
         public volatile string Step = "";        // what runs now, for the window
         public DateTime StepEnds;
         public volatile int StepMhz;
-        public double LiveGbps; public volatile int LiveMemMhz, LiveMemC;
+        public double LiveGbps; public volatile int LiveMemMhz, LiveMemC, LiveChecks, LiveVramMb;
         /// <summary>Memory junction temperature that pauses the scan (GDDR6X throttles itself near 110 °C), on cards that report it.</summary>
         public const int MemPauseC = 100;
 
         private readonly MemJournal _journal;
         private int _driverMax, _baseMhz;
+        // Some drivers run compute work (this test) in P2, with the memory under its full speed even when pinned: RTX 5080,
+        // driver 621.24: 14801, not 15001 MHz, and every offset counts from there (+200 ran 15001). Until 0.3.7 each step was
+        // then called "not reached". A game runs at full speed + offset, so the test must too: this gap is added to every offset.
+        private int _gap, _userMax, _driverTop; private bool _gapTried;
+        internal const int MaxGapMhz = 600;
+
+        /// <summary>How far under full speed the memory runs during the test, 0 = not, or too far to make up (5070 Ti laptop's
+        /// P2: 11001 of 14001 MHz, where an offset does nothing).</summary>
+        internal static int GapOf(int fullMhz, int ranMhz) { int g = fullMhz - ranMhz; return ranMhz > 0 && g > 25 && g <= MaxGapMhz ? g : 0; }
+
+        private void SetGap(int gap) { _gap = gap; _driverMax = Math.Min(_userMax, _driverTop - gap); }
         private Thread _thread;
         private volatile bool _stop, _running;
 
@@ -154,15 +237,17 @@ namespace GpuLab
         }
 
         /// <summary>The next step, from the state alone (also tested off the GPU). Kind: BASE / TEST / CONFIRM / DONE.</summary>
-        public static KeyValuePair<string, int> Next(MemState s, int driverMax)
+        public static KeyValuePair<string, int> Next(MemState s, int driverMax, MemTuning tune = null)
         {
+            if (tune == null) tune = new MemTuning();
+            int CoarseMhz = tune.CoarseMhz, FineMhz = tune.FineMhz;
             if (s.BaseGbps <= 0) return new KeyValuePair<string, int>("BASE", 0);
             int ceil, lo, hi;
             bool open = Open(s, driverMax, out ceil, out lo, out hi);
             // Steps are whole FineMhz: with a driver maximum that isn't one (+1025), the climb ends at +1000, not at the
             // maximum, or it would test +1000 again and again (audit F-09).
             int top = ceil / FineMhz * FineMhz;
-            if (open && lo < top) return new KeyValuePair<string, int>("TEST", Math.Min(lo + CoarseMhz, top));
+            if (open && lo < top) return new KeyValuePair<string, int>("TEST", Math.Min(lo == 0 ? tune.StartMhz : lo + CoarseMhz, top));
             if (!open && hi - lo > FineMhz)
             {
                 int mid = (lo + (hi - lo) / 2) / FineMhz * FineMhz;
@@ -200,6 +285,11 @@ namespace GpuLab
                 _baseMhz -= cur;   // the driver reports the P0 clock with the offset in it
                 int mm = Array.IndexOf(Environment.GetCommandLineArgs(), "--memmax");   // debug: test no higher than this
                 int mmv; if (mm > 0 && mm + 1 < Environment.GetCommandLineArgs().Length && Inv.TryInt(Environment.GetCommandLineArgs()[mm + 1], out mmv)) _driverMax = Math.Min(_driverMax, mmv);
+                _driverTop = _driverMax;
+                if (Tuning.MaxMhz > 0) _driverMax = Math.Min(_driverMax, Tuning.MaxMhz);
+                _userMax = _driverMax;
+                lock (State) State.CapMhz = Tuning.MaxMhz;
+                _lowMemMhz = nv.LowestMemClock();
                 int pauseC = nv.PauseAtC(), resumeC = pauseC - 15;
                 Say("Preparing: core curve and memory back to stock, taking the video memory…");
                 // The core at stock: a wrong result can then only come from the memory.
@@ -228,10 +318,13 @@ namespace GpuLab
                 _journal.Replay(State, false);
                 // stock speed measured again at every start / continue: today's temperature and clocks are the reference
                 lock (State) if (!State.Done) State.BaseGbps = 0;
+                // which options this run used: for the report (read by nothing)
+                _journal.Write("OPTIONS", 0, 0, Tuning + " vram=" + (vt.Bytes >> 20) + " of " + (vt.TotalBytes >> 20) + " MB");
+                int retries = 0;
 
                 for (int guard = 0; guard < 80 && !_stop; guard++)
                 {
-                    KeyValuePair<string, int> n = Next(State, _driverMax);
+                    KeyValuePair<string, int> n = Next(State, _driverMax, Tuning);
                     if (n.Key == "DONE")
                     {
                         if (!State.Done) Record("DONE", n.Value, 0, n.Value > 0 ? "sweet spot" : "stock is best");
@@ -241,7 +334,11 @@ namespace GpuLab
                     }
                     int seconds = SecondsFor(n.Key, State, _driverMax, BaseSeconds, CoarseSeconds, StepSeconds, ConfirmSeconds);
                     string outcome = RunStep(nv, ref vt, n.Key, n.Value, seconds, pauseC, resumeC);
-                    if (outcome == "STOP" || outcome == "ABORT") break;
+                    if (outcome == "AGAIN") continue;   // stock is measured again, with the gap made up
+                    if (outcome != "RETRY") retries = 0;
+                    if (outcome == "RETRY" && ++retries <= 2) continue;   // the clock could not be set: the test was restarted, the same step runs again
+                    if (outcome == "RETRY") Say("Can't set the memory clock, three times in a row (the journal says why). Stopped, nothing counted. Restart the PC, then press Continue.");
+                    if (outcome == "STOP" || outcome == "ABORT" || outcome == "RETRY") break;
                 }
             }
             catch (Exception ex) { Say("Memory scan stopped: " + ex.Message); }
@@ -271,8 +368,59 @@ namespace GpuLab
         private void Record(string kind, int mhz, double gbps, string note)
         {
             _journal.Write(kind, mhz, gbps, note);
-            lock (State) { MemJournal.Apply(State, kind, mhz, gbps); MemJournal.ApplyWatts(State, kind, mhz, note); }
+            lock (State) { MemJournal.Apply(State, kind, mhz, gbps); MemJournal.ApplyNote(State, kind, mhz, note); }
             Changed_();
+        }
+
+        private int _lowMemMhz;        // the memory's idle clock, for the confirm's clock switches (0 = unknown: none done)
+        private bool _switchTried;     // the control at stock speed was done in this run
+        private const int SwitchEverySeconds = 20;
+
+        /// <summary>
+        /// After a CUDA / driver error: the tested offset off the GPU FIRST, then the test opened again, up to 6 times. A
+        /// CUDA error is not always a driver reset (error 700 is a bad memory address): the offset that had just failed
+        /// stayed on, the one restart after 3 s ran at it, and the scan ended there, without a line in the journal and
+        /// with nothing above a 30 s test (issue 3). Null = the test runs again; "" = stopped; else why not.
+        /// </summary>
+        private string Reopen(ref VramTest vt)
+        {
+            try { vt.Dispose(); } catch { }
+            string why = null;
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                Say("The driver had a problem: memory back to stock, starting the test again" + (attempt > 0 ? " (try " + (attempt + 1) + " of 6)" : "") + "…");
+                bool stock = NvCurve.SetMemOffset(0);   // before the pins go: unpinned, an offset with a gap in it runs too fast
+                Nvml.UnlockMemClock(); Nvml.UnlockClocks();
+                if (!stock) why = "the memory clock could not be put back to stock: " + NvCurve.LastError;
+                for (int i = 0; i < (attempt == 0 ? 30 : 50); i++) { if (_stop) return ""; Thread.Sleep(100); }
+                if (!stock && !NvCurve.SetMemOffset(0)) continue;   // never open the test on the offset that failed
+                vt = new VramTest();
+                if (vt.Open(0.85)) return null;
+                why = "the memory test could not start again: " + vt.Error;
+                try { vt.Dispose(); } catch { }
+            }
+            return why;
+        }
+
+        /// <summary>
+        /// One check across a memory clock switch: fill the memory at the tested clock, pin the memory to its idle clock for a
+        /// moment, back up, read everything. The other checks hold one clock all the time, but a PC doing normal things
+        /// (video, desktop) switches constantly. 'switched' = the GPU really went down. 'pinErr' = could not go back up.
+        /// </summary>
+        private long SwitchCheck(Nvml nv, VramTest vt, int mhz, out bool switched, out string pinErr)
+        {
+            int low = 0; string err = null;
+            long bad = vt.Hold(() =>
+            {
+                string e;
+                Nvml.UnlockClocks();
+                if (Nvml.LockMemClock(_lowMemMhz, out e)) { Thread.Sleep(1500); low = nv.Read().MemMhz; }
+                if (_corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out err)) return;
+                Nvml.LockMemClock(_baseMhz + mhz, out err);
+                Thread.Sleep(700);
+            });
+            switched = low > 0 && low < (_baseMhz + mhz) * 8 / 10; pinErr = err;
+            return bad;
         }
 
         private string RunStep(Nvml nv, ref VramTest vt, string kind, int mhz, int seconds, int pauseC, int resumeC)
@@ -284,25 +432,33 @@ namespace GpuLab
             {
                 // the pins again every step: a driver reset (a failed step) drops them
                 if (_corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out err)) { }
-                else if (!NvCurve.SetMemOffset(mhz)) err = NvCurve.LastError;
+                else if (!NvCurve.SetMemOffset(mhz + _gap)) err = NvCurve.LastError;
                 else Nvml.LockMemClock(_baseMhz + mhz, out err);   // pin it to the new clock (P0 + offset)
             }
             if (err != null)
             {
-                Record("STOP", mhz, 0, "could not set the offset");
-                Say("Can't set the memory clock: " + err + ". Stopped, nothing counted.");
+                Record("STOP", mhz, 0, "could not set the offset: " + err);
+                // Often the driver still recovering from the step before: restart the test once or twice, then give up.
+                string again = DryRun ? err : Reopen(ref vt);
+                if (again == null) return "RETRY";
+                Say("Can't set the memory clock: " + err + ". Stopped, nothing counted." + (again != "" && again != err ? " Also: " + again + "." : ""));
                 return "ABORT";
             }
             Say(string.Format("{0} {1}…", kind == "BASE" ? "Measuring stock memory speed" : kind == "CONFIRM" ? "Confirming" : "Testing", kind == "BASE" ? "" : mhz.ToString("+0") + " MHz"));
             var bw = new List<double>(); var clocks = new List<int>(); var cores = new List<int>(); var watts = new List<double>();
             var bwAt = new List<double>();   // seconds into the step of each bw sample (the confirm's early / late speed)
             long errors = 0; string cudaErr = null;
+            int holds = 0, switches = 0, maxC = 0, maxMemC = 0, tooFast = 0; bool inSwitch = false;
+            int vramMb = DryRun ? 2560 : (int)(vt.Bytes >> 20);
+            LiveChecks = 0; LiveVramMb = vramMb;
+            double nextSwitch = SwitchEverySeconds;
             StepEnds = Mono.Now.AddSeconds(seconds);
             DateTime stepStart = Mono.Now;
             while (Mono.Now < StepEnds && !_stop)
             {
                 Sample s = nv.Read();
                 int memC = NvCurve.MemoryTempC(); LiveMemC = memC;
+                maxC = Math.Max(maxC, s.TempC); maxMemC = Math.Max(maxMemC, memC);
                 if (s.TempC >= pauseC || memC >= MemPauseC)
                 {
                     // Too hot: idle until it cools, then this step starts again (nothing counted)
@@ -318,7 +474,9 @@ namespace GpuLab
                     };
                     // Let go of the clock pins while it cools (pinned at full speed it barely cools), at most 10 minutes;
                     // then pin again for the step (audit F-12).
-                    if (!DryRun) { Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }
+                    // Offset off first: with a gap in it (_gap) an unpinned memory could run above the clock being tested. If that
+                    // fails the pins stay: it cools slower, but at the tested clock.
+                    if (!DryRun && NvCurve.SetMemOffset(0)) { Nvml.UnlockMemClock(); Nvml.UnlockClocks(); }
                     DateTime coolUntil = Mono.Now.AddMinutes(10);
                     while (!_stop && hotNow() && Mono.Now < coolUntil) Thread.Sleep(1000);
                     if (!_stop && hotNow())
@@ -331,16 +489,17 @@ namespace GpuLab
                     if (!DryRun && !_stop)
                     {
                         if (_corePin > 0 && !Nvml.LockClocks(_corePin, _corePin, out perr)) { }
+                        else if (!NvCurve.SetMemOffset(mhz + _gap)) perr = NvCurve.LastError;
                         else Nvml.LockMemClock(_baseMhz + mhz, out perr);
                     }
                     if (perr != null)
                     {
-                        Record("STOP", mhz, 0, "could not pin the clocks again");
+                        Record("STOP", mhz, 0, "could not set the clocks again: " + perr);
                         Say("Can't hold the clocks for the test after the pause: " + perr + ". Stopped, nothing counted.");
                         return "ABORT";
                     }
                     StepEnds = Mono.Now.AddSeconds(seconds); bw.Clear(); clocks.Clear(); cores.Clear(); watts.Clear();   // throttled readings from the hot spell don't count
-                    bwAt.Clear(); stepStart = Mono.Now;
+                    bwAt.Clear(); stepStart = Mono.Now; holds = switches = 0; nextSwitch = SwitchEverySeconds; LiveChecks = 0;
                     continue;
                 }
                 double g; long bad;
@@ -351,10 +510,68 @@ namespace GpuLab
                     catch (Exception ex) { cudaErr = ex.Message; bad = -1; g = 0; }
                 }
                 if (bad != 0) { errors = bad; break; }
+                // Confirm: every 20 s one check across a memory clock switch. A GPU that doesn't switch (two tries without
+                // one) is confirmed as before 0.3.8, at one clock; the journal says sw=0.
+                if (kind == "CONFIRM" && !DryRun && _lowMemMhz > 0 && (Mono.Now - stepStart).TotalSeconds >= nextSwitch && !(holds >= 2 && switches == 0))
+                {
+                    nextSwitch += SwitchEverySeconds;
+                    bool went = false; string pinErr = null; inSwitch = true;
+                    try { bad = SwitchCheck(nv, vt, mhz, out went, out pinErr); }
+                    catch (Exception ex) { cudaErr = ex.Message; bad = -1; }
+                    if (bad != 0) { errors = bad; break; }
+                    inSwitch = false; holds++; if (went) switches++;
+                    if (pinErr != null)
+                    {
+                        Record("STOP", mhz, 0, "could not pin the clocks again: " + pinErr);
+                        Say("Can't hold the clocks for the test after a clock switch: " + pinErr + ". Stopped, nothing counted.");
+                        return "ABORT";
+                    }
+                }
+                // Stock: one such check first, as the control. A card that can't take the switch at stock speed would fail every
+                // confirm, and the scan would blame the offsets: no switches in this run then.
+                if (kind == "BASE" && !DryRun && _lowMemMhz > 0 && !_switchTried)
+                {
+                    _switchTried = true;
+                    bool went = false; string pinErr = null, ex0 = null; long wrong = 0;
+                    try { wrong = SwitchCheck(nv, vt, 0, out went, out pinErr); } catch (Exception ex) { ex0 = ex.Message; }
+                    if (ex0 != null || wrong != 0 || pinErr != null)
+                    {
+                        _lowMemMhz = 0;
+                        Record("STOP", 0, 0, "clock switch check failed at stock (" + (ex0 ?? pinErr ?? wrong + " wrong pieces of data") + "): confirm runs at one clock");
+                        string again = Reopen(ref vt);
+                        if (again == null) return "RETRY";
+                        if (again == "") return "STOP";
+                        Say("The memory test stopped at stock speed: " + again + ". Nothing counted. Restart the PC, then press Continue.");
+                        return "ABORT";
+                    }
+                    if (!went) _lowMemMhz = 0;   // the GPU doesn't go down: nothing to test
+                    StepEnds = Mono.Now.AddSeconds(seconds); stepStart = Mono.Now; bw.Clear(); bwAt.Clear(); clocks.Clear(); cores.Clear(); watts.Clear();
+                    continue;
+                }
+                LiveChecks = bw.Count + 1 + holds;
                 bw.Add(g); bwAt.Add((Mono.Now - stepStart).TotalSeconds); LiveGbps = g;
                 if (s.MemMhz > 0) { clocks.Add(s.MemMhz); LiveMemMhz = s.MemMhz; }
                 if (s.CoreMhz > 0) cores.Add(s.CoreMhz);
                 if (s.PowerW > 0) watts.Add(s.PowerW);
+                if (DryRun) continue;
+                if (kind == "BASE" && !_gapTried && clocks.Count >= 10 && (Mono.Now - stepStart).TotalSeconds >= 8)
+                {
+                    int ran = clocks.Skip(clocks.Count - 10).OrderBy(x => x).ElementAt(5), gap = GapOf(_baseMhz, ran);
+                    if (gap > 0)
+                    {
+                        _gapTried = true; SetGap(gap);
+                        Record("STOP", 0, 0, string.Format("the test runs the memory at {0} MHz, not {1}: {2} MHz added to every offset from here", ran, _baseMhz, gap));
+                        return "AGAIN";
+                    }
+                }
+                // The driver went back to full speed by itself: the memory now runs faster than asked. Nothing counts; measure again.
+                tooFast = _gap > 0 && s.MemMhz > _baseMhz + mhz + 25 ? tooFast + 1 : 0;
+                if (tooFast >= 2)
+                {
+                    Record("STOP", mhz, 0, string.Format("the memory ran {0} MHz, above the {1} asked (not counted)", s.MemMhz, _baseMhz + mhz));
+                    SetGap(0); _gapTried = false; lock (State) State.BaseGbps = 0;
+                    return "RETRY";
+                }
             }
             if (_stop) { Record("STOP", mhz, 0, "stopped"); return "STOP"; }
             // No test pass finished (the step time ran out at once): nothing was checked, so nothing may count (audit F-04).
@@ -366,42 +583,55 @@ namespace GpuLab
             }
             if (errors != 0)
             {
-                string why = cudaErr != null ? "CUDA / driver error: " + cudaErr : errors + " wrong pieces of data";
-                Record("FAIL", mhz, 0, why);
+                string why = (cudaErr != null ? "CUDA / driver error: " + cudaErr : errors + " wrong pieces of data") + (inSwitch ? " after a memory clock switch" : "");
+                int ran = Math.Max(1, (int)(Mono.Now - stepStart).TotalSeconds);
+                Record("FAIL", mhz, 0, why + Did(bw, holds, ran, vramMb, maxC, maxMemC, switches));
                 Say(string.Format("{0:+0} MHz: {1}. Going lower.", mhz, why));
                 if (cudaErr != null && !DryRun)
                 {
-                    // the driver reset: the test's memory is gone, open it again (and the offset is back at 0)
-                    try { vt.Dispose(); } catch { }
-                    Thread.Sleep(3000);
-                    vt = new VramTest();
-                    if (!vt.Open(0.85)) { Say("The memory test could not restart after the driver reset: " + vt.Error); return "ABORT"; }
+                    string again = Reopen(ref vt);
+                    if (again != null)
+                    {
+                        if (again == "") return "STOP";
+                        _journal.Write("STOP", 0, 0, "after the error: " + again);   // the result above stands; this says why the scan ended
+                        Say(string.Format("{0:+0} MHz: {1}. The scan had to stop: {2}. Restart the PC, then press Continue: nothing is lost.", mhz, why, again));
+                        return "ABORT";
+                    }
                 }
                 return "FAIL";
             }
-            double med = bw.Count == 0 ? 0 : bw.OrderBy(x => x).ElementAt(bw.Count / 2);
+            // The speed nine in ten passes don't beat. Other programs using the GPU (browser, desktop) only ever slow single passes
+            // down, and moved the median by 1 % at the same clock; a memory repeating bad transfers slows all of them.
+            double med = bw.Count == 0 ? 0 : bw.OrderBy(x => x).ElementAt(bw.Count * 9 / 10);
             int clk = clocks.Count == 0 ? 0 : clocks.OrderBy(x => x).ElementAt(clocks.Count / 2);
             int core = cores.Count == 0 ? 0 : cores.OrderBy(x => x).ElementAt(cores.Count / 2);
             // board power with the core held at one clock: what the memory adds shows as the difference to stock
             string w = watts.Count == 0 ? "" : string.Format(CultureInfo.InvariantCulture, " W={0:F1}", watts.OrderBy(x => x).ElementAt(watts.Count / 2));
-            if (kind == "BASE") { _baseCore = core; Record("BASE", 0, med, string.Format("{0} MHz core {1}{2}", clk, core, w)); return "PASS"; }
+            string did = Did(bw, holds, seconds, vramMb, maxC, maxMemC, switches);
+            if (kind == "BASE" && !DryRun && _gap > 0 && clk > 0 && Math.Abs(clk - _baseMhz) > 25)
+            {
+                Record("STOP", 0, 0, string.Format("{0} MHz added, but the memory ran {1} MHz, not {2}: offsets used as they are", _gap, clk, _baseMhz));
+                SetGap(0);
+                return "AGAIN";
+            }
+            if (kind == "BASE") { _baseCore = core; Record("BASE", 0, med, string.Format("{0} MHz core {1}{2}{3}", clk, core, w, did)); return "PASS"; }
             // The core dropped under its pin (power / heat): the speed is not comparable with the other steps.
             if (!DryRun && _baseCore > 0 && core > 0 && core < _baseCore - 30)
             {
-                Record("LIMIT", mhz, med, string.Format("core held back at {0} MHz (power / heat), not {1}", core, _baseCore));
+                Record("LIMIT", mhz, med, string.Format("core held back at {0} MHz (power / heat), not {1}", core, _baseCore) + did);
                 return "LIMIT";
             }
             // Did the memory really run the clock? (a driver that ignores the offset would "pass" everything)
             if (!DryRun && clk > 0 && clk < _baseMhz + mhz - 25)
             {
-                Record("LIMIT", mhz, med, string.Format("memory ran {0} MHz, not {1}", clk, _baseMhz + mhz));
+                Record("LIMIT", mhz, med, string.Format("memory ran {0} MHz, not {1}", clk, _baseMhz + mhz) + did);
                 return "LIMIT";
             }
             double bestBelow;
             lock (State) bestBelow = SlowAgainst(State, mhz, med);
             if (bestBelow > 0)
             {
-                Record("SLOW", mhz, med, string.Format(CultureInfo.InvariantCulture, "{0:F1} GB/s, below the {1:F1} GB/s of a lower clock this session{2}", med, bestBelow, w));
+                Record("SLOW", mhz, med, string.Format(CultureInfo.InvariantCulture, "{0:F1} GB/s, below the {1:F1} GB/s of a lower clock this session{2}{3}", med, bestBelow, w, did));
                 return "SLOW";
             }
             // Confirm: the speed of the first 30 s and of the last minute, written down only (no verdict yet: whether it
@@ -414,8 +644,16 @@ namespace GpuLab
                 if (early.Count > 0 && late.Count > 0)
                     drift = string.Format(CultureInfo.InvariantCulture, " early={0:F1} late={1:F1}", early[early.Count / 2], late[late.Count / 2]);
             }
-            Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, string.Format("{0} MHz core {1}{2}{3}", clk, core, w, drift));
+            Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, string.Format("{0} MHz core {1}{2}{3}{4}", clk, core, w, drift, did));
             return "PASS";
+        }
+
+        /// <summary>What the step did, for its journal line (MemJournal.ApplyNote reads it back).</summary>
+        private static string Did(List<double> bw, int holds, int seconds, int vramMb, int maxC, int maxMemC, int switches)
+        {
+            return string.Format(CultureInfo.InvariantCulture, " n={0} s={1} vram={2} T={3}", bw.Count + holds, seconds, vramMb, maxC)
+                + (maxMemC > 0 ? " Tm=" + maxMemC : "") + (holds > 0 ? " sw=" + switches : "")
+                + (bw.Count > 0 ? string.Format(CultureInfo.InvariantCulture, " bw={0:F1}-{1:F1}", bw.Min(), bw.Max()) : "") + MemJournal.P90;
         }
     }
 
@@ -442,6 +680,50 @@ namespace GpuLab
             double w;
             if (i < 0 || !double.TryParse(note.Substring(i + 3).Split(' ')[0], NumberStyles.Float, CultureInfo.InvariantCulture, out w) || w <= 0) return;
             if (kind == "BASE") s.Watts[0] = w; else s.Watts[mhz] = w;
+        }
+
+        /// <summary>Marks a line whose speed is the 90th percentile of its passes; until 0.3.7 it was the median, a little lower.</summary>
+        public const string P90 = " speed=p90";
+
+        /// <summary>An unfinished scan from 0.3.7 goes on with stock measured the new way: its earlier steps are scaled once to the
+        /// new stock speed, or they would look slower than they were (Best() compares within 0.5 %).</summary>
+        private static void ApplySpeedKind(MemState s, string kind, string note)
+        {
+            if (kind != "BASE" || s.Pending != null || s.BaseGbps <= 0) return;   // Pending: the step's opening line
+            if ((" " + note + " ").IndexOf(P90 + " ", StringComparison.Ordinal) < 0) { s.MedianBase = s.BaseGbps; return; }
+            if (s.MedianBase > 0)
+                foreach (int k in s.Gbps.Keys.ToList()) s.Gbps[k] *= s.BaseGbps / s.MedianBase;
+            s.MedianBase = 0;
+        }
+
+        /// <summary>The note of a result line: the board power, and what the step did (MemDetail).</summary>
+        public static void ApplyNote(MemState s, string kind, int mhz, string note)
+        {
+            ApplySpeedKind(s, kind, note);
+            ApplyWatts(s, kind, mhz, " " + note);
+            if (kind != "PASS" && kind != "CONFIRMED" && kind != "FAIL" && kind != "SLOW" && kind != "LIMIT" || note == null) return;
+            var d = new MemDetail(); bool any = false;
+            string n = " " + note;
+            foreach (string part in note.Split(' '))
+            {
+                int eq = part.IndexOf('='), v; if (eq <= 0) continue;
+                string key = part.Substring(0, eq), val = part.Substring(eq + 1);
+                if (key == "bw") { d.Bandwidth = val; continue; }
+                if (!Inv.TryInt(val, out v)) continue;
+                if (key == "n") { d.Checks = v; any = true; }
+                else if (key == "s") d.Seconds = v;
+                else if (key == "vram") d.VramMb = v;
+                else if (key == "T") d.MaxC = v;
+                else if (key == "Tm") d.MaxMemC = v;
+                else if (key == "sw") d.Switches = v;
+            }
+            if (kind != "PASS" && kind != "CONFIRMED")
+            {
+                int end = new[] { n.IndexOf(" W=", StringComparison.Ordinal), n.IndexOf(" n=", StringComparison.Ordinal) }.Where(x => x >= 0).DefaultIfEmpty(n.Length).Min();
+                d.Why = n.Substring(0, end).Trim();
+                if (d.Why.Length == 0) d.Why = null;
+            }
+            if (any || d.Why != null) s.Detail[mhz] = d; else s.Detail.Remove(mhz);
         }
 
         public static void Apply(MemState s, string kind, int mhz, double gbps)
@@ -509,6 +791,20 @@ namespace GpuLab
             return open;
         }
 
+        private static int NumberAfter(string line, string mark)
+        {
+            int a = line.IndexOf(mark, StringComparison.Ordinal), v; if (a < 0) return 0;
+            a += mark.Length; int b = a; while (b < line.Length && char.IsDigit(line[b])) b++;
+            return Inv.TryInt(line.Substring(a, b - a), out v) ? v : 0;
+        }
+
+        /// <summary>A "memory ran X MHz, not Y" line where X is the clock stock was measured at plus the whole offset.</summary>
+        private static bool OffsetTook(string line, int mhz, int baseRan)
+        {
+            int ran = NumberAfter(line, " memory ran "), asked = NumberAfter(line, " MHz, not ");
+            return baseRan > 0 && ran > 0 && MemScan.GapOf(asked - mhz, baseRan) > 0 && Math.Abs(ran - baseRan - mhz) <= 5;
+        }
+
         /// <summary>Rebuilds the state. A step left open (crash / freeze) is written down as a FAIL if resolveCrash; returns that message.</summary>
         public string Replay(MemState s, bool resolveCrash)
         {
@@ -517,20 +813,27 @@ namespace GpuLab
                 s.Clear();
                 if (!File.Exists(Path)) return null;
                 string[] lines = JournalFile.ReadCompleteLines(Path);
+                int baseRan = 0; bool wrongLimit = false;
                 foreach (string raw in lines)
                 {
                     string[] f = raw.Split(' ');
                     if (f.Length < 5) continue;
                     int mhz; double g;
                     if (!Inv.TryInt(f[3], out mhz) || !double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out g)) continue;
+                    // Until 0.3.7: a driver that runs the test under full speed (see MemScan._gap) made every offset "not reached"
+                    // although it was fully applied, and then "stock is best". Neither is a result.
+                    if (f[2] == "BASE" && g > 0) baseRan = NumberAfter(raw, " " + f[4] + " ");
+                    if (f[2] == "LIMIT" && OffsetTook(raw, mhz, baseRan)) { wrongLimit = true; Apply(s, "STOP", mhz, 0); continue; }
+                    if (f[2] == "DONE" && mhz == 0 && wrongLimit && s.Best() == 0) { Apply(s, "STOP", 0, 0); continue; }
                     Apply(s, f[2], mhz, g);
-                    ApplyWatts(s, f[2], mhz, raw);
+                    ApplyNote(s, f[2], mhz, f.Length > 5 ? string.Join(" ", f, 5, f.Length - 5) : "");
                 }
                 if (s.Pending == null || !resolveCrash) return null;
                 if (s.Pending == "BASE") { Write("STOP", 0, 0, "crash while measuring stock (not counted)"); Apply(s, "STOP", 0, 0); return "The last memory scan stopped while measuring the stock speed (nothing counted)."; }
                 int at = s.PendingMhz;
-                Write("FAIL", at, 0, "crash/freeze/driver reset during this step (found on restart)");
-                Apply(s, "FAIL", at, 0);
+                const string crash = "crash/freeze/driver reset during this step (found on restart)";
+                Write("FAIL", at, 0, crash);
+                Apply(s, "FAIL", at, 0); ApplyNote(s, "FAIL", at, crash);
                 return string.Format("The last memory scan stopped while testing {0:+0} MHz (crash or freeze). That offset counts as unstable; Continue goes on below it.", at);
             }
         }

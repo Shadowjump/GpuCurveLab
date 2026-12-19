@@ -75,6 +75,7 @@ namespace GpuLab
                              + "What is shown belongs to the other card: don't apply it. Close other lab windows and start the lab again.";
                     }
                 }
+                if (old.Length > 0) LabSettings.SaveRange(0, 0);   // a voltage range in mV fits only the GPU it was chosen for
                 WriteAtomic(idFile, id);
                 // The reapply tick box IS the scheduled task: with the saved curve set aside it shows unticked, so the task
                 // goes too (it would only skip "another GPU" at every logon and wake) (audit F-14).
@@ -241,11 +242,42 @@ namespace GpuLab
 
         /// <summary>How far below the usual full-load voltage the scan starts (mV).</summary>
         public static int LoadBelowUsualMv() { return Math.Min(Search.MaxBelowUsualMv, Math.Max(Search.MinBelowUsualMv, Get("belowusual", Search.DefaultBelowUsualMv))); }
-        public static void SaveBelowUsualMv(int mv) { Set("belowusual", mv); }
 
-        /// <summary>Finer voltage steps for the scan (a voltage halfway between each normal 25 mV pair). Off by default.</summary>
-        public static bool LoadFineVolts() { return Get("finevolts", 0) == 1; }
-        public static void SaveFineVolts(bool on) { Set("finevolts", on ? 1 : 0); }
+        /// <summary>The voltages the scan tests. "scanfrom" / "scanto" (0.3.8) are fixed voltages, 0 or missing = automatic
+        /// ("belowusual" mV under the usual voltage, a setting of earlier versions, up to the usual voltage). "stepmv" follows
+        /// the earlier "finevolts" tick box until it is set.</summary>
+        public static ScanRange LoadRange()
+        {
+            int step = Get("stepmv", Get("finevolts", 0) == 1 ? ScanRange.FineStepMv : Search.PlanStepMv);
+            return new ScanRange { FromMv = Get("scanfrom", 0), ToMv = Get("scanto", 0), BelowUsualMv = LoadBelowUsualMv(),
+                                   StepMv = Math.Max(ScanRange.MinStepMv, Math.Min(ScanRange.MaxStepMv, step)) };
+        }
+        public static void SaveRange(int fromMv, int toMv) { Set("scanfrom", fromMv); Set("scanto", toMv); }
+        public static void SaveStepMv(int mv) { Set("stepmv", mv); }
+
+        /// <summary>The auto-tuner's steps and test lengths.</summary>
+        public static ScanTuning LoadScanTuning()
+        {
+            var d = new ScanTuning();
+            return new ScanTuning { CoarseMhz = Get("corestep", d.CoarseMhz), MaxBelowMhz = Get("corebelow", d.MaxBelowMhz), StepSeconds = Get("coretest", d.StepSeconds), ConfirmSeconds = Get("coreconfirm", d.ConfirmSeconds) }.Clamp();
+        }
+        public static void SaveScanTuning(ScanTuning t)
+        {
+            Set("corestep", t.CoarseMhz); Set("corebelow", t.MaxBelowMhz); Set("coretest", t.StepSeconds); Set("coreconfirm", t.ConfirmSeconds);
+        }
+
+        /// <summary>The memory scan's options.</summary>
+        public static MemTuning LoadMemTuning()
+        {
+            var d = new MemTuning();
+            return new MemTuning { StartMhz = Get("memstart", d.StartMhz), MaxMhz = Get("memmax", 0), CoarseMhz = Get("memstep", d.CoarseMhz), FineMhz = Get("memfine", d.FineMhz), MarginMhz = Get("memmargin", d.MarginMhz),
+                CoarseSeconds = Get("memclimb", d.CoarseSeconds), StepSeconds = Get("memtest", d.StepSeconds), ConfirmSeconds = Get("memconfirm", d.ConfirmSeconds) }.Clamp();
+        }
+        public static void SaveMemTuning(MemTuning t)
+        {
+            Set("memstart", t.StartMhz); Set("memmax", t.MaxMhz); Set("memstep", t.CoarseMhz); Set("memfine", t.FineMhz); Set("memmargin", t.MarginMhz);
+            Set("memclimb", t.CoarseSeconds); Set("memtest", t.StepSeconds); Set("memconfirm", t.ConfirmSeconds);
+        }
 
         /// <summary>Safety margin (MHz under the scan's proofs) for the recommendations and the next Apply. An applied
         /// curve keeps the margin it was applied with (SavedCurve.Margin), so changing this never changes it behind the user's back.</summary>

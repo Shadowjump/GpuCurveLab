@@ -98,16 +98,29 @@ namespace GpuLab
         /// <summary>Not reached under the old warm cool-down goal (journal COLDNA, up to 0.3.3: idle + 8 °C): due for one
         /// more cold check with the cooler goal. Not reached now is COLDNR, which is final.</summary>
         public bool ColdWarm;
-        /// <summary>An extra voltage of "finer voltage steps" (between two normal ones).</summary>
-        public bool InBetween;
+        /// <summary>One of the voltages the user's range and step ask for. The others are only listed when the journal holds
+        /// something for them: their results count (proofs, failures), but nothing more is tested there.</summary>
+        public bool Scheduled = true;
+        /// <summary>Still to be searched / cold-checked by the scan as it is set now.</summary>
+        public bool Todo { get { return Scheduled && !Finished; } }
+        public bool ColdDue { get { return Scheduled && NeedsCold; } }
         /// <summary>The journal holds something for this voltage (a result, a proof or an open step).</summary>
         public bool Touched { get { return State != "planned" || PassMhz > 0 || FailMhz > 0 || LimitMhz > 0 || Proofs.Count > 0 || Pending != null; } }
+        /// <summary>The higher voltage the GPU ran at instead of this one, and the highest / lowest clock it did that at in a row.</summary>
+        public int HighMv, HighFromMhz, HighToMhz;
+        /// <summary>The same higher voltage while the clock went down 60 MHz or more, and nothing else seen here. 0 = no.</summary>
+        public int StuckMv { get { return PassMhz == 0 && FailMhz == 0 && HighMv > 0 && HighFromMhz - HighToMhz >= 60 ? HighMv : 0; } }
+        /// <summary>StuckMv is the lowest voltage this GPU runs at (RTX 5080: 800 mV, idle included). Only when the profile's idle
+        /// voltage agrees: a GPU that jumps to its usual full-load voltage (issue 4: 1075 mV) runs far lower ones too. 0 = not seen.</summary>
+        public int FloorMv { get { return Search.IdleMv > 0 && StuckMv > 0 && StuckMv <= Search.IdleMv + 5 ? StuckMv : 0; } }
+        /// <summary>No test at this voltage ever gave a result.</summary>
+        public bool Untried { get { return PassMhz == 0 && FailMhz == 0 && LimitMhz == 0; } }
         public bool Finished { get { return State == "done" || State == "failed" || State == "limited"; } }
         public bool NeedsCold { get { return State == "done" && StableMhz > 0 && (ColdMhz < StableMhz || ColdWarm); } }
         /// <summary>The voltage a result really holds for: the planned one, or the higher one the GPU ran at ("ran at X mV").</summary>
         public int ProvenMv { get { return Math.Max(VoltageMv, LiveMv); } }
         public double MhzPerMv { get { return StableMhz > 0 && VoltageMv > 0 ? (double)StableMhz / VoltageMv : 0; } }
-        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = 0; ColdReached = ColdWarm = false; Pending = StartedKind = null; lock (Proofs) Proofs.Clear(); State = "planned"; }
+        public void Clear() { PassMhz = FailMhz = LimitMhz = ConfirmedMhz = StableMhz = LiveMv = StartedMhz = ColdMhz = HighMv = HighFromMhz = HighToMhz = 0; ColdReached = ColdWarm = false; Pending = StartedKind = null; lock (Proofs) Proofs.Clear(); State = "planned"; }
     }
 
     /// <summary>A clock that survived the long confirm run, at the voltage the GPU really ran it.</summary>
@@ -117,6 +130,33 @@ namespace GpuLab
     {
         public string Kind;   // TEST / CONFIRM (run it), DONE / SKIP (write it, point is finished)
         public int Mhz; public string Note;
+    }
+
+    /// <summary>Which voltages the auto-tuner tests (settings).</summary>
+    internal sealed class ScanRange
+    {
+        public int FromMv, ToMv;                            // 0 = automatic: BelowUsualMv under the usual voltage / the usual voltage
+        public int BelowUsualMv = Search.DefaultBelowUsualMv;
+        public int StepMv = Search.PlanStepMv;              // 25 = normal, 12 = plus the voltages between, 5 = every point of the curve
+        public const int MinStepMv = 5, MaxStepMv = 50, FineStepMv = 12;
+    }
+
+    /// <summary>The auto-tuner's steps and test lengths (Settings, Test options…). As with the memory scan: steps can only be
+    /// made smaller and tests longer than the defaults. The smallest step is always one 15 MHz clock step.</summary>
+    internal sealed class ScanTuning
+    {
+        public int CoarseMhz = Search.CoarseMhz, MaxBelowMhz = Search.MaxBelowStockMhz, StepSeconds = 30, ConfirmSeconds = 120;
+        public ScanTuning Clamp()
+        {
+            CoarseMhz = Math.Max(15, Math.Min(60, Search.Bin(CoarseMhz)));
+            MaxBelowMhz = Math.Max(60, Math.Min(900, Search.Bin(MaxBelowMhz)));
+            StepSeconds = Math.Max(30, Math.Min(600, StepSeconds)); ConfirmSeconds = Math.Max(120, Math.Min(3600, ConfirmSeconds));
+            return this;
+        }
+        public override string ToString()
+        {
+            return string.Format(CultureInfo.InvariantCulture, "climb step {0} MHz, lowest clock stock -{1} MHz, test {2} s, confirm {3} s", CoarseMhz, MaxBelowMhz, StepSeconds, ConfirmSeconds);
+        }
     }
 
     /// <summary>
@@ -138,10 +178,13 @@ namespace GpuLab
         public const int DefaultMaxAboveStockMhz = 300;
         // The scan covers the voltages from this far below the usual full-load voltage up to it (user setting), one
         // point every PlanStepMv.
-        public const int DefaultBelowUsualMv = 200, MinBelowUsualMv = 25, MaxBelowUsualMv = 200, PlanStepMv = 25;
+        public const int DefaultBelowUsualMv = 200, MinBelowUsualMv = 25, MaxBelowUsualMv = 200, PlanStepMv = 25;   // the automatic range; ScanRange.FromMv / ToMv replace it
         // Safety margin (user setting): applied clocks sit this far under what the scan proved, in whole clock bins.
         public const int DefaultMarginMhz = 15, MaxMarginMhz = 105;
         public static int ClampMargin(int mhz) { return Math.Max(DefaultMarginMhz, Math.Min(MaxMarginMhz, (int)Math.Round(mhz / 15.0) * 15)); }
+
+        /// <summary>The voltage the GPU idled at in the profile, 0 = unknown (see ScanPoint.FloorMv).</summary>
+        public static volatile int IdleMv;
 
         public static int Bin(int mhz) { return (int)Math.Round(mhz / (double)FineMhz) * FineMhz; }
         private static int MinNz(int a, int b) { return a == 0 ? b : b == 0 ? a : Math.Min(a, b); }
@@ -149,10 +192,12 @@ namespace GpuLab
         /// <param name="hint">stable clock of the voltage below (clocks only rise with voltage), 0 = none</param>
         /// <param name="maxAboveStock">highest offset worth trying / the driver allows</param>
         /// <param name="minMhz">lowest flat clock the driver's offset range can express, 0 = unknown</param>
-        public static NextStep Next(ScanPoint sp, int hint, int maxAboveStock, int minMhz)
+        /// <param name="coarse">the climb's step (the user's, 60 at most)</param>
+        /// <param name="maxBelow">how far below stock the search goes before it gives up on a voltage</param>
+        public static NextStep Next(ScanPoint sp, int hint, int maxAboveStock, int minMhz, int coarse = CoarseMhz, int maxBelow = MaxBelowStockMhz)
         {
             int lo = sp.PassMhz, hi = MinNz(sp.FailMhz, sp.LimitMhz);
-            int floor = Math.Max(sp.StockMhz - MaxBelowStockMhz, minMhz);
+            int floor = Math.Max(sp.StockMhz - maxBelow, minMhz);
             int ceil = sp.StockMhz + maxAboveStock;
             // Results above the ceiling (older journals, or a lower ceiling now) are ignored: a pass up there still
             // proves the ceiling, a fail up there says nothing about it.
@@ -160,18 +205,21 @@ namespace GpuLab
             if (hi > ceil) hi = 0;
             if (lo == 0)
             {
-                int f = hi == 0 ? Bin(Math.Max(sp.StockMhz, hint)) : Bin(hi - CoarseMhz);
+                int f = hi == 0 ? Bin(Math.Max(sp.StockMhz, hint)) : Bin(hi - coarse);
                 if (hi == 0 && f > ceil) f = Bin(ceil - FineMhz);
                 if (hi != 0 && f >= hi) f = hi - FineMhz;
+                if (sp.FloorMv > 0) return Make("SKIP", 0, "this GPU runs at " + sp.FloorMv + " mV at least");
                 if (f < floor)
-                    return sp.FailMhz == 0 && sp.LimitMhz != 0 ? Make("SKIP", 0, "could not be reached (power or heat limit)")
+                    return sp.Untried ? Make("SKIP", 0, "not tested: this GPU can't be held at clocks under " + minMhz + " MHz")
+                         : sp.StuckMv > 0 ? Make("SKIP", 0, "ran at " + sp.StuckMv + " mV instead, at every clock tried")
+                         : sp.FailMhz == 0 && sp.LimitMhz != 0 ? Make("SKIP", 0, "could not be reached (power or heat limit)")
                                                                : Make("DONE", 0, "unstable even well below stock");
                 return Make("TEST", f, "");
             }
             // Done once the next step has no room (ceiling or a known fail right above); the best pass gets a long confirm first.
             NextStep end = sp.ConfirmedMhz == lo ? Make("DONE", lo, "confirmed") : Make("CONFIRM", lo, "");
             int above = lo - sp.StockMhz;
-            int step = above >= CarefulAboveStockMhz ? FineMhz : above >= SlowAboveStockMhz ? SlowStepMhz : CoarseMhz;
+            int step = above >= CarefulAboveStockMhz ? FineMhz : above >= SlowAboveStockMhz ? Math.Min(coarse, SlowStepMhz) : coarse;
             if (hi == 0)
             {
                 // The last step lands ON the ceiling (its clock bin), not short of it.
@@ -229,10 +277,17 @@ namespace GpuLab
                     lock (sp.Proofs) sp.Proofs.RemoveAll(p => p.Mhz >= mhz);
                     sp.Pending = sp.StartedKind = null; break;
                 case "LIMIT":
+                    // liveMv is only given when the GPU ran at a higher voltage than this one (see FloorMv)
+                    if (liveMv <= 0) sp.HighMv = 0;
+                    else if (sp.HighMv > 0 && Math.Abs(liveMv - sp.HighMv) <= 5 && mhz < sp.HighToMhz) sp.HighToMhz = mhz;
+                    else { sp.HighMv = liveMv; sp.HighFromMhz = sp.HighToMhz = mhz; }
                     sp.LimitMhz = MinNz(sp.LimitMhz, mhz);
                     Drop(sp, mhz);   // a ceiling, not instability: earlier 2-minute proofs stay
                     sp.Pending = sp.StartedKind = null; break;
                 case "DONE":
+                    // Until 0.3.7 a voltage whose clocks are too low to hold (no clock cap, see _minMhz) was written down as
+                    // "unstable even well below stock" without one test. That is no result: the voltage is still open.
+                    if (mhz <= 0 && sp.Untried) { sp.Pending = null; break; }
                     sp.StableMhz = mhz; sp.State = mhz > 0 ? "done" : "failed"; sp.Pending = null; break;
                 case "SKIP":
                     sp.StableMhz = 0; sp.State = "limited"; sp.Pending = null; break;
@@ -311,53 +366,64 @@ namespace GpuLab
     /// <summary>
     /// The "smart" part. The useful undervolt is: keep the clock the GPU actually reaches in long full load
     /// (power / heat limited) but at a lower voltage, so the same performance costs less power (cooler, quieter, and
-    /// under a power limit it then clocks higher). So the scan tests voltages from 200 mV (a setting, 200 at most) below the usual full-load
+    /// under a power limit it then clocks higher). So the scan tests voltages from 200 mV (or the range the user set) below the usual full-load
     /// voltage up to it, finds the highest stable clock at each, and recommends:
     ///  - "Same speed, less power": the lowest voltage whose stable clock reaches the usual full-load clock.
     ///  - "Best efficiency": the tested point with the most MHz per mV (the knee of the stable curve).
     /// </summary>
     internal static class Smart
     {
-        /// <param name="fine">finer voltage steps (user setting, off by default): one more voltage halfway between each pair of
-        /// the normal ones. The normal ones stay exactly the same, so switching it on or off never loses a result (the
-        /// journal is keyed by voltage; switching off only hides the in-between rows).</param>
-        public static List<ScanPoint> PlanScan(List<CurvePoint> curve, int typicalMv, int belowMv, bool fine = false)
+        /// <summary>The voltages a range and step ask for, low to high. The automatic range with the normal (25) or finer (12)
+        /// step gives exactly the voltages every version before 0.3.8 gave.</summary>
+        private static List<CurvePoint> Schedule(List<CurvePoint> curve, int typicalMv, ScanRange r)
         {
-            var plan = new List<ScanPoint>();
-            if (curve == null || curve.Count == 0) return plan;
-            if (typicalMv <= 0) return plan;   // not profiled: the plan is built around the voltage THIS GPU really runs at, never a guess
-            int lo = typicalMv - Math.Max(Search.MinBelowUsualMv, belowMv);
-            int last = -100;
+            int lo = typicalMv - Math.Max(Search.MinBelowUsualMv, r.BelowUsualMv), hi = typicalMv + 5;
+            int from = r.FromMv > 0 ? r.FromMv : lo, to = r.ToMv > 0 ? r.ToMv : hi;
+            // a range saved for another GPU or profile that holds no point of this curve: the automatic one
+            if (curve.Any(p => p.VoltageMv >= from && p.VoltageMv <= to)) { lo = from; hi = to; }
+            int step = Math.Max(ScanRange.MinStepMv, r.StepMv); bool fine = step == ScanRange.FineStepMv;
+            if (fine) step = Search.PlanStepMv;
+            var grid = new List<CurvePoint>(); int last = -100;
             foreach (CurvePoint p in curve)
             {
-                if (p.VoltageMv < lo || p.VoltageMv > typicalMv + 5) continue;
-                if (p.VoltageMv - last < Search.PlanStepMv) continue;
-                plan.Add(new ScanPoint { Slot = p.Slot, VoltageMv = p.VoltageMv, StockMhz = p.BaseMhz });
-                last = p.VoltageMv;
+                if (p.VoltageMv < lo || p.VoltageMv > hi || p.VoltageMv - last < step) continue;
+                grid.Add(p); last = p.VoltageMv;
             }
-            if (!fine) return plan;
-            var all = new List<ScanPoint>();
-            for (int i = 0; i < plan.Count; i++)
+            if (!fine) return grid;
+            var all = new List<CurvePoint>();
+            for (int i = 0; i < grid.Count; i++)
             {
-                all.Add(plan[i]);
-                if (i + 1 == plan.Count) break;
-                int a = plan[i].VoltageMv, b = plan[i + 1].VoltageMv, mid2 = a + b;   // 2 × the midpoint: no rounding
+                all.Add(grid[i]);
+                if (i + 1 == grid.Count) break;
+                int a = grid[i].VoltageMv, b = grid[i + 1].VoltageMv, mid2 = a + b;   // 2 × the midpoint: no rounding
                 // the real curve point closest to halfway (points sit 5–10 mV apart); ties go to the lower voltage
-                CurvePoint m = curve.Where(p => p.VoltageMv > a && p.VoltageMv < b && all.All(q => q.VoltageMv != p.VoltageMv))
-                                    .OrderBy(p => Math.Abs(2 * p.VoltageMv - mid2)).ThenBy(p => p.VoltageMv).FirstOrDefault();
-                if (m != null) all.Add(new ScanPoint { Slot = m.Slot, VoltageMv = m.VoltageMv, StockMhz = m.BaseMhz, InBetween = true });
+                CurvePoint m = curve.Where(p => p.VoltageMv > a && p.VoltageMv < b).OrderBy(p => Math.Abs(2 * p.VoltageMv - mid2)).ThenBy(p => p.VoltageMv).FirstOrDefault();
+                if (m != null) all.Add(m);
             }
             return all;
         }
 
         /// <summary>
-        /// The plan everyone uses: built WITH the in-between voltages and replayed from the journal, then, with finer steps
-        /// off, the in-between rows that hold nothing are dropped. So the setting decides what is scanned and listed, never
-        /// what is proven: a clock proven at an in-between voltage stays usable (Apply, reapply, picks) after switching off.
+        /// Every point of the curve, the ones to test marked Scheduled. Replay the journal into this, then keep Visible().
         /// </summary>
-        public static List<ScanPoint> Visible(List<ScanPoint> replayedFullPlan, bool fine)
+        public static List<ScanPoint> PlanScan(List<CurvePoint> curve, int typicalMv, ScanRange r)
         {
-            return fine ? replayedFullPlan : replayedFullPlan.Where(p => !p.InBetween || p.Touched).ToList();
+            var plan = new List<ScanPoint>();
+            if (curve == null || curve.Count == 0) return plan;
+            if (typicalMv <= 0) return plan;   // not profiled: the plan is built around the voltage THIS GPU really runs at, never a guess
+            var want = new HashSet<int>(Schedule(curve, typicalMv, r).Select(p => p.Slot));
+            foreach (CurvePoint p in curve) plan.Add(new ScanPoint { Slot = p.Slot, VoltageMv = p.VoltageMv, StockMhz = p.BaseMhz, Scheduled = want.Contains(p.Slot) });
+            return plan;
+        }
+
+        /// <summary>
+        /// The plan everyone uses: the scheduled voltages, plus any other that the journal holds something for. So the range
+        /// and step decide what is scanned, never what is proven (or failed): a result stays usable (Apply, reapply, picks)
+        /// after a change of range, step or profile. Until 0.3.7 results outside the range dropped out of all of them.
+        /// </summary>
+        public static List<ScanPoint> Visible(List<ScanPoint> replayedFullPlan)
+        {
+            return replayedFullPlan.Where(p => p.Scheduled || p.Touched).ToList();
         }
 
         // ----- what is really proven, and the three recommendations built on it -----
@@ -445,12 +511,19 @@ namespace GpuLab
             return ((double)mv * mv * mhz) / ((double)typicalMv * typicalMv * typicalMhz);
         }
 
+        /// <summary>A finished point that can go on under a (raised) ceiling. One clock bin of room does not count: the stock
+        /// curve the ceiling is measured from reads a bin higher on a cooler GPU, and a finished scan then asked to continue.</summary>
+        public static bool HasRoom(ScanPoint p, int maxAboveStock)
+        {
+            return p.Scheduled && p.State == "done" && p.PassMhz > 0 && Search.Next(p, 0, maxAboveStock - Search.FineMhz, 0).Kind == "TEST";
+        }
+
         /// <summary>Reopens finished points that have room left under a (raised) ceiling. Returns how many.</summary>
         public static int Reopen(List<ScanPoint> pts, int maxAboveStock)
         {
             int n = 0;
             foreach (ScanPoint p in pts)
-                if (p.State == "done" && p.PassMhz > 0 && Search.Next(p, 0, maxAboveStock, 0).Kind == "TEST")
+                if (HasRoom(p, maxAboveStock))
                 { p.State = "testing"; p.StableMhz = 0; n++; }
             return n;
         }
@@ -577,6 +650,7 @@ namespace GpuLab
                 if (kind == "WARMUP") continue;   // written inside a step when the loads reopen: the step is still open
                 // The voltage the step really ran at becomes a proof's voltage: only a plausible one counts (audit F-01).
                 if (f.Length >= 7 && f[5] == "live" && (!Inv.TryInt(f[6], out live) || live < MinLiveMv || live > MaxLiveMv)) live = 0;
+                if (kind == "LIMIT") live = RanHigher(f, mv);
                 if (kind == "TEST" || kind == "CONFIRM" || kind == "COLD") { pendingKind = kind; pmv = mv; pmhz = mhz; } else pendingKind = null;
                 ScanPoint sp = plan.FirstOrDefault(p => p.VoltageMv == mv);
                 if (sp != null) Search.Apply(sp, kind, mhz, live);
@@ -588,6 +662,13 @@ namespace GpuLab
             return string.Format(pendingKind == "COLD"
                 ? "The last scan stopped during the cold check of {0} MHz at {1} mV (crash or freeze). That clock counts as unstable; Continue searches that voltage again below it."
                 : "The last scan stopped while testing {0} MHz at {1} mV (crash or freeze). That step counts as unstable; Continue picks up from there.", pmhz, pmv);
+        }
+
+        /// <summary>X of a LIMIT line's "GPU ran at X mV instead of Y mV", 0 = another limit.</summary>
+        private static int RanHigher(string[] f, int mv)
+        {
+            int v;
+            return f.Length > 10 && f[5] == "GPU" && f[6] == "ran" && f[7] == "at" && f[10] == "instead" && Inv.TryInt(f[8], out v) && v > mv && v <= MaxLiveMv ? v : 0;
         }
 
         public bool HasEntries { get { return File.Exists(Path) && new FileInfo(Path).Length > 0; } }

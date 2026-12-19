@@ -225,9 +225,9 @@ namespace GpuLab
                 if (stock == null || stock.Count == 0) { say("read failed: " + NvCurve.LastError); return rc = 1; }
                 if (stock.Any(p => p.OffsetMhz != 0)) { say("curve is not stock (" + stock.Count(p => p.OffsetMhz != 0) + " edited points): test skipped"); return rc = 2; }
                 say("curve is stock, usual load " + typMhz + " MHz @ " + typMv + " mV");
-                List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadBelowUsualMv(), true);
+                List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadRange());
                 new Journal(LabPaths.Dir, false).Replay(plan, false);
-                plan = Smart.Visible(plan, LabSettings.LoadFineVolts());
+                plan = Smart.Visible(plan);
                 foreach (ScanPoint sp in plan) say(string.Format("  {0} mV: proven {1} MHz (row's own search result {2}, ran at {3} mV)", sp.VoltageMv, Smart.ProvenAt(plan, sp.VoltageMv), sp.StableMhz, sp.LiveMv));
                 int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax);
                 var picks = new[] { new KeyValuePair<string, Smart.Pick>("same speed", Smart.SameSpeed(plan, typMhz, Margin)),

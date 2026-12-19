@@ -112,10 +112,18 @@ frame-rate cap and profile again.
 - **Start over**: forgets all scan results and starts from zero (the profile stays).
 - **Ceiling: stock + N MHz**: how far above the stock clock it may try (default 300). Higher values are allowed but
   raise the risk of a hard freeze; above 300 it climbs one clock step at a time.
-- **Start N mV below the usual voltage**: how far down it scans (default and maximum 200). Smaller = shorter scan.
-- **Finer voltage steps (~12 mV)**: off by default. Normally it tests every ~25 mV; ticked, it also tests the real
-  curve point halfway between, so the applied curve follows your GPU more closely. The scan takes 1.5–2× longer.
-  Results already found are kept when you switch it either way (rows that were tested stay visible).
+- **Voltages A to B mV**: which voltages it tests. Until you change them they follow your profile: 200 mV below the
+  usual full-load voltage up to it. Go lower to look for settings that use less power, or shorten the range for a
+  shorter scan. An end you leave at its automatic value keeps following the profile. The lowest value allowed is where
+  the curve's flat bottom ends: below that every voltage runs the same idle clock.
+- **every N mV**: 25 is the normal step. 12 also tests the curve point halfway between (the *finer voltage steps* of
+  earlier versions), 5 tests every point of the curve. Each voltage takes about 5–12 minutes.
+- **Settings → Test options…**: the step while climbing (60 MHz, can be made smaller), how far below stock it searches
+  before it gives up on a voltage (300 MHz), and the length of each test (30 s) and of the confirm run (120 s), which can
+  be made longer. The last steps are always 15 MHz: that is one clock step of the GPU.
+
+Results are kept when you change any of these. A voltage outside the new range stays in the list and still counts for the
+recommendations, but the scan tests nothing more there.
 
 The **table** has one row per tested voltage:
 
@@ -124,12 +132,16 @@ The **table** has one row per tested voltage:
 | testing / confirming | this voltage is being worked on |
 | waiting · ok so far X | started earlier, X passed so far; the scan comes back to it |
 | cooling for cold check / cold check X | the GPU cools down, then X runs briefly on the cool GPU |
+| outside the range · ok so far X | started with another range or step; not tested any further unless you bring it back in |
 | power-limited | the clock is held back by the power limit, not by stability |
+| GPU won't go under 800 mV (example) | your card's lowest voltage, even at idle: anything lower can't be tested or used |
+| ran at X mV instead | at every clock tried the GPU ran at the higher voltage X, so this voltage has no result (not a failure) |
 | can't reach it (power limit) | the power limit stops the GPU before any clock above stock |
 | nothing stable | no clock passed at this voltage |
-| done | best clock found and confirmed with a 2-minute run |
+| not tested: can't hold clocks this low | the driver refuses a clock cap on this GPU, so clocks that low can't be tested (not a failure) |
+| done | best clock found and confirmed with a 2-minute run (or the length you set) |
 | same as lower voltage | a higher voltage didn't give more clock, so it uses the lower one's result |
-| as lower · X needs Y mV | the next clock up only ran at a higher voltage than this one |
+| X needs Y mV, as lower · X needs Y mV | the GPU ran X, but at the higher voltage Y: it doesn't count for this voltage |
 | voided: failed at a higher mV | this voltage's pass no longer counts: the same clock, or a lower one, failed at a higher voltage. More voltage never makes a clock less stable, so the failure wins. The row then shows what a lower voltage proved, or nothing; the recommendations already leave the voided pass out, so there is nothing you need to do |
 | cold check due | waiting for the cold check (also shown after *same as lower*) |
 | cold ✓ | passed the cold check |
@@ -154,22 +166,38 @@ Optional, after the profile. **Start memory scan** first measures the memory at 
 time (then 50 MHz steps near the limit). Each step runs 30 s while climbing and a minute near the limit: the test
 fills most of the video memory, checks every bit, and measures the real speed with a plain copy. During the scan the app pins the GPU clock a little under your
 usual full-load clock and the memory at the clock under test: under a steady compute load NVIDIA drivers otherwise
-drop to a slower memory state where an offset doesn't apply, and one fixed core clock keeps the speeds comparable (a
+drop to a slower memory state where an offset doesn't apply (some run the test a little under full speed even so; the scan
+measures that at stock and makes up for it in every step), and one fixed core clock keeps the speeds comparable (a
 step where the core still drops, from power or heat, shows as "not reached"). The window lists each offset with its
 speed and result:
 
+![Memory scan](docs/screenshots/memory-scan.png)
+
 | Result | Meaning |
 | :--- | :--- |
-| passed | no wrong data, faster than the step below |
+| short test passed | no wrong data for 30–60 s. Only enough to go on climbing: **not** proof that it is stable, so it can't be applied |
+| confirmed | no wrong data in the long run (5 minutes by default), which also switches the memory clock down and up where possible |
 | slower | no errors, but at least 0.5 % slower than a lower clock tested in the same run: the memory is repeating bad transfers (too high) |
-| ERRORS | wrong data: unstable (the "artifacts before a freeze") |
+| ERRORS | wrong data, or the driver stopped the test: unstable (the "artifacts before a freeze"). The reason is in the row |
 | not reached | the driver or power limit kept the memory below the asked clock |
 
-The best offset is the lowest one within 0.5 % of the top speed; it's confirmed with a 5-minute run, and
-**Apply +X MHz** uses one 50 MHz step under it; to use a lower one instead, click any passed row at or under the best first. **Memory to stock** removes it. The scan takes 10–25 minutes; your
+The best offset is the lowest one within 0.5 % of the top speed; it's confirmed with a 5-minute run, during which the memory clock also drops to idle and
+comes back about every 20 seconds, as it does in normal use (if the driver allows it and one such switch at stock speed
+passed; otherwise it runs at one clock). **Until that run has passed, nothing can be applied.**
+**Apply +X MHz** uses one 50 MHz step under it; to use a lower one instead, click any passed row at or under the best first.
+ **Memory to stock** removes it. The scan takes 10–25 minutes; your
 curve runs at stock meanwhile and comes back when it ends or you stop it. Stop / crash / close: progress is kept,
 **Continue memory scan** carries on (a crash counts as errors at that step). On laptops faster memory takes a little of the power
 limit, so compare your FPS before and after.
+
+**Checked** shows how often the test data was read back and how much memory it filled; click a row (or point at it) for
+its duration, speed range and temperatures. After an error the lab puts the memory back to stock first and then starts the
+test again, up to 6 times; if the driver doesn't recover it says why and stops: restart the PC and press Continue.
+
+**Options…** sets the first and the highest offset tested, the steps, the safety step under the best, and the test
+lengths. Steps can only be made smaller and tests longer than the defaults: a big jump can freeze the PC, a short test
+misses errors. The test can't play a video or a game: if you see artifacts there, raise the safety step or choose a lower
+row.
 
 ## 4. During a scan
 

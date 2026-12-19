@@ -91,11 +91,8 @@ namespace GpuLab
         private const string ScanIdleText = "Tests voltages below your usual full-load voltage, raising the clock step by step under an error-checking load. Progress is saved before each step, so after a crash it carries on from there.";
         private readonly bool _dry = Array.IndexOf(Environment.GetCommandLineArgs(), "--dryscan") > 0;
         private NumericUpDown _numMv, _numMhz, _numMax;
-        private Label _lblMax, _lblMaxUnit, _lblPl, _lblPlUnit, _lblBelow, _lblBelowUnit;
-        private NumericUpDown _numPl, _numBelow;
-        private CheckBox _chkFine;
-        private bool _fineVolts = LabSettings.LoadFineVolts();      // finer voltage steps (off by default)
-        private int _belowMv = LabSettings.LoadBelowUsualMv();        // the scan starts this far below the usual full-load voltage
+        private Label _lblMax, _lblMaxUnit, _lblPl, _lblPlUnit;
+        private NumericUpDown _numPl;
         private Button _btnPl;
         private int _plDefaultMw, _plMinMw, _plMaxMw;   // 0 = this GPU's power limit can't be changed (controls hidden)
         private int _maxAbove = LabSettings.LoadMaxAboveStockMhz();   // the user's scan ceiling, MHz above stock
@@ -125,7 +122,7 @@ namespace GpuLab
             // names for screen readers: the number boxes have no label of their own (audit F-23)
             _numMv.AccessibleName = "Flat curve voltage (mV)"; _numMhz.AccessibleName = "Flat curve clock (MHz)";
             _numMargin.AccessibleName = "Safety margin (MHz)"; _numPl.AccessibleName = "Power limit (percent)";
-            _numMax.AccessibleName = "Scan ceiling above stock (MHz)"; _numBelow.AccessibleName = "Scan start below the usual voltage (mV)";
+            _numMax.AccessibleName = "Scan ceiling above stock (MHz)";
             _chart.AccessibleName = "Voltage and clock chart";
             foreach (Control c in Controls) _advControls.Add(c);   // everything so far is the Advanced view
             BuildSimple();
@@ -159,6 +156,8 @@ namespace GpuLab
                 StartUpdateCheck();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--profile") > 0) StartProfile();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);
+                int oo = Array.IndexOf(Environment.GetCommandLineArgs(), "--openoptions");   // debug: pictures of both options windows
+                if (oo > 0) { ShowScanOptions(this); OpenMemory(); if (_memForm != null) { System.IO.File.Delete(System.IO.Path.Combine(_dir, "scan-options-shot.png")); System.IO.File.Move(System.IO.Path.Combine(_dir, "options-shot.png"), System.IO.Path.Combine(_dir, "scan-options-shot.png")); ShowMemOptions(); } }
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--memory") > 0)   // debug: open the memory window (+ --memscan: start its scan)
                 {
                     OpenMemory();
@@ -343,7 +342,7 @@ namespace GpuLab
 
             // ---- Scanner card
             var scan = _cardScan = CardPanel("3. AUTO-TUNER", new Point(12, 520), new Size(1216, 268));
-            _lvScan = List(new Point(12, 34), new Size(560, 222), new[] { "Voltage", "Stock MHz", "Stable MHz", "Gain", "MHz per mV", "State" }, new[] { 62, 72, 78, 54, 88, 186 });
+            _lvScan = List(new Point(12, 34), new Size(560, 222), new[] { "Voltage", "Stock MHz", "Stable MHz", "Gain", "MHz per mV", "State" }, new[] { 60, 78, 82, 46, 88, 186 });
             scan.Controls.Add(_lvScan);
             _btnScan = Btn("Start scan", new Point(586, 34), 130, Accent); _btnScan.Click += delegate { StartScan(true); };
             _btnStopScan = Btn("Stop", new Point(722, 34), 70, Line); _btnStopScan.Enabled = false; _btnStopScan.Click += delegate { if (_scan != null) { _scan.Stop(); _lblScan.Text = "Stopping…"; } };
@@ -352,29 +351,7 @@ namespace GpuLab
             _lblMax = Note("Ceiling: stock +", new Point(912, 34), 100, 20); _lblMax.AutoSize = true; scan.Controls.Add(_lblMax);
             _numMax = Num(new Point(1016, 31), 0, 5000, Math.Max(0, Math.Min(5000, _maxAbove))); _numMax.Increment = 15; scan.Controls.Add(_numMax);
             _lblMaxUnit = Note("MHz", new Point(1084, 34), 40, 20); _lblMaxUnit.AutoSize = true; scan.Controls.Add(_lblMaxUnit);
-            _lblBelow = Note("Start", new Point(912, 64), 40, 20); _lblBelow.AutoSize = true; scan.Controls.Add(_lblBelow);
-            _numBelow = Num(new Point(950, 61), Search.MinBelowUsualMv, Search.MaxBelowUsualMv, Math.Max(Search.MinBelowUsualMv, Math.Min(Search.MaxBelowUsualMv, _belowMv)));
-            _numBelow.Increment = Search.PlanStepMv; scan.Controls.Add(_numBelow);
-            _lblBelowUnit = Note("mV below the usual voltage", new Point(1020, 64), 100, 20); _lblBelowUnit.AutoSize = true; scan.Controls.Add(_lblBelowUnit);
-            _numBelow.ValueChanged += delegate
-            {
-                // Results are keyed by voltage, so nothing is lost: a wider range adds voltages to test, a narrower one
-                // only hides the lower ones.
-                _belowMv = (int)_numBelow.Value; LabSettings.SaveBelowUsualMv(_belowMv);
-                if (_scan == null || !_scan.Running) { RebuildPlan(); RefreshScanList(); }
-                _chart.Invalidate();
-            };
-            _chkFine = new CheckBox { Text = "Finer voltage steps (~12 mV)", Checked = _fineVolts, AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Location = new Point(912, 94) };
-            scan.Controls.Add(_chkFine);
-            new ToolTip { AutoPopDelay = 30000 }.SetToolTip(_chkFine, "Adds a voltage halfway between each pair of the normal ones (25 mV apart), so the results and the\n" +
-                "recommendations land closer to the best voltage. Off by default: the scan takes roughly 1.5-2x as long.\nResults you already have are kept; " +
-                "switching it off again only hides the in-between rows.");
-            _chkFine.CheckedChanged += delegate
-            {
-                _fineVolts = _chkFine.Checked; LabSettings.SaveFineVolts(_fineVolts);
-                if (_scan == null || !_scan.Running) { RebuildPlan(); RefreshScanList(); }
-                _chart.Invalidate();
-            };
+            BuildRange(scan);
             _numMax.ValueChanged += delegate
             {
                 _maxAbove = (int)_numMax.Value; LabSettings.SaveMaxAboveStockMhz(_maxAbove);
@@ -504,20 +481,19 @@ namespace GpuLab
             // scan card: buttons → description → recommendations → "Use" buttons at the bottom
             FitHeight(_lblScan, _cardScan);
             _btnStopScan.Left = _btnScan.Right + gap; _btnRestart.Left = _btnStopScan.Right + gap;
-            // settings row under the buttons: "Ceiling: stock + [300] MHz    Start [150] mV below usual voltage"
+            // under the buttons: "Voltages [755] to [955] mV, every [25] mV"; next to them (free space there): "Ceiling: stock +
+            // [300] MHz". A row of its own only if the card is too narrow for that.
             int row2 = _btnScan.Bottom + gap;
-            x = _btnScan.Left;
-            foreach (Control c in new Control[] { _lblMax, _numMax, _lblMaxUnit, _lblBelow, _numBelow, _lblBelowUnit })
+            Func<Control[], int, int, int> place = (cs, left, top) =>
             {
-                c.Left = x;
-                c.Top = c is Label ? row2 + (_numMax.Height - c.Height) / 2 : row2;
-                x = c.Right + (c == _lblMaxUnit ? gap * 4 : gap / 2);
-            }
-            // next to the buttons (free space there; a row of its own would push the recommendations under the Apply
-            // buttons). Own row only if the card is too narrow for that.
-            _chkFine.Left = _btnRestart.Right + gap * 3; _chkFine.Top = _btnRestart.Top + (_btnRestart.Height - _chkFine.Height) / 2;
-            int below = _numMax.Bottom;
-            if (_chkFine.Right > _cardScan.ClientSize.Width - pad) { _chkFine.Left = _btnScan.Left; _chkFine.Top = _numMax.Bottom + gap / 2; below = _chkFine.Bottom; }
+                foreach (Control c in cs) { c.Left = left; c.Top = c is Label ? top + (_numMax.Height - c.Height) / 2 : top; left = c.Right + gap / 2; }
+                return left;
+            };
+            var ceil = new Control[] { _lblMax, _numMax, _lblMaxUnit };
+            place(new Control[] { _lblFrom, _numFrom, _lblTo, _numTo, _lblEvery, _numStep, _lblStepUnit }, _btnScan.Left, row2);
+            int below = _numFrom.Bottom;
+            if (place(ceil, _btnRestart.Right + gap * 3, _btnRestart.Top + (_btnRestart.Height - _numMax.Height) / 2) > _cardScan.ClientSize.Width - pad)
+            { place(ceil, _btnScan.Left, _numFrom.Bottom + gap / 2); below = _numMax.Bottom; }
             _lblScan.Top = below + gap;
             _btnUseSame.Top = _btnUseBest.Top = _btnUseMax.Top = _cardScan.ClientSize.Height - _btnUseSame.Height - pad;
             _btnUseBest.Left = _btnUseSame.Right + gap; _btnUseMax.Left = _btnUseBest.Right + gap;
@@ -1278,11 +1254,14 @@ namespace GpuLab
         private string RebuildPlan()
         {
             if (_scan != null && _scan.Running) return null;
-            var full = Smart.PlanScan(_curve, _typicalMv, _belowMv, true);
+            ShowRange();
+            Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
+            Search.IdleMv = idle != null ? idle.MedMv : 0;
+            var full = Smart.PlanScan(_curve, _typicalMv, _range);
             // A step still open in the journal is a crash only if nobody is scanning right now (a second lab window
             // shares the journal).
             string crash = _journal.Replay(full, !ScanLock.HeldElsewhere());
-            _plan = Smart.Visible(full, _fineVolts);
+            _plan = Smart.Visible(full);
             if (crash != null) _lblScan.Text = crash;
             return crash;
         }
@@ -1312,23 +1291,24 @@ namespace GpuLab
                 return;
             }
             RecoverFromCrash(RebuildPlan());   // pick up anything the other lab window wrote meanwhile
-            if (_plan.Count == 0) { _lblScan.Text = "The curve has no points in the range the profile found, so there is nothing to scan. Profile again."; return; }
+            if (!_plan.Any(p => p.Scheduled)) { _lblScan.Text = "The curve has no points in the range the profile found, so there is nothing to scan. Profile again."; return; }
             Smart.Reopen(_plan, Ceiling);
-            int left = _plan.Count(p => !p.Finished), cold = _plan.Count(p => p.NeedsCold);
-            if (left == 0 && cold == 0) { _lblScan.Text = "Every voltage is already tested and cold-checked. Start over to scan again."; RefreshScanList(); return; }
+            int left = _plan.Count(p => p.Todo), cold = _plan.Count(p => p.ColdDue);
+            if (left == 0 && cold == 0) { _lblScan.Text = "Every voltage in the range is already tested and cold-checked. Change the range, or Start over to scan again."; RefreshScanList(); return; }
             if (left == 0 && ask && !_dry && MessageBox.Show(this, string.Format("Cold-check the {0} voltages found so far? Takes about {1}–{2} minutes: the GPU cools down, then each found clock runs briefly on the cool GPU, where it really reaches that clock.\n\n" +
                 "A clock that fails is searched again lower (a short black screen is possible). The curve and the memory clock are stock when it ends.", cold, cold * 2, cold * 3), "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             if (left > 0 && ask && !_dry && MessageBox.Show(this, string.Format("Scan {0} voltages? It takes roughly {1}–{2} minutes with the GPU at full load and the fans loud, plus a short cold check of each result at the end.\n\n" +
                 "Games or the driver may crash during it (black screen for a few seconds, rarely a freeze). That's how it finds the limit. Progress is saved, so just open this app again and press Continue.\n\n" +
-                "Close games and other GPU apps first, and leave the PC alone meanwhile. Any curve or memory overclock you applied is removed: both are stock when the scan ends (Apply them again, or they come back at the next startup / wake if reapply is on).{3}", left, left * 4, left * 7,
+                "Close games and other GPU apps first, and leave the PC alone meanwhile. Any curve or memory overclock you applied is removed: both are stock when the scan ends (Apply them again, or they come back at the next startup / wake if reapply is on).{3}", left, left * MinutesLow, left * MinutesHigh,
                 _maxAbove > Search.DefaultMaxAboveStockMhz ? string.Format("\n\nYou set the ceiling to stock +{0} MHz{1}. Far above stock a failed step is more likely to freeze the whole PC (hard reset needed) than to give a short black screen. The scan climbs in the smallest steps up there, but the risk is yours.", _maxAbove, Ceiling < _maxAbove ? " (the driver allows +" + Ceiling + ")" : "") : ""),
                 "Auto-tuner", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
-            _scan = new ScanEngine(_journal, _plan) { DryRun = _dry, MaxAboveStockMhz = _maxAbove, IdleTempC = idle != null ? idle.MedTempC : 0 };
+            _scan = new ScanEngine(_journal, _plan) { DryRun = _dry, MaxAboveStockMhz = _maxAbove, TypicalMv = _typicalMv, TypicalMhz = _typicalMhz, RangeText = RangeText(),
+                CoarseMhz = _tune.CoarseMhz, MaxBelowMhz = _tune.MaxBelowMhz, StepSeconds = _tune.StepSeconds, ConfirmSeconds = _tune.ConfirmSeconds, IdleTempC = idle != null ? idle.MedTempC : 0 };
             if (_dry) { _scan.StepSeconds = 4; _scan.ConfirmSeconds = 6; }
             _scan.Status += msg => Ui(delegate { _lblScan.Text = msg; });
             _scan.Changed += () => Ui(delegate { RefreshScanList(); });
-            _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _btnPoints.Enabled = false; _numMax.Enabled = false; _numBelow.Enabled = false; _chkFine.Enabled = false;
+            _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _btnPoints.Enabled = false; _numMax.Enabled = false; _numFrom.Enabled = _numTo.Enabled = _numStep.Enabled = false;
             _scanWasRunning = true;
             _scan.Start();
         }
@@ -1385,8 +1365,10 @@ namespace GpuLab
             ScanPoint cur = _scan != null && _scan.Running ? _scan.Current : null;
             if (cur == null || _scan.StepEnds < Mono.Now.AddSeconds(-2)) return null;   // between steps: keep the engine's own message
             int secs = Math.Max(0, (int)(_scan.StepEnds - Mono.Now).TotalSeconds);
-            return string.Format("{0} {1} MHz @ {2} mV · {3} s left in this check{4}", _scan.StepKind == "CONFIRM" ? "Confirming" : _scan.StepKind == "COLD" ? "Cold check (cool GPU):" : "Testing",
-                _scan.CurrentMhz, cur.VoltageMv, secs, _dry ? " · DRY RUN (curve not changed)" : "");
+            Sample s = _scan.Live;   // asked and real, side by side
+            string real = s != null && s.CoreMhz > 0 ? string.Format(" · GPU runs {0} MHz{1}", s.CoreMhz, s.VoltageMv > 0 ? " @ " + s.VoltageMv + " mV" : "") : "";
+            return string.Format("{0} {1} MHz @ {2} mV{5} · {3} s left{4}", _scan.StepKind == "CONFIRM" ? "Confirming" : _scan.StepKind == "COLD" ? "Cold check (cool GPU):" : "Testing",
+                _scan.CurrentMhz, cur.VoltageMv, secs, _dry ? " · DRY RUN (curve not changed)" : "", real);
         }
 
         private void RefreshScanList()
@@ -1396,11 +1378,10 @@ namespace GpuLab
             {
                 _btnStopScan.Enabled = false; _btnRestart.Enabled = _journal.HasEntries; _btnProfile.Enabled = _phaseIdx < 0; _btnApply.Enabled = _btnReset.Enabled = _btnPoints.Enabled = _phaseIdx < 0;
                 if (_numMax != null) _numMax.Enabled = true;
-                if (_numBelow != null) _numBelow.Enabled = true;
-                if (_chkFine != null) _chkFine.Enabled = true;
+                if (_numStep != null) { _numStep.Enabled = true; _numFrom.Enabled = _numTo.Enabled = _curve != null && _typicalMv > 0; }
                 // "left" also counts finished voltages that a raised ceiling gives room again (StartScan reopens them).
                 bool any = _plan.Any(p => p.State != "planned");
-                bool left = _plan.Any(p => !p.Finished || p.NeedsCold || (p.State == "done" && p.PassMhz > 0 && Search.Next(p, 0, Ceiling, 0).Kind == "TEST"));
+                bool left = _plan.Any(p => p.Todo || p.ColdDue || Smart.HasRoom(p, Ceiling));
                 _btnScan.Enabled = left; _btnScan.Text = any && left ? "Continue scan" : "Start scan";
             }
             string prog = ScanProgressText();
@@ -1413,10 +1394,14 @@ namespace GpuLab
                 bool ceiling = p.LimitMhz > 0 && (p.FailMhz == 0 || p.LimitMhz < p.FailMhz);   // stopped by power / heat, not by a crash
                 string state = cur == p && (_scan.StepKind == "COLD" || _scan.StepKind == "COLDWAIT") ? (_scan.StepKind == "COLD" ? "cold check " + _scan.CurrentMhz : "cooling for cold check")
                     : !p.Finished && cur == p ? (_scan.StepKind == "CONFIRM" ? "confirming " : "testing ") + _scan.CurrentMhz
+                    : !p.Scheduled && !p.Finished ? "outside the range" + (p.PassMhz > 0 ? " · ok so far " + p.PassMhz : "")
                     : p.State == "testing" ? "waiting" + (p.PassMhz > 0 ? " · ok so far " + p.PassMhz : "")
+                    : p.State == "limited" && p.Untried ? "not tested: can't hold clocks this low"
+                    : p.State == "limited" && p.FloorMv > 0 ? "GPU won't go under " + p.FloorMv + " mV"
+                    : p.State == "limited" && p.StuckMv > 0 ? "ran at " + p.StuckMv + " mV instead"
                     : p.State == "limited" ? "can't reach it (power limit)"
                     : p.State == "failed" ? "nothing stable"
-                    : p.State == "done" ? "done" + (ceiling ? " · power-limited" : "") + (p.NeedsCold ? " · cold check due" : p.ColdReached ? " · cold ✓" : " · cold: not reached")
+                    : p.State == "done" ? (ceiling ? "power-limited" : "done") + (p.ColdDue ? " · cold check due" : p.NeedsCold ? " · not cold-checked" : p.ColdReached ? " · cold ✓" : " · cold: not reached")
                     : p.State;
                 // The Stable column is what is PROVEN at this real voltage (2-minute runs at this voltage or lower), not
                 // the row's own search result, which the GPU may have run at a higher voltage.
@@ -1425,10 +1410,12 @@ namespace GpuLab
                 if (p.Finished && proven > 0)
                 {
                     // the cold-check note stays on these rows too, so both views count the same cold checks (audit F-27)
-                    string coldNote = p.State != "done" ? "" : p.NeedsCold ? " · cold check due" : p.ColdReached ? " · cold ✓" : "";
+                    string coldNote = p.State != "done" ? "" : p.ColdDue ? " · cold check due" : p.NeedsCold ? "" : p.ColdReached ? " · cold ✓" : "";
                     if (!own) state = coldNote.Length > 0 ? "same as lower" + coldNote : "same as lower voltage";   // short: the column fits ~30 characters
                     if (p.StableMhz > proven && p.LiveMv > p.VoltageMv) state = (own ? "done" : "as lower") + " · " + p.StableMhz + " needs " + p.LiveMv + " mV";
                 }
+                // Nothing proven at this voltage or lower: the row's own clock ran at a higher one.
+                else if (p.State == "done" && p.StableMhz > 0 && p.LiveMv > p.VoltageMv) state = p.StableMhz + " needs " + p.LiveMv + " mV";
                 // A pass that a later failure contradicts (the same clock, or a lower one, failed at a higher voltage) is
                 // not counted any more. Said here, or the row reads "done" next to a lower clock or none (audit FB-01).
                 if (p.Finished && p.ProofList.Any(q => q.Mhz > proven && q.Mv <= p.VoltageMv && Smart.Refuted(_plan, q))) state = "voided: failed at a higher mV";
@@ -1442,8 +1429,8 @@ namespace GpuLab
             _lvScan.EndUpdate();
             Smart.Pick same = Smart.SameSpeed(_plan, _typicalMhz, MarginMhz), best = Smart.BestEfficiency(_plan, MarginMhz), max = Smart.MaxOc(_plan, MarginMhz);
             string head = _typicalMv > 0
-                ? string.Format("Your usual full load: {0} MHz @ {1} mV. The scan tests {2} voltages from {3} to {4} mV.", _typicalMhz, _typicalMv, _plan.Count,
-                    _plan.Count > 0 ? _plan[0].VoltageMv : 0, _plan.Count > 0 ? _plan.Last().VoltageMv : 0)
+                ? string.Format("Your usual full load: {0} MHz @ {1} mV. The scan tests {2} voltages from {3} to {4} mV.", _typicalMhz, _typicalMv, _plan.Count(p => p.Scheduled),
+                    _plan.Where(p => p.Scheduled).Select(p => p.VoltageMv).FirstOrDefault(), _plan.Where(p => p.Scheduled).Select(p => p.VoltageMv).LastOrDefault())
                 : "Profile your GPU first: the scan is planned around the voltage it really runs at.";
             string reco = best == null ? "\nRecommendations appear here after the scan:\n• Same speed, less power: lowest voltage that holds your usual clock.\n• Best efficiency: the most MHz per mV (lowest voltage that still clocks high).\n• Max OC: the highest stable clock at the lowest voltage that holds it."
                 : "" + (same != null ? "\nSame speed, less power: " + PickText(same) : "")

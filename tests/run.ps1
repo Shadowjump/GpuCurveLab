@@ -11,6 +11,20 @@ try {
     & (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe") /nologo /platform:x64 /warn:4 /warnaserror+ /nowarn:649 /codepage:65001 /out:"$exe" /r:System.Core.dll `
         (Join-Path $src "Lab.cs") (Join-Path $src "NvCurve.cs") (Join-Path $src "Nvml.cs") (Join-Path $src "MemScan.cs") (Join-Path $src "VramTest.cs") (Join-Path $dir "SearchSim.cs")
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
-    & $exe $tmp
-    if ($LASTEXITCODE -ne 0) { throw "Simulator FAILED" }
+    # The parts don't depend on each other: all at the same time, each in its own folder (about a minute one after another).
+    $parts = "core0", "core1", "mem0", "mem1", "mem2", "mem3", "rest"
+    $runs = foreach ($p in $parts) {
+        $d = Join-Path $tmp $p; New-Item -ItemType Directory -Force $d | Out-Null
+        $proc = Start-Process $exe -ArgumentList ('"{0}" {1}' -f $d, $p) -NoNewWindow -PassThru -RedirectStandardOutput "$d.txt" -RedirectStandardError "$d.err"
+        $null = $proc.Handle   # without this, ExitCode stays empty
+        [pscustomobject]@{ Name = $p; Proc = $proc; Out = "$d.txt"; Err = "$d.err" }
+    }
+    $failed = @()
+    foreach ($r in $runs) {
+        $r.Proc.WaitForExit()
+        Get-Content $r.Out; Get-Content $r.Err
+        if ($r.Proc.ExitCode -ne 0) { $failed += $r.Name }
+    }
+    if ($failed.Count) { throw "Simulator FAILED: $($failed -join ', ')" }
+    "ALL OK ($($parts.Count) parts)"
 } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }

@@ -160,6 +160,28 @@ namespace GpuLab
             finally { IntPtr d; cuCtxPopCurrent(out d); }
         }
 
+        /// <summary>Writes the whole buffer, runs 'between' (the memory scan switches the memory clock down and up there),
+        /// then reads it all back: data written at one clock must survive the switch. Returns the wrong 16-byte pieces;
+        /// throws like Pass.</summary>
+        public long Hold(Action between)
+        {
+            int e = cuCtxPushCurrent(_ctx);
+            if (e != 0) throw new InvalidOperationException("CUDA context " + e);
+            try
+            {
+                uint seed = _seed++;
+                if ((e = cuMemsetD32(_err, 0, (UIntPtr)1)) != 0) throw new InvalidOperationException("CUDA error " + e);
+                Launch(_fill, _buf, _n4, seed, false);
+                if ((e = cuCtxSynchronize()) != 0) throw new InvalidOperationException("CUDA error " + e);
+                between();
+                Launch(_check, _buf, _n4, seed, true);
+                if ((e = cuCtxSynchronize()) != 0) throw new InvalidOperationException("CUDA error " + e);
+                if ((e = cuMemcpyDtoH(_errHost, _err, (UIntPtr)4)) != 0) throw new InvalidOperationException("CUDA copy error " + e);
+                return _errHost[0];
+            }
+            finally { IntPtr d; cuCtxPopCurrent(out d); }
+        }
+
         private void Launch(IntPtr fn, ulong buf, ulong n4, uint seed, bool check)
         {
             ulong err = _err;

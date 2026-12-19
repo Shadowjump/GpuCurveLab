@@ -103,9 +103,9 @@ namespace GpuLab
                     { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out typMv); Inv.TryInt(f[2], out typMhz); } }
             }
             catch { }
-            List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadBelowUsualMv(), true);
+            List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadRange());
             try { new Journal(LabPaths.Dir, false).Replay(plan, false); } catch { }
-            return Smart.Visible(plan, LabSettings.LoadFineVolts());
+            return Smart.Visible(plan);
         }
 
         /// <summary>

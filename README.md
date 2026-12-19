@@ -63,10 +63,12 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
 
 ![Auto-tuner results](docs/screenshots/auto-tuner.png)
 
+*A desktop RTX 5080: its usual 2632 MHz at 835 mV instead of 955 mV, roughly 24 % less power (the app's estimate).*
+
 1. **Learn your GPU.** Runs its own 3D load (light → medium → full, about 6 minutes) and records the clock, voltage,
    power and temperature your GPU really settles at, and what holds it back (power limit, temperature, voltage).
    Everything after is planned around these measured numbers, not guesses.
-2. **Auto-tuner.** For every voltage from 200 mV below your full-load voltage up to it, it raises the clock one step
+2. **Auto-tuner.** For every voltage from 200 mV below your full-load voltage up to it (or the range you set), it raises the clock one step
    at a time and runs a CUDA load whose results are checked bit for bit, plus a 3D load. One wrong bit is a failure,
    so it catches instability before it turns into a game crash. The best clock at each voltage is then confirmed
    with a 2-minute run.
@@ -88,12 +90,13 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
 5. **Memory overclock** (optional, its own window; **beta for now**). Raises the video-memory clock step by step while a test fills
    most of the video memory and checks every bit, and measures the memory's real bandwidth. Wrong data = unstable;
    on GDDR6X / GDDR7 a too-high clock also shows up as *lower* bandwidth (the memory repeats bad transfers), so it
-   recommends where the speed stops rising, not the highest clock that doesn't crash. Confirmed with a 5-minute run;
-   Apply uses one 50 MHz step under it.
+   recommends where the speed stops rising, not the highest clock that doesn't crash. Only an offset confirmed with a
+   5-minute run, which also switches the memory clock down and up where the driver allows it, can be applied; Apply uses one 50 MHz step under it.
 
-**Finer voltage steps** (off by default): the auto-tuner tests every ~25 mV; ticked, it also tests the curve point
-halfway between (about 12 mV apart), for a closer fit at the cost of a 1.5–2× longer scan. Results already found are
-kept either way.
+**Voltage range and step**: *Voltages 755 to 955 mV, every 25 mV* sets which voltages the auto-tuner tests. Until you
+change it, it follows your GPU (200 mV under its full-load voltage up to it). Step 12 also tests the voltages between, 5
+tests every point of the curve; each voltage takes about 5–12 minutes. Clock steps and test lengths are under
+**Settings → Test options…**, the memory scan's under **Options…** in its window. Results already found are always kept.
 
 ![Curve and profile](docs/screenshots/curve-and-profile.png)
 
@@ -179,7 +182,7 @@ Search simulator (no GPU access): thousands of simulated scans checking converge
 cold check and crash recovery from the journal.
 
 Command line (debug): `--reapply` (what the startup task runs, no window), `--info` (writes the GPU info report),
-`--dryscan` (whole scan with simulated results, the curve is never written), `--writetest` (proves the curve write
+`--openoptions` (saves pictures of both options windows), `--dryscan` (whole scan with simulated results, the curve is never written), `--writetest` (proves the curve write
 path: lowers the top by 15 MHz, reads back, resets).
 
 ## License

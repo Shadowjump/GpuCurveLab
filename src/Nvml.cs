@@ -46,6 +46,11 @@ namespace GpuLab
             return g > 0 ? Math.Max(40, Math.Min(resumeC, g)) : Math.Min(resumeC, NoProfileC);
         }
 
+        /// <summary>How cool the GPU must get before a step that ran at the wrong voltage is repeated: clearly cooler than it
+        /// was in that step. The "too hot" resume point (throttle point - 19 °C or so) is no goal here: a well-cooled GPU is
+        /// under it all the time, and the pause then cooled nothing (issue 4: full load 75 °C, resume 78 °C).</summary>
+        public static int JumpGoal(int resumeAtC, int stepMaxC) { return stepMaxC > 0 ? Math.Min(resumeAtC, Math.Max(40, stepMaxC - 15)) : resumeAtC; }
+
         public static void Clear() { lock (Gate) { Array.Clear(Min, 0, Buckets); Array.Clear(Slot, 0, Buckets); } }
     }
 
@@ -152,6 +157,24 @@ namespace GpuLab
             }
             catch (DllNotFoundException) { error = "NVML not found"; return false; }
             catch (EntryPointNotFoundException) { error = "this driver can't pin the memory clock"; return false; }
+        }
+
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetSupportedMemoryClocks(IntPtr dev, ref uint count, [Out] uint[] clocksMhz);
+
+        /// <summary>The lowest memory clock the driver lists (its idle clock), 0 = unknown. For the memory scan's clock
+        /// switches.</summary>
+        public int LowestMemClock()
+        {
+            if (!Ok) return 0;
+            try
+            {
+                uint n = 64; var c = new uint[64];
+                if (nvmlDeviceGetSupportedMemoryClocks(_dev, ref n, c) != 0 || n == 0 || n > 64) return 0;
+                uint low = 0;
+                for (int i = 0; i < n; i++) if (c[i] > 0 && (low == 0 || c[i] < low)) low = c[i];
+                return (int)low;
+            }
+            catch (EntryPointNotFoundException) { return 0; }
         }
 
         /// <summary>Removes the memory clock pin (harmless when none is set).</summary>

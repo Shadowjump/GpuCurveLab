@@ -154,16 +154,17 @@ namespace GpuLab
                 Action<string> note = t => { Label l = text(t, Dim, SFont); l.Margin = new Padding(0, S(2), 0, S(4)); col.Controls.Add(l); };
 
                 Label head = text("SCAN", Dim, SStep); head.Margin = new Padding(0); col.Controls.Add(head);
-                NumericUpDown max = twin(_numMax), below = twin(_numBelow);
+                NumericUpDown max = twin(_numMax), from = twin(_numFrom), to = twin(_numTo), step = twin(_numStep);
+                from.Enabled = to.Enabled = !busy && _numFrom.Enabled;
                 row(new Control[] { inline("Ceiling: stock +"), max, inline("MHz") });
                 note("The highest clock the scan tries at each voltage. Above +" + Search.DefaultMaxAboveStockMhz + " MHz it warns before it starts: a failed step that high can freeze the PC.");
-                row(new Control[] { inline("Start"), below, inline("mV below the usual voltage") });
-                note("How low the scan goes. More finds lower voltages, but adds voltages to test.");
-                var fine = new CheckBox { Text = "Finer voltage steps (~12 mV)", Checked = _chkFine.Checked, AutoSize = true, ForeColor = Txt, Font = SFont, BackColor = Color.Transparent,
-                    Enabled = !busy, Margin = new Padding(0, S(10), 0, 0) };
-                col.Controls.Add(fine);
-                note("Tests a voltage between each pair, so the results land closer to the best one. The scan takes 1.5-2x as long.");
+                row(new Control[] { inline("Voltages"), from, inline("to"), to, inline("mV, every"), step, inline("mV") });
+                note(RangeNote.Replace("\n", " ") + (_typicalMv > 0 ? "" : " Profile the GPU first to set it."));
+                note(StepNote.Replace("\n", " "));
                 note("Results you already have are kept: these only change which voltages are tested.");
+                Button more = SBtn("Test options…", Line); SizeButton(more); more.Enabled = !busy; more.Margin = new Padding(0, S(6), 0, 0);
+                more.Click += delegate { ShowScanOptions(f); };
+                col.Controls.Add(more);
                 if (busy) { Label w = text("The scan is running: stop it to change these.", Warn, SBold); w.Margin = new Padding(0, S(6), 0, 0); col.Controls.Add(w); }
 
                 // CURVE: the twins of the curve card's margin and point-editor controls (LabForm.Points.cs)
@@ -177,8 +178,10 @@ namespace GpuLab
                 note("Adds \"Edit…\" to the curve card (Advanced view, once the scan has results): pull single points of the applied curve down by hand, never above what the scan proved.");
 
                 max.ValueChanged += delegate { _numMax.Value = max.Value; };
-                below.ValueChanged += delegate { _numBelow.Value = below.Value; };
-                fine.CheckedChanged += delegate { _chkFine.Checked = fine.Checked; };
+                // one end can push the other (never an empty range): show what the card's boxes ended up with
+                from.ValueChanged += delegate { _numFrom.Value = from.Value; if (to.Value != _numTo.Value) to.Value = _numTo.Value; };
+                to.ValueChanged += delegate { _numTo.Value = to.Value; if (from.Value != _numFrom.Value) from.Value = _numFrom.Value; };
+                step.ValueChanged += delegate { _numStep.Value = step.Value; };
                 margin.ValueChanged += delegate { _numMargin.Value = margin.Value; if (margin.Value != _numMargin.Value) margin.Value = _numMargin.Value; };
                 points.CheckedChanged += delegate { _chkPoints.Checked = points.Checked; };
 
@@ -309,7 +312,7 @@ namespace GpuLab
 
             // 2 · scan
             _sCard2 = SCard("STEP 2", "Find your best settings");
-            _s2Note = SNote("Tests lower voltages under a load that checks every result (about an hour; stop and continue any time).");
+            _s2Note = SNote("Tests lower voltages under a load that checks every result (about 5-12 minutes per voltage; stop and continue any time).");
             _s2Go = SBtn("Start scan", Accent); _s2Go.Click += delegate { StartScan(true); };
             _s2Stop = SBtn("Stop", Line); _s2Stop.Click += delegate { if (_scan != null) { _scan.Stop(); _lblScan.Text = "Stopping…"; } };
             _sProg = new Panel { BackColor = Card, Size = new Size(400, 10) };
@@ -539,7 +542,7 @@ namespace GpuLab
                       | MirrorButton(_s1Stop, _btnStopProfile, null);
 
             bool scanning = _scan != null && _scan.Running;
-            int total = _plan.Count, tested = _plan.Count(p => p.Finished), cold = _plan.Count(p => p.Finished && p.NeedsCold);
+            int total = _plan.Count(p => p.Scheduled), tested = _plan.Count(p => p.Scheduled && p.Finished), cold = _plan.Count(p => p.Finished && p.ColdDue);
             bool fin = total > 0 && tested == total && cold == 0;
             // the full lab's idle text is its own description: say where the scan stands instead
             string scanText = _blocked ?? (_typicalMv <= 0 ? "Profile your GPU first: the scan is planned around the voltage it really runs at."
