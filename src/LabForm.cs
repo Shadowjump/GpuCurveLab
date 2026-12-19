@@ -1103,10 +1103,10 @@ namespace GpuLab
         private bool StockForProfile(bool edited, int mem)
         {
             string problem = null;
-            if (edited && !NvCurve.ResetToStock()) problem = "The curve could not be reset: " + NvCurve.LastError;
+            if (edited && !NvCurve.ResetToStock()) problem = "The curve could not be reset: " + NvCurve.LastError + ".";
             else
             {
-                if (mem != 0 && !NvCurve.SetMemOffset(0)) problem = "The memory clock could not be set to stock: " + NvCurve.LastError;
+                if (mem != 0 && !NvCurve.SetMemOffset(0)) problem = (edited ? "The curve is stock now (apply it again), but the" : "The") + " memory clock could not be set to stock: " + NvCurve.LastError + ".";
                 _guard.Stop();
                 if (edited) CurveStore.Save(new SavedCurve { Auto = _chkAuto.Checked, MemMhz = CurveStore.Load().MemMhz });
                 else CurveStore.ClearPending();
