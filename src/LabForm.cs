@@ -222,6 +222,7 @@ namespace GpuLab
                 if (_guard.Enabled) { _guard.Stop(); CurveStore.ClearPending(); }   // clean close: not a crash
                 GuardSignal.Release();
                 if (_load != null) { _load.Close(); _load = null; }
+                RestoreAfterProfile();   // closed during a profile: after the load is gone
                 _nvml.Dispose();
             };
         }
@@ -1063,7 +1064,7 @@ namespace GpuLab
 
         private void ResetCurve()
         {
-            if (_blocked != null || LabBusy) return;   // StartProfile calls this before the profile starts
+            if (_blocked != null || LabBusy) return;
             if (_memForm != null && !_memForm.IsDisposed) { _memForm.Activate(); return; }
             if (!NvCurve.ResetToStock()) MessageBox.Show(this, "Could not reset: " + NvCurve.LastError, "Reset");
             else
@@ -1085,6 +1086,55 @@ namespace GpuLab
         // ---------------- profile ----------------
         private const string TunePhase = "Tune";
 
+        private int _profMem;   // memory offset that was on before the profile: goes back when it ends (0 = nothing to put back)
+
+        private static string ProfileQuestion(bool edited, int mem)
+        {
+            string m = mem.ToString("+0;-0") + " MHz";
+            return edited && mem != 0 ? "The curve and the memory clock are not stock right now. The profile has to measure the stock GPU.\n\nReset the curve to stock and profile?\n\n" +
+                    "The curve stays at stock afterwards: apply it again. Your memory setting (" + m + ") goes back when the profile ends."
+                : edited ? "The curve is not stock right now. The profile has to measure the stock GPU.\n\nReset the curve to stock and profile?\n\nIt stays at stock afterwards: apply it again."
+                : "The memory clock is not stock right now (" + m + "). The profile has to measure the stock GPU.\n\nRun the memory at stock during the profile? Your setting goes back when it ends.";
+        }
+
+        /// <summary>Curve and memory clock to stock for the profile. Unlike "Reset to stock" the saved memory setting stays: the
+        /// profile used to erase it without a word, and it never came back after a reboot either. With a stock curve the saved
+        /// curve stays too (after a scan it is only waiting for the next startup). False = not at stock, don't profile.</summary>
+        private bool StockForProfile(bool edited, int mem)
+        {
+            string problem = null;
+            if (edited && !NvCurve.ResetToStock()) problem = "The curve could not be reset: " + NvCurve.LastError;
+            else
+            {
+                if (mem != 0 && !NvCurve.SetMemOffset(0)) problem = "The memory clock could not be set to stock: " + NvCurve.LastError;
+                _guard.Stop();
+                if (edited) CurveStore.Save(new SavedCurve { Auto = _chkAuto.Checked, MemMhz = CurveStore.Load().MemMhz });
+                else CurveStore.ClearPending();
+                GuardSignal.Release();
+            }
+            ReadCurve(); ReadMemory();
+            RefreshScanList();
+            if (problem == null && (_curve == null || _curve.Any(p => p.OffsetMhz != 0))) problem = "The curve could not be read back as stock: " + NvCurve.LastError;
+            if (problem != null) { MessageBox.Show(this, problem + "\n\nThe profile was not started.", "Profile"); return false; }
+            if (Nvml.LockLeft) MessageBox.Show(this, "The curve is stock, but the GPU clock cap could not be removed. A restart of the PC clears it.", "Reset");
+            return true;
+        }
+
+        /// <summary>The profile ended, was stopped, or the app closes: the memory offset goes back, with the same crash guard as
+        /// Apply. Runs once per profile.</summary>
+        private void RestoreAfterProfile()
+        {
+            int mem = _profMem; _profMem = 0;
+            if (mem == 0) return;
+            GuardSignal.Hold();
+            SavedCurve c = CurveStore.Load(); c.Pending = true;
+            string problem = !CurveStore.Save(c) ? "gpu-curve.txt could not be written (the crash guard needs it)" : NvCurve.SetMemOffset(mem) ? null : NvCurve.LastError;
+            if (_closing) { CurveStore.ClearPending(); GuardSignal.Release(); return; }   // a clean close is not a crash
+            _guard.Stop(); _guard.Start();
+            ReadMemory();
+            if (problem != null) Ui(delegate { MessageBox.Show(this, "The memory clock could not be put back to " + mem.ToString("+0;-0") + " MHz after the profile: " + problem + ".\n\nApply it again in the Memory overclock window.", "Profile"); });
+        }
+
         private void StartProfile()
         {
             if (_phaseIdx >= 0 || (_scan != null && _scan.Running)) return;
@@ -1095,13 +1145,15 @@ namespace GpuLab
                 MessageBox.Show(this, "The PC is on battery: the GPU is held far below its normal speed, so the profile would be wrong. Plug it in first.", "Profile");
                 return;
             }
-            ReadCurve();
-            if (_curve != null && _curve.Any(p => p.OffsetMhz != 0))
+            ReadCurve(); ReadMemory();
+            bool edited = _curve != null && _curve.Any(p => p.OffsetMhz != 0);
+            int mem = _memOk ? _memNow : 0;
+            if (edited || mem != 0)
             {
-                if (MessageBox.Show(this, "The curve is not stock right now. The profile has to measure the stock GPU.\n\nReset the curve to stock and profile?", "Profile", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
-                ResetCurve();
-                if (_curve == null || _curve.Any(p => p.OffsetMhz != 0)) return;
+                if (MessageBox.Show(this, ProfileQuestion(edited, mem), "Profile", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                if (!StockForProfile(edited, mem)) return;
             }
+            _profMem = mem;
             _phases = Profile.Plan(); _phaseIdx = -1; _tuner = null;
             KeepAwake.On();
             if (LoadMix.Load() == null && !GlLoad.UseFlat) _phases.Insert(0, new Phase { Name = TunePhase, Intensity = 1.0, Seconds = LoadTuner.Seconds });
@@ -1163,6 +1215,7 @@ namespace GpuLab
             _btnApply.Enabled = _btnReset.Enabled = !scanning;
             _lblProfile.Text = why;
             if (idx >= 0 && _phases != null && idx < _phases.Count) { Profile.Summarize(_phases[idx]); ShowPhases(); }
+            RestoreAfterProfile();
         }
 
         private void FinishProfile()
@@ -1310,6 +1363,9 @@ namespace GpuLab
             _scan.Changed += () => Ui(delegate { RefreshScanList(); });
             _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _btnPoints.Enabled = false; _numMax.Enabled = false; _numFrom.Enabled = _numTo.Enabled = _numStep.Enabled = false;
             _scanWasRunning = true;
+            // The scan takes the curve and the memory offset off first: a freeze in its first minute is its own (journal), not
+            // theirs. Started right after a profile, that minute is inside the guard of the memory offset it just put back.
+            if (!_dry && _guard.Enabled) { _guard.Stop(); CurveStore.ClearPending(); GuardSignal.Release(); }
             _scan.Start();
         }
 

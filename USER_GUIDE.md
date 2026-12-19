@@ -77,6 +77,9 @@ power limit or the cooling (e.g. a cooling pad). Scan results are filed under th
 voltage, so after a profile that lands a few mV away the list can start empty: nothing is deleted, and the profile
 before it is kept as `profile.prev.txt` in the data folder.
 
+The profile measures the stock GPU. If a curve is applied it asks first and resets it: apply a curve again afterwards. A
+memory overclock is only taken off while the profile runs and goes back when it ends or is stopped.
+
 **Busy** is how much of the time the GPU was working. The full step has to keep it busy: on laptops the load raises
 its own work per frame until the GPU is at least 95 % busy. If the full step still ends with the GPU half idle (under
 90 % busy, or far below its own curve, with no power or heat limit), the profile is **not saved**, because that clock
@@ -95,7 +98,8 @@ frame-rate cap and profile again.
   the lab curve, so nothing untested is added. A lowered point also caps the points under it. Use it when one
   voltage crashes in a game while the rest is fine. Lowered points stay with the curve (reboot, wake, memory scan)
   and are kept by a later Apply while the editor is on; with it off, the next Apply drops them.
-- **Reset to stock**: back to NVIDIA's factory curve, immediately.
+- **Reset to stock**: back to NVIDIA's factory curve and memory clock, immediately. The saved curve and memory setting are
+  forgotten.
 - **Re-read**: reads the curve from the GPU again (e.g. after another tool changed it).
 - **GPU info…**: writes a report (GPU, driver, curve, the app's files; no personal data) and opens it. Attach it
   when you report a problem.
