@@ -116,7 +116,8 @@ of a reapply, so a bad curve can't trap you in a crash loop.
 ## Using it with other GPU tools
 
 ⚠️ **Only one tool may set the GPU clock.** If another tool writes its clock offsets after the lab applied its curve,
-the lab's curve is **wiped**: the undervolt is gone and nothing tells you. In every other tool, before you profile
+the lab's curve is **wiped** and the undervolt is gone. While it is open (also in the tray), the lab notices this within
+about 20 seconds (up to a minute with reapply on) and offers **Apply again**; while it is closed, nothing tells you. In every other tool, before you profile
 and for as long as you use the lab's curve:
 
 | In the other tool | Set it to |
@@ -153,7 +154,8 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 
 Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `mem-journal.txt`, `gpu-curve.txt`,
 `power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `load-mix.txt`,
-`flat-load.txt` (laptops), `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`.
+`flat-load.txt` (laptops), `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`,
+`gpu-live.txt` (what the lab last set on the GPU, to notice changes from outside).
 Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
 `--noupdate` to skip the check.

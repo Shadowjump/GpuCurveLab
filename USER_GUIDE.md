@@ -101,6 +101,10 @@ frame-rate cap and profile again.
 - **Reset to stock**: back to NVIDIA's factory curve and memory clock, immediately. The saved curve and memory setting are
   forgotten.
 - **Re-read**: reads the curve from the GPU again (e.g. after another tool changed it).
+- **"Your GPU settings were changed"**: while the lab is open it checks every few seconds that the GPU still has the curve and
+  memory offset the lab set. If not (another tuning tool, sleep, a driver restart), it says what is different and offers
+  **Apply again** and **Reset to stock**. It never applies by itself: if a game or the driver crashed just before, the
+  settings may be too high. It can't tell which program did it, and it can't see a clock limit another tool set.
 - **GPU info…**: writes a report (GPU, driver, curve, the app's files; no personal data) and opens it. Attach it
   when you report a problem.
 - **Power limit** (only on cards that allow it, mostly desktops): percent of the card's default. Set it before
@@ -184,13 +188,15 @@ speed and result:
 | short test passed | no wrong data for 30–60 s. Only enough to go on climbing: **not** proof that it is stable, so it can't be applied |
 | confirmed | no wrong data in the long run (5 minutes by default), which also switches the memory clock down and up where possible |
 | read slower, measuring again… | this clock read slower than a lower one; both are measured again before it counts |
-| slower | no errors, but at least 0.5 % slower than a lower clock, three times in a row: the memory is repeating bad transfers (too high) |
+| slower | no errors, but at least 0.5 % slower than a lower clock, three times in a row, or the speed fell more than 5 % during the long run, twice: the memory is repeating bad transfers (too high) |
 | ERRORS | wrong data, or the driver stopped the test: unstable (the "artifacts before a freeze"). The reason is in the row |
 | not reached | the driver or power limit kept the memory below the asked clock |
 
 The best offset is the lowest one within 0.5 % of the top speed; it's confirmed with a 5-minute run, during which the memory clock also drops to idle and
 comes back about every 20 seconds, as it does in normal use (if the driver allows it and one such switch at stock speed
 passed; otherwise it runs at one clock). **Until that run has passed, nothing can be applied.**
+If the speed falls more than 5 % by the last minute of that run, it doesn't count: the lab measures stock while the GPU is still
+warm and runs the confirm once more. If stock is slower too, it's heat or another program, and the scan stops without a result.
 **Apply +X MHz** uses one 50 MHz step under it; to use a lower one instead, click any passed row at or under the best first.
  **Memory to stock** removes it. The scan takes 10–25 minutes; your
 curve runs at stock meanwhile and comes back when it ends or you stop it. Stop / crash / close: progress is kept,

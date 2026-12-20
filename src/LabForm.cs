@@ -148,7 +148,7 @@ namespace GpuLab
                 CaptureFit();
                 ApplyView();
             };
-            Shown += delegate { ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RecoverMemoryCrash(); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) { _lblCurve.Text = "Reapply was switched off: " + _savedNote; SimpleNotice("Reapply at startup / wake was switched off: " + _savedNote); } _timer.Start();
+            Shown += delegate { StartOutsideWatch(); ReadCurve(); LoadProfile(); PrefillSafe(); RecoverFromCrash(RebuildPlan()); RecoverMemoryCrash(); RefreshScanList(); Relayout(); if (_savedNote.Length > 0) { _lblCurve.Text = "Reapply was switched off: " + _savedNote; SimpleNotice("Reapply at startup / wake was switched off: " + _savedNote); } _timer.Start();
                 InitPower(); Relayout();
                 if (_gpuNote != null) _lblScan.Text = _gpuNote;
                 if (_blocked != null) { _lblCurve.Text = _blocked; _lblScan.Text = _blocked; }
@@ -729,12 +729,12 @@ namespace GpuLab
             _updClose = new Label { Text = "✕", Location = new Point(334, 8), Size = new Size(20, 20), ForeColor = Dim, TextAlign = ContentAlignment.MiddleCenter, Cursor = Cursors.Hand };
             _updClose.MouseEnter += delegate { _updClose.ForeColor = Txt; };
             _updClose.MouseLeave += delegate { _updClose.ForeColor = Dim; };
-            _updClose.Click += delegate { if (!_updWorking) { _updOn = false; PlaceUpdCard(); } };
+            _updClose.Click += delegate { if (_outCard) HideOutside(); else if (!_updWorking) { _updOn = false; PlaceUpdCard(); } };
             _updText = new Label { Location = new Point(18, 35), Size = new Size(332, 34), ForeColor = Dim, AutoEllipsis = true };
             _updGo = Btn("Update and restart", new Point(18, 72), 150, Accent);
-            _updGo.Click += delegate { RunUpdate(); };
+            _updGo.Click += delegate { if (_outCard) ApplyAgain(); else RunUpdate(); };
             _updNotes = Btn("What's new", new Point(_updGo.Right + 8, 72), 96, Card);
-            _updNotes.Click += delegate { OpenUrl(_upd != null ? _upd.PageUrl : Updater.ReleasesPage); };
+            _updNotes.Click += delegate { if (_outCard) ResetCurve(); else OpenUrl(_upd != null ? _upd.PageUrl : Updater.ReleasesPage); };
             // A disabled flat button keeps its colour and looks clickable: grey it out instead.
             foreach (Button b in new[] { _updGo, _updNotes })
             {
@@ -789,6 +789,7 @@ namespace GpuLab
         private void ShowUpdCard(Color stripe, string title, string text)
         {
             if (_updHide != null) { _updHide.Stop(); _updHide.Dispose(); _updHide = null; }
+            EndOutsideCard();
             _updStripe.BackColor = stripe; _updTitle.Text = title; _updText.Text = text; _updText.ForeColor = Dim;
             _updTrack.Visible = false; _updClose.Visible = true;
             _updOn = true; PlaceUpdCard();
@@ -911,12 +912,13 @@ namespace GpuLab
                 if (_scanFont == null) _scanFont = new Font(Font, FontStyle.Bold);
                 _lblScan.Font = scanning ? _scanFont : Font;
             }
-            if (_scanWasRunning && !scanning) { ReadCurve(); RefreshScanList(); _tray.Note("Scan ended", _lblScan.Text); }   // scan over: curve is stock again, buttons back
+            if (_scanWasRunning && !scanning) { NoteLive(); ReadCurve(); RefreshScanList(); _tray.Note("Scan ended", _lblScan.Text); }   // scan over: curve is stock again, buttons back
             _scanWasRunning = scanning;
             bool profiling = _phaseIdx >= 0;
             if (_profWasRunning && !profiling) _tray.Note("Profile ended", _lblProfile.Text);
             _profWasRunning = profiling;
             MemoryTick();
+            WatchOutside();
             _tray.SetText(MemScanRunning ? string.Format("Memory scan: {0} · {1:F0} GB/s · {2} °C", _memScan.Step == "BASE" ? "stock" : _memScan.StepMhz.ToString("+0") + " MHz", _memScan.LiveGbps, s.TempC)
                         : scanning && _scan.Current != null ? string.Format("Scan: {0} MHz @ {1} mV · {2} °C", _scan.CurrentMhz, _scan.Current.VoltageMv, s.TempC)
                         : profiling ? string.Format("Profiling · {0} MHz · {1} °C", s.CoreMhz, s.TempC)
@@ -1017,6 +1019,8 @@ namespace GpuLab
             try { stamp = File.GetLastWriteTimeUtc(CurveStore.FilePath); } catch { stamp = DateTime.MinValue; }
             if (_appliedRead == null || stamp != _appliedStamp || stamp == DateTime.MinValue) { _appliedRead = CurveStore.Load(); _appliedStamp = stamp; }
             SavedCurve c = _appliedRead;
+            LabMark mark = LabMark.Load();   // a curve is on, but is it the lab's?
+            if (mark != null && !mark.SameCore(_curve.ToDictionary(p => p.Slot, p => p.OffsetMhz))) return null;
             return c.Mv > 0 && c.Mhz > 0 ? c.WithFlat(c.Mv, c.Mhz, c.Margin, c.Lowered) : null;
         }
         private SavedCurve _appliedRead; private DateTime _appliedStamp;
@@ -1079,6 +1083,8 @@ namespace GpuLab
                 if (memErr != null) MessageBox.Show(this, "The curve is stock, but the memory clock could not be reset: " + memErr + "\n\nIt will not be set again at startup; a restart of the PC clears it.", "Reset");
                 else if (Nvml.LockLeft) MessageBox.Show(this, "The curve is stock, but the GPU clock cap could not be removed. A restart of the PC clears it.", "Reset");
             }
+            NoteLive();
+            if (_outCard) HideOutside();
             ReadCurve(); ReadMemory();
             RefreshScanList();
         }
@@ -1112,6 +1118,7 @@ namespace GpuLab
                 else CurveStore.ClearPending();
                 GuardSignal.Release();
             }
+            NoteLive();
             ReadCurve(); ReadMemory();
             RefreshScanList();
             if (problem == null && (_curve == null || _curve.Any(p => p.OffsetMhz != 0))) problem = "The curve could not be read back as stock: " + NvCurve.LastError;
@@ -1129,6 +1136,7 @@ namespace GpuLab
             GuardSignal.Hold();
             SavedCurve c = CurveStore.Load(); c.Pending = true;
             string problem = !CurveStore.Save(c) ? "gpu-curve.txt could not be written (the crash guard needs it)" : NvCurve.SetMemOffset(mem) ? null : NvCurve.LastError;
+            NoteLive();
             if (_closing) { CurveStore.ClearPending(); GuardSignal.Release(); return; }   // a clean close is not a crash
             _guard.Stop(); _guard.Start();
             ReadMemory();
@@ -1150,7 +1158,7 @@ namespace GpuLab
             int mem = _memOk ? _memNow : 0;
             if (edited || mem != 0)
             {
-                if (MessageBox.Show(this, ProfileQuestion(edited, mem), "Profile", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                if (MessageBox.Show(this, ProfileQuestion(edited, mem) + OtherTuners.Hint(), "Profile", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
                 if (!StockForProfile(edited, mem)) return;
             }
             _profMem = mem;
@@ -1222,7 +1230,8 @@ namespace GpuLab
         {
             Phase full = _phases.Last();
             _typicalMv = full.MedMv; _typicalMhz = full.MedMhz;
-            StopProfile(string.Format("Done. Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv));
+            string tuners = OtherTuners.Running();
+            StopProfile(string.Format("Done. Usual full load: {0} MHz @ {1} mV.{2}", _typicalMhz, _typicalMv, tuners.Length > 0 ? " " + tuners + " is running: if it changes clocks, set it to stock and profile again." : ""));
             if (_typicalMv <= 0 || _typicalMhz <= 0) { _lblProfile.Text = "Profile failed: the GPU voltage or clock could not be read."; return; }
             CurvePoint at = Smart.Anchor(_curve, _typicalMv);   // the profile runs on the stock curve (StartProfile)
             string problem = Profile.FullLoadProblem(full, at != null ? at.BaseMhz : 0);
@@ -1323,7 +1332,7 @@ namespace GpuLab
         private void RecoverFromCrash(string crash)
         {
             if (crash == null || _dry || _curve == null || !_curve.Any(p => p.OffsetMhz != 0)) return;
-            if (NvCurve.ResetToStock()) { ReadCurve(); _lblScan.Text = crash + " The curve was still changed, so it was put back to stock."; }
+            if (NvCurve.ResetToStock()) { NoteLive(); ReadCurve(); _lblScan.Text = crash + " The curve was still changed, so it was put back to stock."; }
         }
 
         // ---------------- scanner ----------------
@@ -1353,7 +1362,7 @@ namespace GpuLab
             if (left > 0 && ask && !_dry && MessageBox.Show(this, string.Format("Scan {0} voltages? It takes roughly {1}–{2} minutes with the GPU at full load and the fans loud, plus a short cold check of each result at the end.\n\n" +
                 "Games or the driver may crash during it (black screen for a few seconds, rarely a freeze). That's how it finds the limit. Progress is saved, so just open this app again and press Continue.\n\n" +
                 "Close games and other GPU apps first, and leave the PC alone meanwhile. Any curve or memory overclock you applied is removed: both are stock when the scan ends (Apply them again, or they come back at the next startup / wake if reapply is on).{3}", left, left * MinutesLow, left * MinutesHigh,
-                _maxAbove > Search.DefaultMaxAboveStockMhz ? string.Format("\n\nYou set the scan to try up to stock +{0} MHz{1}. Far above stock a failed step is more likely to freeze the whole PC (hard reset needed) than to give a short black screen. The scan climbs in the smallest steps up there, but the risk is yours.", _maxAbove, Ceiling < _maxAbove ? " (the driver allows +" + Ceiling + ")" : "") : ""),
+                _maxAbove > Search.DefaultMaxAboveStockMhz ? string.Format("\n\nYou set the scan to try up to stock +{0} MHz{1}. Far above stock a failed step is more likely to freeze the whole PC (hard reset needed) than to give a short black screen. The scan climbs in the smallest steps up there, but the risk is yours.", _maxAbove, Ceiling < _maxAbove ? " (the driver allows +" + Ceiling + ")" : "") : "") + OtherTuners.Hint(),
                 "Auto-tuner", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
             _scan = new ScanEngine(_journal, _plan) { DryRun = _dry, MaxAboveStockMhz = _maxAbove, TypicalMv = _typicalMv, TypicalMhz = _typicalMhz, RangeText = RangeText(),

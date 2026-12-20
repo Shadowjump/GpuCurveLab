@@ -139,16 +139,148 @@ namespace GpuLab
                 problem = string.Format("the driver did not accept the offset (asked {0:+0;-0}, it shows {1:+0;-0} MHz)", offsets[anchor.Slot], a == null ? 0 : a.OffsetMhz);
                 NvCurve.ResetToStock(); return false;
             }
-            if (cap)
+            string e;
+            if (!Cap(back, mv, mhz, cap, out e))
             {
-                string e;
-                if (!Nvml.LockMaxClock(mhz, out e))
-                {
-                    problem = string.Format("this flat clock is more than {0} MHz under the top of the curve, so it needs a GPU clock cap, and {1}", -rmin, e);
-                    NvCurve.ResetToStock(); return false;
-                }
+                problem = string.Format("this flat clock is more than {0} MHz under the top of the curve, so it needs a GPU clock cap, and {1}", -rmin, e);
+                NvCurve.ResetToStock(); return false;
             }
+            LabMark.Note();
             return true;
+        }
+
+        /// <summary>
+        /// Caps the GPU clock at the flat clock. Every lab curve gets it, not only one whose top the offsets can't pull down
+        /// ('needed'): the stock clocks under the offsets drift apart with temperature, so the "flat" part ends up a clock step
+        /// or two higher at the top, and the GPU goes to that highest clock and its voltage (issue 3, RTX 3050 laptop: 1417 MHz
+        /// at 693 mV, 1432 at 1043, and it sat at 1043 mV). Not needed = best effort: a card that refuses caps runs as before.
+        /// The cap is never under the clock the anchor really got, or the GPU would fall to the point below it.
+        /// </summary>
+        public static bool Cap(List<CurvePoint> curve, int mv, int mhz, bool needed, out string error)
+        {
+            if (needed) return Nvml.LockMaxClock(mhz, out error);
+            CurvePoint a = curve == null ? null : Smart.Anchor(curve, mv);
+            Nvml.LockMaxClock(CapMhz(a, mhz), out error);
+            return true;
+        }
+
+        /// <summary>The flat clock, or the anchor's own when that came out up to two clock steps higher.</summary>
+        internal static int CapMhz(CurvePoint anchor, int mhz)
+        {
+            return anchor != null && anchor.FreqMhz > mhz && anchor.FreqMhz <= mhz + 2 * Search.FineMhz ? anchor.FreqMhz : mhz;
+        }
+    }
+
+    /// <summary>
+    /// gpu-live.txt: the core offsets and the memory offset as the lab last left them ON THE GPU, stock included. gpu-curve.txt
+    /// can't tell that: it is what should come back at startup, and it keeps the curve while a scan or a restart has the GPU at
+    /// stock. Offsets only, never clocks: those move with temperature under an untouched curve. No file = nothing to compare.
+    /// </summary>
+    internal sealed class LabMark
+    {
+        public readonly SortedDictionary<int, int> Core = new SortedDictionary<int, int>();   // slot -> MHz, only points that are not stock
+        public int Mem; public bool MemKnown;
+
+        public static string FilePath { get { return Path.Combine(LabPaths.Dir, "gpu-live.txt"); } }
+        public bool Stock { get { return Core.Count == 0 && Mem == 0; } }
+
+        /// <summary>What the GPU has now, null = the curve can't be read (GPU asleep, driver restarting).</summary>
+        public static LabMark Live()
+        {
+            List<CurvePoint> c = NvCurve.Read();
+            if (c == null || c.Count == 0) return null;
+            var m = new LabMark();
+            foreach (CurvePoint p in c) if (p.OffsetMhz != 0) m.Core[p.Slot] = p.OffsetMhz;
+            int mn, mx, bs; m.MemKnown = NvCurve.MemOffset(out m.Mem, out mn, out mx, out bs);
+            if (!m.MemKnown) m.Mem = 0;
+            return m;
+        }
+
+        /// <summary>Call after everything the lab writes to the GPU and leaves there.</summary>
+        public static void Note() { try { LabMark m = Live(); if (m != null) LabPaths.WriteAtomic(FilePath, m.ToString()); } catch { } }
+
+        public override string ToString()
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            return "core=" + string.Join(",", Core.Select(e => e.Key.ToString(inv) + ":" + e.Value.ToString(inv)).ToArray()) + "\r\n" + (MemKnown ? "mem=" + Mem.ToString(inv) + "\r\n" : "");
+        }
+
+        public static LabMark Parse(string[] lines)
+        {
+            if (lines == null) return null;
+            var m = new LabMark(); bool core = false;
+            foreach (string l in lines)
+                if (l.StartsWith("core=", StringComparison.Ordinal))
+                {
+                    core = true;
+                    foreach (string e in l.Substring(5).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string[] f = e.Split(':'); int slot, mhz;
+                        if (f.Length != 2 || !Inv.TryInt(f[0], out slot) || !Inv.TryInt(f[1], out mhz)) return null;
+                        m.Core[slot] = mhz;
+                    }
+                }
+                else if (l.StartsWith("mem=", StringComparison.Ordinal)) m.MemKnown = Inv.TryInt(l.Substring(4), out m.Mem);
+            return core ? m : null;
+        }
+
+        private static LabMark _read; private static DateTime _stamp;
+        /// <summary>The saved mark, null = none. Read again only when the file changed.</summary>
+        public static LabMark Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) { _read = null; _stamp = DateTime.MinValue; return null; }
+                DateTime t = File.GetLastWriteTimeUtc(FilePath);
+                if (t != _stamp) { _read = Parse(LabPaths.ReadLinesShared(FilePath)); _stamp = t; }
+                return _read;
+            }
+            catch { return null; }
+        }
+
+        public bool SameCore(IEnumerable<KeyValuePair<int, int>> offsets)
+        {
+            var o = new Dictionary<int, int>(); foreach (KeyValuePair<int, int> e in offsets) if (e.Value != 0) o[e.Key] = e.Value;
+            Func<IDictionary<int, int>, int, int> at = (d, k) => { int v; return d.TryGetValue(k, out v) ? v : 0; };
+            return Core.Keys.Concat(o.Keys).All(k => Math.Abs(at(Core, k) - at(o, k)) <= 1);
+        }
+
+        /// <summary>Null = the GPU is as the lab left it; else what is different, in a few words.</summary>
+        public string Differs(LabMark live)
+        {
+            var p = new List<string>();
+            if (!SameCore(live.Core)) p.Add(live.Core.Count == 0 ? "curve back to stock" : "another curve");
+            if (MemKnown && live.MemKnown && Math.Abs(Mem - live.Mem) > 1) p.Add(string.Format("memory {0:+0;-0;0} MHz, not {1:+0;-0;0}", live.Mem, Mem));
+            return p.Count == 0 ? null : string.Join(", ", p.ToArray());
+        }
+    }
+
+    /// <summary>Other programs that set GPU clocks and are running now. Only a hint: they may run for their overlay or fans. The
+    /// NVIDIA app is left out (it runs on nearly every PC), and M-Helper steps aside by itself.</summary>
+    internal static class OtherTuners
+    {
+        private static readonly string[,] Known = { { "MSIAfterburner", "MSI Afterburner" }, { "PrecisionX_x64", "EVGA Precision X1" }, { "GPUTweakIII", "ASUS GPU Tweak III" }, { "FireStorm", "ZOTAC FireStorm" } };
+
+        /// <summary>"MSI Afterburner", "" = none found.</summary>
+        public static string Running()
+        {
+            var l = new List<string>();
+            for (int i = 0; i < Known.GetLength(0); i++)
+                try
+                {
+                    System.Diagnostics.Process[] ps = System.Diagnostics.Process.GetProcessesByName(Known[i, 0]);
+                    if (ps.Length > 0) l.Add(Known[i, 1]);
+                    foreach (System.Diagnostics.Process p in ps) p.Dispose();
+                }
+                catch { }
+            return string.Join(", ", l.ToArray());
+        }
+
+        /// <summary>A paragraph for a question the lab asks anyway, "" = nothing to say.</summary>
+        public static string Hint()
+        {
+            string r = Running();
+            return r.Length == 0 ? "" : "\n\nRunning now: " + r + ". Make sure its clock, memory and voltage settings are at stock and it does not apply a profile meanwhile.";
         }
     }
 }

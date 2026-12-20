@@ -92,11 +92,12 @@ namespace GpuLab
             }
             else if (raw != null && saved.Mv > 0 && saved.Mhz > 0)
             {
-                // a flat clock far under the curve's top also had a GPU clock cap: the unpin above removed it
+                // the curve also had a GPU clock cap: the unpin above removed it
                 List<CurvePoint> now = NvCurve.Read();
                 string e;
-                if (now != null && now.Count > 0 && NeedsCap(now, saved.Mhz)) Nvml.LockMaxClock(saved.Mhz, out e);
+                if (now != null && now.Count > 0) CurveApply.Cap(now, saved.Mv, saved.Mhz, NeedsCap(now, saved.Mhz), out e);
             }
+            LabMark.Note();
             ReadCurve(); ReadMemory();
             _lblCurve.Text = crash + (back ? " Your applied settings were put back." : "");
             SimpleNotice(_lblCurve.Text);   // Simple view has no curve card: say it in a box
@@ -450,6 +451,7 @@ namespace GpuLab
             }
             if (c == null && raw == null && mem == 0)
             {
+                if (ended != null && !_dry && !_closing) LabMark.Note();
                 if (problem != null && _memStatus != null && !_memStatus.IsDisposed) _memStatus.Text += " " + char.ToUpper(problem[0]) + problem.Substring(1) + ".";
                 return;
             }
@@ -461,14 +463,15 @@ namespace GpuLab
                 List<CurvePoint> back = NvCurve.WriteOffsets(raw, true) ? NvCurve.Read() : null;
                 if (back == null || back.Any(p => { int o; return raw.TryGetValue(p.Slot, out o) && Math.Abs(p.OffsetMhz - o) > 1; }))
                     problem = "your curve could not be put back (" + NvCurve.LastError + "): Apply it again";
-                // a flat clock far under the curve's top also had a GPU clock cap (removed with the test's clock pins)
-                else if (c != null && c.Mhz > 0 && NeedsCap(back, c.Mhz))
+                // the curve's GPU clock cap went with the test's clock pins
+                else if (c != null && c.Mhz > 0)
                 {
-                    string e; if (!Nvml.LockMaxClock(c.Mhz, out e)) problem = "your curve's clock cap could not be set again (" + e + "): Apply it again";
+                    string e; if (!CurveApply.Cap(back, c.Mv, c.Mhz, NeedsCap(back, c.Mhz), out e)) problem = "your curve's clock cap could not be set again (" + e + "): Apply it again";
                 }
             }
             else if (c != null && !CurveApply.Write(c, _plan, out problem)) problem = "your curve could not be put back (" + problem + "): it is stock now, Apply it again";
             if (mem != 0 && !NvCurve.SetMemOffset(mem)) problem = (problem != null ? problem + "; " : "") + "the memory offset could not be put back";
+            LabMark.Note();
             if (_closing) { CurveStore.ClearPending(); GuardSignal.Release(); }   // app closing: a clean close is not a crash
             else { _guard.Stop(); _guard.Start(); }
             if (problem != null && _memStatus != null && !_memStatus.IsDisposed) _memStatus.Text += " " + char.ToUpper(problem[0]) + problem.Substring(1) + ".";
@@ -489,7 +492,7 @@ namespace GpuLab
                     "Your GPU curve and memory run at stock during the scan; the curve you applied comes back when it ends or you stop it. " +
                     "Apply the memory result here afterwards.\n\n" +
                     "Too high a memory clock can crash the driver (black screen for a few seconds) or, rarely, freeze the PC. Progress is " +
-                    "saved before every step: open the app again and press Continue. Close games and other GPU apps first.",
+                    "saved before every step: open the app again and press Continue. Close games and other GPU apps first." + OtherTuners.Hint(),
                     "Memory overclock", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             // what was applied before: put back when the scan ends (the scan itself only leaves stock behind)
             SavedCurve saved = CurveStore.Load();
@@ -554,6 +557,7 @@ namespace GpuLab
                 }
             }
             else { _guard.Stop(); _guard.Start(); }
+            LabMark.Note();
             ReadCurve(); ReadMemory(); RefreshMemoryWindow();   // the curve too: a failed put-back leaves it stock (audit F-14)
         }
 
@@ -564,6 +568,7 @@ namespace GpuLab
             if (!NvCurve.SetMemOffset(0)) { MessageBox.Show(fromWindow ? (IWin32Window)_memForm : this, "Could not reset the memory clock: " + NvCurve.LastError, "Memory overclock"); return; }
             SavedCurve c = CurveStore.Load();
             if (c.MemMhz != 0) { c.MemMhz = 0; CurveStore.Save(c); }
+            LabMark.Note();
             ReadMemory(); RefreshMemoryWindow();
         }
     }

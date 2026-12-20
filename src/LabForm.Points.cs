@@ -102,6 +102,7 @@ namespace GpuLab
             if (!ok)
             {
                 prev.Pending = false; CurveStore.Save(prev);
+                NoteLive();   // a failed write ends at stock
                 _guard.Stop(); GuardSignal.Release();
                 MessageBox.Show(owner, "Could not apply: " + problem + ".\n\nNothing was applied: the curve is stock.", "Apply curve");
                 return false;

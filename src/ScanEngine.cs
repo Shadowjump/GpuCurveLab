@@ -127,7 +127,7 @@ namespace GpuLab
                 if (err != null) { Say(err); return; }
 
                 // which settings this run used: for the report (read by nothing)
-                _journal.Write("OPTIONS", 0, 0, RangeText + ", up to stock +" + _maxAbove + " MHz, "
+                _journal.Write("OPTIONS", 0, 0, RangeText + ", clock held, up to stock +" + _maxAbove + " MHz, "
                     + new ScanTuning { CoarseMhz = CoarseMhz, MaxBelowMhz = MaxBelowMhz, StepSeconds = StepSeconds, ConfirmSeconds = ConfirmSeconds });
                 Smart.Reopen(_plan, _maxAbove);   // points that stopped at an older, lower ceiling
                 // voltages an earlier run had to leave out because the clocks could not be held that low: now they can
@@ -230,7 +230,7 @@ namespace GpuLab
             while (true)
             {
                 string why; int liveMv;
-                Outcome o = RunStep(sp, f, seconds, kind, jumps > 0, out why, out liveMv);
+                Outcome o = RunStep(sp, f, seconds, kind, out why, out liveMv);
                 switch (o)
                 {
                     case Outcome.Pass:
@@ -247,8 +247,9 @@ namespace GpuLab
                         // The GPU ran this clock at a higher voltage than the one under test. Seen when it is hot: it
                         // then shaves clock off every voltage and climbs to reach the asked clock. Also seen at 75 °C
                         // (issue 4), where the points of the flat part had drifted one clock step apart: the GPU goes to
-                        // the fastest of them. So cool down, and repeat with the clock held at the asked one, which takes
-                        // the reason to climb away (best effort: a card that refuses the cap runs as before). Not a crash and,
+                        // the fastest of them. The clock is held at the asked one from the first try (RunStep; until 0.3.9 only
+                        // on the repeat), which takes the reason to climb away; a card that refuses the cap still gets here. So
+                        // cool down and repeat. Not a crash and,
                         // at or below a confirmed clock, not a limit either: cool down and repeat. Above the confirmed
                         // clock, twice in a row (once after cooling) = this voltage's edge.
                         jumps++;
@@ -267,7 +268,8 @@ namespace GpuLab
                     case Outcome.Dropped:
                         // The curve went back to stock while CUDA kept computing correctly: not a driver reset, so
                         // something else rewrote it (another tuning tool, a power-mode switch).
-                        if (++odd >= 2) return AbortScan(sp, f, "something else keeps resetting the curve (another tuning tool or a mode switch?).");
+                        if (++odd >= 2) return AbortScan(sp, f, "something else keeps changing the curve or the memory clock (another tuning tool or a mode switch?).");
+                        if (!DryRun && !MemoryAtStock()) return AbortScan(sp, f, "another tool changed the memory clock and it can't be put back to stock: " + NvCurve.LastError + ".");
                         Record(sp, "PAUSE", f, why + ", step repeats", 0);
                         continue;
                     case Outcome.NoVolt:
@@ -318,7 +320,7 @@ namespace GpuLab
             }
         }
 
-        private Outcome RunStep(ScanPoint sp, int f, int seconds, string kind, bool holdClock, out string why, out int liveMv)
+        private Outcome RunStep(ScanPoint sp, int f, int seconds, string kind, out string why, out int liveMv)
         {
             why = ""; liveMv = 0; _stepMaxC = 0;
             Current = sp; CurrentMhz = f; StepKind = kind;
@@ -344,6 +346,7 @@ namespace GpuLab
             }
 
             int probe = -1, probeWant = 0;
+            var set = new Dictionary<int, int>();   // the offsets as the driver took them: anything else later came from outside
             bool capped = false;
             if (!DryRun)
             {
@@ -355,7 +358,6 @@ namespace GpuLab
                 if (!NvCurve.WriteOffsets(offsets, true)) { why = "can't write the curve: " + NvCurve.LastError + "."; return Outcome.Abort; }
                 string capErr;
                 if (cap && !Nvml.LockMaxClock(f, out capErr)) { NvCurve.ResetToStock(); why = capErr + "."; return Outcome.Abort; }
-                if (!cap && holdClock) Nvml.LockMaxClock(f, out capErr);   // after a voltage jump (see Step); the next reset to stock removes it
                 foreach (KeyValuePair<int, int> kv in offsets) if (Math.Abs(kv.Value) > Math.Abs(probeWant)) { probe = kv.Key; probeWant = kv.Value; }
                 List<CurvePoint> back = NvCurve.Read();
                 CurvePoint a = back == null ? null : back.FirstOrDefault(p => p.Slot == anchor.Slot);
@@ -365,6 +367,8 @@ namespace GpuLab
                     why = string.Format("the driver did not accept the offset (asked {0:+0;-0}, got {1:+0;-0} MHz)", offsets[anchor.Slot], a.OffsetMhz);
                     return Outcome.Limit;
                 }
+                if (!cap) CurveApply.Cap(back, sp.VoltageMv, f, false, out capErr);   // see the voltage jump in Step; the next reset to stock removes it
+                foreach (CurvePoint p in back) set[p.Slot] = p.OffsetMhz;
             }
             else Record(sp, kind, f, "dry run", 0);
 
@@ -411,6 +415,7 @@ namespace GpuLab
                 {
                     List<CurvePoint> cur = NvCurve.Read();
                     CurvePoint p = cur == null ? null : cur.FirstOrDefault(q => q.Slot == probe);
+                    if (p != null && p.OffsetMhz != 0 && (why = OutsideChange(cur, set)) != null) return Outcome.Dropped;
                     if (p != null && p.OffsetMhz == 0)
                     {
                         // A driver reset (TDR) drops the curve AND kills the CUDA context; give that a moment to show.
@@ -499,7 +504,8 @@ namespace GpuLab
                     if (o == Outcome.Abort) { AbortScan(sp, sp.StableMhz, why); return false; }
                     if (o == Outcome.Dropped)
                     {
-                        if (++tries >= 2) { AbortScan(sp, sp.StableMhz, "something else keeps resetting the curve (another tuning tool or a mode switch?)."); return false; }
+                        if (++tries >= 2) { AbortScan(sp, sp.StableMhz, "something else keeps changing the curve or the memory clock (another tuning tool or a mode switch?)."); return false; }
+                        if (!DryRun && !MemoryAtStock()) { AbortScan(sp, sp.StableMhz, "another tool changed the memory clock and it can't be put back to stock: " + NvCurve.LastError + "."); return false; }
                         Record(sp, "PAUSE", sp.StableMhz, why + ", cold check repeats", 0); continue;
                     }
                     // One stall (the 3D window froze, e.g. a desktop hiccup) says nothing about the clock: restart the
@@ -572,6 +578,7 @@ namespace GpuLab
             // The COLD line goes down just before the clock does, like RunStep's (audit F-19): a hang while reading the
             // curve must not turn a proven clock into a FAIL.
             int probe = -1;
+            var set = new Dictionary<int, int>();   // as in RunStep
             if (DryRun) Record(sp, "COLD", f, "dry run");
             else
             {
@@ -589,6 +596,8 @@ namespace GpuLab
                 string capErr;
                 if (!Nvml.LockClocks(f, f, out capErr) && cap && !Nvml.LockMaxClock(f, out capErr)) { NvCurve.ResetToStock(); why = capErr + "."; return Outcome.Abort; }
                 int want = 0; foreach (KeyValuePair<int, int> kv in offsets) if (Math.Abs(kv.Value) > Math.Abs(want)) { probe = kv.Key; want = kv.Value; }
+                List<CurvePoint> back = NvCurve.Read();
+                if (back != null) foreach (CurvePoint p in back) set[p.Slot] = p.OffsetMhz;
             }
             Interlocked.Exchange(ref _cuda.Mismatches, 0);
             if (!_cuda.Running) _cuda.Start();
@@ -628,6 +637,7 @@ namespace GpuLab
                 {
                     List<CurvePoint> cur = NvCurve.Read();
                     CurvePoint p = cur == null ? null : cur.FirstOrDefault(q => q.Slot == probe);
+                    if (p != null && p.OffsetMhz != 0 && (why = OutsideChange(cur, set)) != null) return Outcome.Dropped;
                     if (p != null && p.OffsetMhz == 0)
                     {
                         Thread.Sleep(1500);
@@ -642,6 +652,22 @@ namespace GpuLab
             if (DryRun) { reached = f; held = heldHot = seconds; }
             else seen = ", light load " + Typical(light) + ", full load " + Typical(heavy) + ", held back by: " + Nvml.ReasonText(reasons & ~0x401UL);
             return Outcome.Pass;
+        }
+
+        /// <summary>Another tool gave the curve other offsets, or set a memory offset (the scan runs the memory at stock): what
+        /// changed, or null. A curve reset to 0 is looked at by the callers: that can also be a driver reset.</summary>
+        private static string OutsideChange(List<CurvePoint> now, Dictionary<int, int> set)
+        {
+            if (set.Count > 0 && now.Any(p => { int o; return set.TryGetValue(p.Slot, out o) && Math.Abs(o - p.OffsetMhz) > 1; })) return "curve was changed from outside";
+            int mo, mn, mx, bs;
+            return NvCurve.MemOffset(out mo, out mn, out mx, out bs) && mo != 0 ? "memory clock was changed from outside (" + mo.ToString("+0;-0") + " MHz)" : null;
+        }
+
+        /// <summary>After a step something else cut into: its memory offset off again. False = it can't be put back.</summary>
+        private static bool MemoryAtStock()
+        {
+            int mo, mn, mx, bs;
+            return !NvCurve.MemOffset(out mo, out mn, out mx, out bs) || mo == 0 || NvCurve.SetMemOffset(0);
         }
 
         private static string Typical(List<Sample> l)
@@ -667,7 +693,7 @@ namespace GpuLab
                 // A failed read (0 °C) is no reading, like in ColdWait: it must not end the cool-down of a hot GPU
                 // (audit F-07). The 10 minute limit still ends it.
                 bool read = s.TempC > 0;
-                if (read) Say("Cooling down: " + s.TempC + " °C (resumes at " + goalC + " °C)…");
+                if (read) Say("Cooling down: " + s.TempC + " °C (goes on at " + goalC + " °C" + (settle ? ", or when it stops falling; 4 min at most" : "") + ")…");
                 if (read && s.TempC <= goalC) break;
                 if (read && s.TempC < best) { best = s.TempC; lastDrop = Mono.Now; }
                 if (settle && ((Mono.Now - lastDrop).TotalSeconds > 45 || (Mono.Now - began).TotalSeconds > 240)) break;

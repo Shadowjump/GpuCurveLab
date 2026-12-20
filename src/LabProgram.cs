@@ -153,7 +153,16 @@ namespace GpuLab
                     {
                         List<CurvePoint> cur = NvCurve.Read();
                         if (cur == null || cur.Count == 0) { say("could not read the curve (GPU off?): " + NvCurve.LastError); return 1; }
-                        if (cur.Any(p => p.OffsetMhz != 0)) say("a curve is already applied: nothing to do");
+                        if (cur.Any(p => p.OffsetMhz != 0))
+                        {
+                            LabMark mark = LabMark.Load(); string ce;
+                            if (mark != null && !mark.SameCore(cur.ToDictionary(p => p.Slot, p => p.OffsetMhz))) say("a curve is already applied, but not the one the lab set (another tool?): left as it is");
+                            else
+                            {
+                                say("a curve is already applied: nothing to do");
+                                if (mark != null) CurveApply.Cap(cur, c.Mv, c.Mhz, false, out ce);   // the curve can outlive its clock cap
+                            }
+                        }
                         else needCore = true;
                     }
                     if (c.MemMhz != 0 || memDead)   // after a dead memory scan also when stock is what was saved: its test offset goes
@@ -190,6 +199,7 @@ namespace GpuLab
                         if (memSet && NvCurve.MemOffset(out mo2, out mn2, out mx2, out mb2) && mo2 != c.MemMhz) say("memory: the curve write changed it to " + mo2.ToString("+0;-0") + " MHz");
                     }
                     if (!any) { CurveStore.ClearPending(); return 4; }
+                    LabMark.Note();
                     // Guard window: a clean shutdown / logoff inside it is not a crash.
                     Microsoft.Win32.SystemEvents.SessionEnding += delegate { CurveStore.ClearPending(); };
                     var t = new System.Windows.Forms.Timer { Interval = CurveStore.GuardSeconds * 1000 };

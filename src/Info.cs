@@ -79,6 +79,13 @@ namespace GpuLab
                 line("memory offset: " + (NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) ? mo.ToString("+0;-0;0") + " MHz (range " + mmin + " .. +" + mmax + ")" : "not readable") + ", memory temp: " + (memC > 0 ? memC + " °C" : "not reported"));
             }
             catch (Exception ex) { line("memory: EXCEPTION " + ex.Message); }
+            try
+            {
+                LabMark mark = LabMark.Load(), live = mark == null ? null : LabMark.Live();
+                line("GPU as the lab left it: " + (mark == null ? "no record" : live == null ? "not readable" : (mark.Differs(live) ?? "yes") + (mark.Stock ? " (the lab left it at stock)" : "")));
+                string t = OtherTuners.Running(); line("other tuning tools running: " + (t.Length > 0 ? t : "none of the known ones"));
+            }
+            catch (Exception ex) { line("outside changes: EXCEPTION " + ex.Message); }
             line("reapply task installed: " + (StartupTask.InstalledExe() != null) + ", scan running elsewhere: " + ScanLock.HeldElsewhere());
             foreach (string f in new[] { "profile.txt", "load-mix.txt", "settings.txt", "view.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt", "mem-journal.txt" })
             {
