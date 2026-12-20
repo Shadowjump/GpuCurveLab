@@ -23,6 +23,33 @@ static class Sim {
         }
         return all;
     }
+    // 0.3.11, from a tester's scan after the low-reading fix.
+    static void Reopened() {
+        int bad0 = bad;
+        // 820 mV: done at 2190 by an older scan; 2265 passed, then the user stopped its confirm. Continue goes back to it.
+        var a = new ScanPoint { VoltageMv = 820, StockMhz = 2092, State = "done", Scheduled = true };
+        foreach (string l in new[] { "PASS 2190", "CONFIRM 2190", "PASS 2190", "DONE 2190", "TEST 2250", "PASS 2250", "TEST 2280", "LIMIT 2280", "TEST 2265", "PASS 2265", "CONFIRM 2265", "STOP 2265" })
+            Search.Apply(a, l.Split(' ')[0], int.Parse(l.Split(' ')[1]), 0);
+        if (!Smart.HasRoom(a, 300)) Fail("reopen: a stopped confirm above the result is not continued");
+        NextStep n = Search.Next(a, 0, 300, 0);
+        if (n.Kind != "CONFIRM" || n.Mhz != 2265) Fail("reopen: 820 mV goes on with " + n.Kind + " " + n.Mhz);
+        a.State = "done"; Search.Apply(a, "PASS", 2190, 0);
+        var b = new ScanPoint { VoltageMv = 820, StockMhz = 2092, State = "done", Scheduled = true, PassMhz = 2265, ConfirmedMhz = 2265, StableMhz = 2265, LimitMhz = 2280 };
+        if (Smart.HasRoom(b, 300)) Fail("reopen: a finished row right under its limit is reopened");
+        // 995 mV: 2715 from an older scan; 970 mV proved 2880; 2910 and 2895 were over the power limit. Not "done at 2715".
+        var c = new ScanPoint { VoltageMv = 995, StockMhz = 2707, State = "testing", Scheduled = true, PassMhz = 2715, ConfirmedMhz = 2715 };
+        int tests = 0;
+        for (; tests < 10; tests++) {
+            n = Search.Next(c, 2880, 300, 0, 60, 300, 2880);
+            if (n.Kind != "TEST") break;
+            Search.Apply(c, "LIMIT", n.Mhz, 0);
+        }
+        if (n.Kind != "SKIP" || n.Mhz != 2880 || tests != 2) Fail("reopen: 995 mV ends " + n.Kind + " " + n.Mhz + " after " + tests + " tests");
+        var d = new ScanPoint { VoltageMv = 995, StockMhz = 2707, State = "testing", Scheduled = true, PassMhz = 2880, ConfirmedMhz = 2880, LimitMhz = 2895 };
+        n = Search.Next(d, 2880, 300, 0, 60, 300, 2880);
+        if (n.Kind != "DONE" || n.Mhz != 2880) Fail("reopen: own confirmed 2880 ends " + n.Kind + " " + n.Mhz);
+        Console.WriteLine("reopen failures " + (bad - bad0));
+    }
     // 0.3.11: the driver reports the stock curve too low while the GPU rests.
     static void LowReading() {
         int bad0 = bad;
@@ -942,7 +969,7 @@ static class Sim {
                 }
         Console.WriteLine("ceiling-change failures " + (bad - bad0));
         }
-        if (part == "" || part == "rest") { CurveShape(dir); LowReading(); Cold(dir); Truncated(dir); Refute(dir); AboveProof(dir); Issues(dir); }
+        if (part == "" || part == "rest") { CurveShape(dir); LowReading(); Reopened(); Cold(dir); Truncated(dir); Refute(dir); AboveProof(dir); Issues(dir); }
         if (part == "" || part.StartsWith("mem")) MemSim(dir, part == "" ? -1 : part[3] - '0');
         Console.WriteLine(bad == 0 ? (part == "" ? "ALL OK" : part + " OK") : "FAILED " + bad);
         return bad == 0 ? 0 : 1;

@@ -218,7 +218,8 @@ namespace GpuLab
                 if (f <= from && hi == 0) f = Math.Min(Bin(from + up), ceilBin);
                 else if (f <= from && hi - from > FineMhz) f = Math.Min(Math.Max(Bin(from + (hi - from) / 2), from + FineMhz), Bin(from + up));
                 if (f > from && f >= minMhz && (hi == 0 || f < hi)) return Make("TEST", f, "");
-                return lo > 0 && sp.ConfirmedMhz == lo ? Make("DONE", lo, "confirmed")
+                // Its own result under the proven clock (an older scan, then a power limit right above it) is not the answer.
+                return lo >= proven && sp.ConfirmedMhz == lo ? Make("DONE", lo, "confirmed")
                                                        : Make("SKIP", proven, "nothing above the " + proven + " MHz a lower voltage already proved");
             }
             if (lo == 0)
@@ -578,10 +579,13 @@ namespace GpuLab
         }
 
         /// <summary>A finished point that can go on under a (raised) ceiling. One clock bin of room does not count: the stock
-        /// curve the ceiling is measured from reads a bin higher on a cooler GPU, and a finished scan then asked to continue.</summary>
+        /// curve the ceiling is measured from reads a bin higher on a cooler GPU, and a finished scan then asked to continue.
+        /// A pass above its result whose confirm was stopped counts too: the journal has no line that reopened the row.</summary>
         public static bool HasRoom(ScanPoint p, int maxAboveStock)
         {
-            return p.Scheduled && p.State == "done" && p.PassMhz > 0 && Search.Next(p, 0, maxAboveStock - Search.FineMhz, 0).Kind == "TEST";
+            if (!p.Scheduled || p.State != "done" || p.PassMhz <= 0) return false;
+            NextStep n = Search.Next(p, 0, maxAboveStock - Search.FineMhz, 0);
+            return n.Kind == "TEST" || n.Kind == "CONFIRM" && n.Mhz > p.StableMhz;
         }
 
         /// <summary>The search of this row ended at the highest clock the user's setting allows, with nothing failed or
