@@ -79,13 +79,18 @@ namespace GpuLab
         public string Pending;                   // TEST / CONFIRM started, no result yet
         public int PendingMhz;
         public bool Done;
+        /// <summary>An offset that read slower than a lower one (journal MAYBE) and is measured again before that counts: the
+        /// lower offset it fell under (0 = stock), that one's new speed (0 = not measured again yet), how often in a row it read
+        /// slower, and whether it was the confirm run that did. SuspectMhz 0 = none.</summary>
+        public int SuspectMhz, SuspectRef, SuspectTries; public double SuspectRefGbps; public bool SuspectConfirm;
+        public void NoSuspect() { SuspectMhz = SuspectRef = SuspectTries = 0; SuspectRefGbps = 0; SuspectConfirm = false; }
         /// <summary>The user's maximum offset (0 = none): an earlier pass above it is not the best and is not confirmed. A
         /// setting, not a result: Clear leaves it.</summary>
         public int CapMhz;
 
         public void Clear()
         {
-            BaseGbps = MedianBase = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Watts.Clear(); SessionGbps.Clear(); Detail.Clear(); Pending = null; PendingMhz = 0; Done = false;
+            BaseGbps = MedianBase = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Watts.Clear(); SessionGbps.Clear(); Detail.Clear(); Pending = null; PendingMhz = 0; Done = false; NoSuspect();
         }
 
         /// <summary>The upper bound: nothing at or above it is worth testing.</summary>
@@ -132,8 +137,8 @@ namespace GpuLab
     /// above yet, a minute once a FAIL / SLOW / LIMIT bounds it (the steps near the edge). A step:
     ///   FAIL   any wrong word, a CUDA / driver error, or a crash (found in the journal on the next start)
     ///   SLOW   no errors, but bandwidth 0.5 % under a lower offset's of the same session (SlowAgainst; TEST and
-    ///          CONFIRM): the memory is already repeating bad
-    ///          transfers (GDDR6X / GDDR7 error correction). Treated as the top: going higher only gets worse.
+    ///          CONFIRM), and again each time both were measured once more, one right after the other (MAYBE, REF): the memory is
+    ///          already repeating bad transfers (GDDR6X / GDDR7 error correction). Treated as the top: going higher only gets worse.
     ///   LIMIT  the GPU never ran the memory at that clock (driver / power): a ceiling, not instability
     ///   PASS   no errors, ran the clock; its bandwidth is kept
     /// Coarse steps up to the first FAIL / SLOW, then halving down to 50 MHz, then the sweet spot (MemState.Best) gets a
@@ -227,21 +232,39 @@ namespace GpuLab
             return below > 0 && med < below * SlowShare ? below : 0;
         }
 
-        /// <summary>How long a step runs: BASE / CONFIRM fixed; a TEST of the open climb is short, one near the edge long.</summary>
+        /// <summary>One slower reading is no proof: on an RTX 5090 laptop, where one clock reads up to ~1.5 % apart, a scan ended at
+        /// +1200 for 607 against 610 GB/s, a clock that had read 614 the day before. So the two clocks are measured again, one right after
+        /// the other, and only this many slower readings in a row (the first included) are SLOW.</summary>
+        public const int SlowReadings = 3;
+
+        /// <summary>The verdict of a step without errors that really ran its clock: "PASS", "MAYBE" (measure both again) or
+        /// "SLOW". 'against' = the speed it fell under. A clock measured again is compared with the other one's new speed only.</summary>
+        public static string SpeedVerdict(MemState s, int mhz, double med, out double against)
+        {
+            bool again = s.SuspectMhz == mhz && mhz > 0 && s.SuspectRefGbps > 0;
+            against = again ? (med < s.SuspectRefGbps * SlowShare ? s.SuspectRefGbps : 0) : SlowAgainst(s, mhz, med);
+            return against <= 0 ? "PASS" : again && s.SuspectTries + 1 >= SlowReadings ? "SLOW" : "MAYBE";
+        }
+
+        /// <summary>How long a step runs: BASE / CONFIRM fixed; a TEST of the open climb is short, one near the edge long, and so
+        /// are the ones that settle whether a clock is slower.</summary>
         public static int SecondsFor(string kind, MemState s, int driverMax, int baseS, int coarseS, int stepS, int confirmS)
         {
             if (kind == "BASE") return baseS;
             if (kind == "CONFIRM") return confirmS;
             int c, l, h;
-            lock (s) return Open(s, driverMax, out c, out l, out h) ? coarseS : stepS;
+            if (kind == "REF") return stepS;
+            lock (s) return s.SuspectMhz == 0 && Open(s, driverMax, out c, out l, out h) ? coarseS : stepS;
         }
 
-        /// <summary>The next step, from the state alone (also tested off the GPU). Kind: BASE / TEST / CONFIRM / DONE.</summary>
+        /// <summary>The next step, from the state alone (also tested off the GPU). Kind: BASE / TEST / REF (a
+        /// lower offset once more, see MemState.SuspectMhz) / CONFIRM / DONE.</summary>
         public static KeyValuePair<string, int> Next(MemState s, int driverMax, MemTuning tune = null)
         {
             if (tune == null) tune = new MemTuning();
             int CoarseMhz = tune.CoarseMhz, FineMhz = tune.FineMhz;
             if (s.BaseGbps <= 0) return new KeyValuePair<string, int>("BASE", 0);
+            if (s.SuspectMhz > 0) return s.SuspectRefGbps <= 0 ? new KeyValuePair<string, int>("REF", s.SuspectRef) : new KeyValuePair<string, int>("TEST", s.SuspectMhz);
             int ceil, lo, hi;
             bool open = Open(s, driverMax, out ceil, out lo, out hi);
             // Steps are whole FineMhz: with a driver maximum that isn't one (+1025), the climb ends at +1000, not at the
@@ -373,6 +396,7 @@ namespace GpuLab
         }
 
         private int _lowMemMhz;        // the memory's idle clock, for the confirm's clock switches (0 = unknown: none done)
+        private string _confirmNote;   // a confirm run that read slower: its line, for when measuring again clears it
         private bool _switchTried;     // the control at stock speed was done in this run
         private const int SwitchEverySeconds = 20;
 
@@ -444,7 +468,7 @@ namespace GpuLab
                 Say("Can't set the memory clock: " + err + ". Stopped, nothing counted." + (again != "" && again != err ? " Also: " + again + "." : ""));
                 return "ABORT";
             }
-            Say(string.Format("{0} {1}…", kind == "BASE" ? "Measuring stock memory speed" : kind == "CONFIRM" ? "Confirming" : "Testing", kind == "BASE" ? "" : mhz.ToString("+0") + " MHz"));
+            Say(string.Format("{0} {1}…", kind == "BASE" ? "Measuring stock memory speed" : kind == "CONFIRM" ? "Confirming" : kind == "REF" ? "Measuring again" : "Testing", kind == "BASE" ? "" : mhz.ToString("+0") + " MHz"));
             var bw = new List<double>(); var clocks = new List<int>(); var cores = new List<int>(); var watts = new List<double>();
             var bwAt = new List<double>();   // seconds into the step of each bw sample (the confirm's early / late speed)
             long errors = 0; string cudaErr = null;
@@ -615,6 +639,8 @@ namespace GpuLab
                 return "AGAIN";
             }
             if (kind == "BASE") { _baseCore = core; Record("BASE", 0, med, string.Format("{0} MHz core {1}{2}{3}", clk, core, w, did)); return "PASS"; }
+            string ran1 = string.Format("{0} MHz core {1}{2}", clk, core, w);
+            if (kind == "REF") { Record("REFOK", mhz, med, ran1 + did); return "PASS"; }
             // The core dropped under its pin (power / heat): the speed is not comparable with the other steps.
             if (!DryRun && _baseCore > 0 && core > 0 && core < _baseCore - 30)
             {
@@ -627,11 +653,17 @@ namespace GpuLab
                 Record("LIMIT", mhz, med, string.Format("memory ran {0} MHz, not {1}", clk, _baseMhz + mhz) + did);
                 return "LIMIT";
             }
-            double bestBelow;
-            lock (State) bestBelow = SlowAgainst(State, mhz, med);
-            if (bestBelow > 0)
+            double bestBelow; string verdict; bool confirmAgain;
+            lock (State) { verdict = SpeedVerdict(State, mhz, med, out bestBelow); confirmAgain = State.SuspectMhz == mhz && State.SuspectConfirm; }
+            if (verdict == "MAYBE")
             {
-                Record("SLOW", mhz, med, string.Format(CultureInfo.InvariantCulture, "{0:F1} GB/s, below the {1:F1} GB/s of a lower clock this session{2}{3}", med, bestBelow, w, did));
+                if (kind == "CONFIRM") _confirmNote = ran1 + did;
+                Record("MAYBE", mhz, med, string.Format(CultureInfo.InvariantCulture, "{0:F1} GB/s, below {1:F1} GB/s of a lower clock: both are measured again{2}{3}", med, bestBelow, w, did));
+                return "MAYBE";
+            }
+            if (verdict == "SLOW")
+            {
+                Record("SLOW", mhz, med, string.Format(CultureInfo.InvariantCulture, "{0:F1} GB/s, below the {1:F1} GB/s of a lower clock, " + SlowReadings + " times in a row{2}{3}", med, bestBelow, w, did));
                 return "SLOW";
             }
             // Confirm: the speed of the first 30 s and of the last minute, written down only (no verdict yet: whether it
@@ -644,7 +676,9 @@ namespace GpuLab
                 if (early.Count > 0 && late.Count > 0)
                     drift = string.Format(CultureInfo.InvariantCulture, " early={0:F1} late={1:F1}", early[early.Count / 2], late[late.Count / 2]);
             }
-            Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, string.Format("{0} MHz core {1}{2}{3}{4}", clk, core, w, drift, did));
+            // The confirm run itself had no errors; only its speed was in doubt, and that is settled: it stands, with its own line.
+            if (confirmAgain && _confirmNote != null) Record("CONFIRMED", mhz, med, _confirmNote);
+            else Record(kind == "CONFIRM" ? "CONFIRMED" : "PASS", mhz, med, ran1 + drift + did);
             return "PASS";
         }
 
@@ -731,18 +765,31 @@ namespace GpuLab
             switch (kind)
             {
                 case "RESET": s.Clear(); return;
-                case "BASE": if (gbps > 0) { s.BaseGbps = gbps; s.Pending = null; s.SessionGbps.Clear(); } else { s.Pending = kind; s.PendingMhz = 0; } return;
-                case "TEST": case "CONFIRM": s.Pending = kind; s.PendingMhz = mhz; return;
+                case "BASE": if (gbps > 0) { s.BaseGbps = gbps; s.Pending = null; s.SessionGbps.Clear(); s.NoSuspect(); } else { s.Pending = kind; s.PendingMhz = 0; } return;
+                case "TEST": case "CONFIRM": case "REF": s.Pending = kind; s.PendingMhz = mhz; return;
                 case "STOP": s.Pending = null; return;
+                case "MAYBE":
+                    if (s.SuspectMhz != mhz)
+                    {
+                        s.NoSuspect(); s.SuspectMhz = mhz; s.SuspectConfirm = s.Pending == "CONFIRM";
+                        double top = s.BaseGbps;
+                        foreach (KeyValuePair<int, double> kv in s.SessionGbps) if (kv.Key < mhz && kv.Value > top) { top = kv.Value; s.SuspectRef = kv.Key; }
+                    }
+                    s.SuspectTries++; s.SuspectRefGbps = 0; s.Pending = null; return;
+                case "REFOK":
+                    // the newer, longer reading replaces the one that made the other clock look slower
+                    s.Pending = null; s.SuspectRefGbps = gbps;
+                    if (mhz == 0) s.BaseGbps = gbps; else { s.Gbps[mhz] = gbps; s.SessionGbps[mhz] = gbps; }
+                    return;
                 case "PASS":
                 case "CONFIRMED":
-                    s.Pending = null;
+                    s.Pending = null; if (mhz == s.SuspectMhz) s.NoSuspect();
                     if (mhz > s.PassMhz) s.PassMhz = mhz;
                     s.Gbps[mhz] = gbps; s.SessionGbps[mhz] = gbps; s.Result[mhz] = "pass";
                     if (kind == "CONFIRMED") s.ConfirmedMhz = mhz;
                     return;
                 case "FAIL":
-                    s.Pending = null;
+                    s.Pending = null; s.NoSuspect();
                     if (s.FailMhz == 0 || mhz < s.FailMhz) s.FailMhz = mhz;
                     s.Result[mhz] = "errors"; s.Gbps.Remove(mhz); s.SessionGbps.Remove(mhz);
                     if (s.PassMhz >= mhz) s.PassMhz = s.Result.Where(kv => kv.Key < mhz && kv.Value == "pass").Select(kv => kv.Key).DefaultIfEmpty(0).Max();
@@ -750,13 +797,13 @@ namespace GpuLab
                     s.Done = false;
                     return;
                 case "SLOW":
-                    s.Pending = null;
+                    s.Pending = null; s.NoSuspect();
                     if (s.SlowMhz == 0 || mhz < s.SlowMhz) s.SlowMhz = mhz;
                     s.Result[mhz] = "slower"; s.Gbps[mhz] = gbps; s.SessionGbps[mhz] = gbps;
                     Unpass(s, mhz);
                     return;
                 case "LIMIT":
-                    s.Pending = null;
+                    s.Pending = null; s.NoSuspect();
                     if (s.LimitMhz == 0 || mhz < s.LimitMhz) s.LimitMhz = mhz;
                     s.Result[mhz] = "not reached"; s.Gbps.Remove(mhz); s.SessionGbps.Remove(mhz);
                     Unpass(s, mhz);
@@ -786,7 +833,7 @@ namespace GpuLab
                 int mhz; double g;
                 if (!Inv.TryInt(f[3], out mhz) || !double.TryParse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture, out g)) continue;
                 Apply(s, f[2], mhz, g);
-                open = s.Pending != null ? (f[2] == "BASE" || f[2] == "TEST" || f[2] == "CONFIRM" ? raw : open) : null;
+                open = s.Pending != null ? (f[2] == "BASE" || f[2] == "TEST" || f[2] == "CONFIRM" || f[2] == "REF" ? raw : open) : null;
             }
             return open;
         }
@@ -829,7 +876,7 @@ namespace GpuLab
                     ApplyNote(s, f[2], mhz, f.Length > 5 ? string.Join(" ", f, 5, f.Length - 5) : "");
                 }
                 if (s.Pending == null || !resolveCrash) return null;
-                if (s.Pending == "BASE") { Write("STOP", 0, 0, "crash while measuring stock (not counted)"); Apply(s, "STOP", 0, 0); return "The last memory scan stopped while measuring the stock speed (nothing counted)."; }
+                if (s.Pending == "BASE" || (s.Pending == "REF" && s.PendingMhz == 0)) { Write("STOP", 0, 0, "crash while measuring stock (not counted)"); Apply(s, "STOP", 0, 0); return "The last memory scan stopped while measuring the stock speed (nothing counted)."; }
                 int at = s.PendingMhz;
                 const string crash = "crash/freeze/driver reset during this step (found on restart)";
                 Write("FAIL", at, 0, crash);

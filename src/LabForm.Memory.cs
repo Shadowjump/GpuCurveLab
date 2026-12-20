@@ -264,7 +264,7 @@ namespace GpuLab
                 {
                     _memStatus.ForeColor = Txt;
                     _memStatus.Text = string.Format("{0} · {1:F0} GB/s{2} · {5} · {3} s left{4}",
-                        step == "BASE" ? "Measuring stock speed" : (step == "CONFIRM" ? "Confirming " : "Testing ") + _memScan.StepMhz.ToString("+0") + " MHz",
+                        step == "BASE" ? "Measuring stock speed" : (step == "CONFIRM" ? "Confirming " : step == "REF" ? "Measuring again " : "Testing ") + _memScan.StepMhz.ToString("+0") + " MHz",
                         _memScan.LiveGbps, (_memScan.LiveMemMhz > 0 ? " · memory " + _memScan.LiveMemMhz + " MHz" + (step != "BASE" && _memScan.LiveMemMhz < _memBase + _memScan.StepMhz - 25 ? " (asked " + (_memBase + _memScan.StepMhz) + ")" : "") : "") + (_memScan.LiveMemC > 0 ? " " + _memScan.LiveMemC + " °C" : ""),
                         left, _dry ? " · DRY RUN" : "",
                         _memScan.LiveChecks > 0 ? string.Format("{0} check{1} of {2:0.0} GB, no errors so far", _memScan.LiveChecks, _memScan.LiveChecks == 1 ? "" : "s", _memScan.LiveVramMb / 1024.0) : "no errors so far");
@@ -292,7 +292,9 @@ namespace GpuLab
                     if (d != null) row.ToolTipText = (d.Why != null ? d.Why + ". " : "") + d.Text();
                     rows.Add(row);
                 }
-                if (running && st.Pending != null && st.Pending != "BASE" && !st.Result.ContainsKey(st.PendingMhz))
+                if (running && st.SuspectMhz > 0 && !st.Result.ContainsKey(st.SuspectMhz))
+                    rows.Add(MemRow(st.SuspectMhz, 0, st.BaseGbps, 0, 0, null, "read slower, measuring again…", Txt));
+                else if (running && st.Pending != null && st.Pending != "BASE" && !st.Result.ContainsKey(st.PendingMhz))
                     rows.Add(MemRow(st.PendingMhz, 0, st.BaseGbps, 0, 0, null, st.Pending == "CONFIRM" ? "confirming…" : "testing…", Txt));
             }
             string sig = string.Join("|", rows.Select(r => string.Join(",", r.SubItems.Cast<ListViewItem.ListViewSubItem>().Select(x => x.Text).ToArray())).ToArray());

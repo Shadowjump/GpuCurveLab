@@ -207,7 +207,7 @@ static class Sim {
             Search.Apply(sp, r, f, r == "PASS" ? sp.VoltageMv : 0);
         }
     }
-    static string Dump(ScanPoint p) { return p.PassMhz + "/" + p.FailMhz + "/" + p.LimitMhz + "/" + p.ConfirmedMhz + "/" + p.StableMhz + "/" + p.State + "/" + p.LiveMv + "/c" + p.ColdMhz + (p.ColdReached ? "r" : "") + (p.ColdWarm ? "w" : "") + "/" + string.Join(",", p.Proofs.Select(q => q.Mv + ":" + q.Mhz)); }
+    static string Dump(ScanPoint p) { return p.PassMhz + "/" + p.FailMhz + "/" + p.LimitMhz + "/" + p.ConfirmedMhz + "/" + p.StableMhz + "/" + p.State + "/" + p.LiveMv + "/c" + p.ColdMhz + (p.ColdReached ? "r" : "") + (p.ColdOldRule ? "w" : "") + "/h" + p.HotMhz + "/" + string.Join(",", p.Proofs.Select(q => q.Mv + ":" + q.Mhz)); }
     // The applied curve (Smart.Flatten): the pick is the top; BELOW it every point gets the clock the scan proved at
     // that real voltage or lower (minus the margin), never a guess, so a GPU with a lower power limit lands on a tuned
     // point instead of the stock one.
@@ -368,14 +368,31 @@ static class Sim {
           ScanPoint old = replay(j);
           if (old.State != "done" || !old.NeedsCold || old.ColdMhz != 0) Fail("cold4: old journal " + Dump(old));
           rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "PAUSE", sp.StableMhz); rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "COLDNA", sp.StableMhz);
-          // not reached under the old warm goal (COLDNA, up to 0.3.3): due once more; not reached now (COLDNR): final
+          // not reached under an older rule (COLDNA up to 0.3.3, COLDNR up to 0.3.9): due once more; not reached now (COLDNH): final
           if (!sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNA not due again " + Dump(sp));
           rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "COLDNR", sp.StableMhz);
-          if (sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNR " + Dump(sp));
+          if (!sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNR not due again " + Dump(sp));
+          if (Dump(replay(j)) != Dump(sp)) Fail("cold5: replay COLDNR " + Dump(replay(j)) + " vs " + Dump(sp));
+          rec(j, sp, "COLD", sp.StableMhz); rec(j, sp, "COLDNH", sp.StableMhz);
+          if (sp.NeedsCold || sp.ColdReached || sp.State != "done") Fail("cold5: COLDNH " + Dump(sp));
           if (Dump(replay(j)) != Dump(sp)) Fail("cold5: replay " + Dump(replay(j)) + " vs " + Dump(sp));
           // a later, higher result (raised ceiling) is due again
           rec(j, sp, "DONE", sp.StableMhz + 15);
           if (!sp.NeedsCold) Fail("cold5: higher result not due again"); }
+        // 6: the clock the confirm really ran comes back from its PASS line, belongs to that result only, and odd values count as unknown
+        foreach (int[] c in new[] { new[] { 1785, 1785 }, new[] { 1793, 1793 }, new[] { 1815, 1815 }, new[] { 1784, 1815 }, new[] { 1830, 1815 }, new[] { 0, 1815 } })
+        { Journal j = fresh(); var sp = new ScanPoint { Slot = 1, VoltageMv = mv, StockMhz = stock };
+          j.Write("CONFIRM", mv, 1815, ""); Search.Apply(sp, "CONFIRM", 1815, 0);
+          j.Write("PASS", mv, 1815, "live 895 mV " + c[0] + " MHz 99%"); Search.Apply(sp, "PASS", 1815, 895, c[0]);
+          rec(j, sp, "DONE", 1815);
+          if (Dump(replay(j)) != Dump(sp)) Fail("cold6: replay " + Dump(replay(j)) + " vs " + Dump(sp));
+          if (Search.ColdNeedMhz(sp) != c[1] || Search.ColdNeedMhz(replay(j)) != c[1]) Fail("cold6: ran " + c[0] + " -> need " + Search.ColdNeedMhz(sp) + ", want " + c[1]);
+          sp.StableMhz = 1800; if (Search.ColdNeedMhz(sp) != 1800) Fail("cold6: hot clock of another result used"); }
+        // 7: verdict: {clock, highest seen, s at the full clock, s at the hot clock, last try, pass}
+        foreach (double[] c in new[] { new double[] { 1815, 1815, 8, 20, 0, 1 }, new double[] { 1815, 1792, 0, 20, 0, 1 }, new double[] { 1815, 1792, 0, 7.5, 0, 0 },
+                                       new double[] { 1815, 1792, 0, 7.5, 1, 0 }, new double[] { 1815, 1807, 3, 20, 0, 0 }, new double[] { 1815, 1807, 3, 20, 1, 1 },
+                                       new double[] { 1815, 1807, 7.5, 7.5, 1, 0 }, new double[] { 2595, 2475, 0, 0, 1, 0 } })
+            if (Search.ColdPassed((int)c[0], (int)c[1], c[2], c[3], c[4] > 0) != (c[5] > 0)) Fail("cold7: " + string.Join("/", c));
         // cool-down goal: coolest seen lately + 2, or profile idle + 1 if cooler; floor 40, cap resume; neither = 50
         foreach (int[] c in new[] { new[] { 46, 0, 65, 47 }, new[] { 46, 40, 65, 42 }, new[] { 0, 40, 65, 42 }, new[] { 46, 50, 65, 47 },
                                     new[] { 55, 40, 65, 42 }, new[] { 0, 0, 65, 50 }, new[] { 36, 0, 65, 40 }, new[] { 70, 0, 65, 65 }, new[] { 0, 0, 45, 45 } })
@@ -584,6 +601,60 @@ static class Sim {
         Console.WriteLine("truncated-line failures " + (bad - bad0));
     }
 
+    // A GPU whose readings at one clock differ (RTX 5090 laptop, up to ~1.5 %): one slower reading is measured again.
+    static void MemNoise(string dir) {
+        string jp = Path.Combine(dir, "mem-journal.txt"); double ag;
+        // 1: Sirasuy's second scan, the last climb step as it was read: 607 at +1200 under 610.1 at +1000
+        { if (File.Exists(jp)) File.Delete(jp); var j = new MemJournal(dir, false); var st = new MemState();
+          Action<string, int, double> rec = (k, f, g) => { j.Write(k, f, g, ""); MemJournal.Apply(st, k, f, g); };
+          Action<string, string, int> next = (what, key, mhz) => { var n = MemScan.Next(st, 3000); if (n.Key != key || n.Value != mhz) Fail("mem noise: " + what + ": " + n.Key + " " + n.Value); };
+          rec("BASE", 0, 599); double[] g0 = { 603, 602, 608, 609, 610.1 };
+          for (int i = 0; i < 5; i++) { if (MemScan.SpeedVerdict(st, 200 * (i + 1), g0[i], out ag) != "PASS") Fail("mem noise: step " + i); rec("TEST", 200 * (i + 1), 0); rec("PASS", 200 * (i + 1), g0[i]); }
+          string path = Path.Combine(dir, "mem-journal.txt"); string start = File.ReadAllText(path);
+          rec("TEST", 1200, 0);
+          if (MemScan.SpeedVerdict(st, 1200, 607, out ag) != "MAYBE" || ag != 610.1) Fail("mem noise: first slower reading " + ag);
+          rec("MAYBE", 1200, 607); next("after MAYBE", "REF", 1000);
+          rec("REF", 1000, 0); if (j.OpenStep() == null) Fail("mem noise: REF not open");
+          rec("REFOK", 1000, 611); if (j.OpenStep() != null) Fail("mem noise: REFOK left open"); next("after REFOK", "TEST", 1200);
+          rec("TEST", 1200, 0); if (MemScan.SpeedVerdict(st, 1200, 614, out ag) != "PASS") Fail("mem noise: 614 not a pass");
+          rec("PASS", 1200, 614); if (st.SuspectMhz != 0 || st.SlowMhz != 0) Fail("mem noise: suspicion left"); next("cleared", "TEST", 1400);
+          var rp = new MemState(); j.Replay(rp, false); if (MemDump(rp) != MemDump(st)) Fail("mem noise: replay " + MemDump(rp) + " vs " + MemDump(st));
+          // really slower: three readings in a row, then SLOW
+          File.WriteAllText(path, start); j.Replay(st, false); int slower = 0;
+          for (int i = 0; i < 12 && st.SlowMhz == 0; i++) { var n = MemScan.Next(st, 3000); rec(n.Key, n.Value, 0);
+              if (n.Key == "REF") { rec("REFOK", n.Value, 610); continue; }
+              if (n.Value != 1200) { Fail("mem noise: slower run tests " + n.Value); break; }
+              string v = MemScan.SpeedVerdict(st, 1200, 600, out ag); slower++; rec(v, 1200, 600); }
+          if (st.SlowMhz != 1200 || slower != 3 || st.PassMhz != 1000) Fail("mem noise: slower " + slower + " " + MemDump(st));
+          // a crash while measuring the lower clock again is that clock's FAIL; at stock it is no result
+          File.WriteAllText(path, start); j.Write("TEST", 1200, 0, ""); j.Write("MAYBE", 1200, 607, ""); j.Write("REF", 1000, 0, "");
+          if (j.Replay(st, true) == null || st.FailMhz != 1000 || st.SuspectMhz != 0) Fail("mem noise: crash in REF " + MemDump(st));
+          File.WriteAllText(path, start); j.Write("REF", 0, 0, ""); if (j.Replay(st, true) == null || st.FailMhz != 0) Fail("mem noise: crash in REF at stock " + MemDump(st));
+          // Continue measures stock again: the suspicion is forgotten, the clock simply tested again
+          File.WriteAllText(path, start); j.Write("TEST", 1200, 0, ""); j.Write("MAYBE", 1200, 607, ""); j.Write("STOP", 0, 0, ""); j.Write("BASE", 0, 600, "");
+          j.Replay(st, false); next("after Continue", "TEST", 1200);
+          // a confirm run that read slower and is cleared stands as confirmed
+          st.Clear(); foreach (var x in new[] { new[] { 0, 600 }, new[] { 200, 606 }, new[] { 400, 612 } }) MemJournal.Apply(st, x[0] == 0 ? "BASE" : "PASS", x[0], x[1]);
+          MemJournal.Apply(st, "CONFIRM", 400, 0); MemJournal.Apply(st, "MAYBE", 400, 600); if (!st.SuspectConfirm || st.SuspectRef != 200) Fail("mem noise: confirm");
+          MemJournal.Apply(st, "REF", 200, 0); MemJournal.Apply(st, "REFOK", 200, 606); MemJournal.Apply(st, "TEST", 400, 0); MemJournal.Apply(st, "CONFIRMED", 400, 612);
+          if (st.ConfirmedMhz != 400 || st.SuspectMhz != 0) Fail("mem noise: confirm not kept " + MemDump(st)); File.Delete(jp); }
+        // 2: whole climbs, +1 % speed per 600 MHz with random readings around it (0.4 % standard deviation): how often each rule ends one under +2000
+        { var rnd = new Random(7); int oldEnds = 0, newEnds = 0, slowMissed = 0; const int N = 2000;
+          Func<double> noise = () => { double s = 0; for (int i = 0; i < 12; i++) s += rnd.NextDouble(); return 1 + (s - 6) * 0.004; };
+          Func<int, int, double> bw = (f, peak) => 600 * (1 + Math.Min(f, peak) / 60000.0 - Math.Max(0, f - peak) / 100.0 * 0.01);
+          foreach (int mode in new[] { 0, 1, 2 }) for (int t = 0; t < N; t++) {
+              int peak = mode == 2 ? 1000 : 9999; var st = new MemState(); int slow = 0;
+              for (int i = 0; i < 200; i++) { var n = MemScan.Next(st, 2000); int f = n.Value; if (n.Key == "CONFIRM" || n.Key == "DONE" || st.PassMhz >= 2000) break;
+                  double g = bw(f, peak) * noise(); MemJournal.Apply(st, n.Key, f, 0);
+                  if (n.Key == "BASE") { MemJournal.Apply(st, "BASE", 0, g); continue; }
+                  if (n.Key == "REF") { MemJournal.Apply(st, "REFOK", f, g); continue; }
+                  string v = mode == 0 ? (MemScan.SlowAgainst(st, f, g) > 0 ? "SLOW" : "PASS") : MemScan.SpeedVerdict(st, f, g, out ag);
+                  MemJournal.Apply(st, v, f, g); if (v == "SLOW") { slow = f; break; } }
+              if (mode == 0 && slow > 0) oldEnds++; if (mode == 1 && slow > 0) newEnds++; if (mode == 2 && (slow == 0 || slow > 1600)) slowMissed++; }
+          Console.WriteLine("noisy climbs called slower: one reading " + oldEnds + ", now " + newEnds + " of " + N + "; real slowdown from +1000 not found by +1600: " + slowMissed);
+          if (newEnds > N / 50 || newEnds * 10 > oldEnds || slowMissed > N / 50) Fail("mem noise: rates"); }
+    }
+
     static void MemSim(string dir, int only) {
         int bad0 = bad, runs = 0; memCoarse = memFine = 0;
         var tunes = new[] { new MemTuning(), new MemTuning { CoarseMhz = 100, FineMhz = 25 }, new MemTuning { StartMhz = 625, CoarseMhz = 75 }, new MemTuning { FineMhz = 25, MaxMhz = 1025 } };
@@ -608,14 +679,16 @@ static class Sim {
                             // step length: short (2) only while nothing above has failed / slowed / been out of reach
                             int secs = MemScan.SecondsFor(n.Key, st, driverMax, 1, 2, 3, 4);
                             bool bounded = st.FailMhz > 0 || st.SlowMhz > 0 || st.LimitMhz > 0;
-                            int wantS = n.Key == "BASE" ? 1 : n.Key == "CONFIRM" ? 4 : bounded ? 3 : 2;
+                            int wantS = n.Key == "BASE" ? 1 : n.Key == "CONFIRM" ? 4 : bounded || st.SuspectMhz > 0 ? 3 : 2;
                             if (secs != wantS) Fail(tag + " " + n.Key + " " + f + " runs " + secs + " not " + wantS + " (" + MemDump(st) + ")");
                             if (n.Key == "TEST") { if (secs == 2) memCoarse++; else memFine++; }
                             rec(n.Key, f, 0);
                             if (n.Key == "BASE") { rec("BASE", 0, bw(0)); continue; }
+                            if (n.Key == "REF") { rec("REFOK", f, bw(f)); continue; }
                             if (f >= edge || (n.Key == "CONFIRM" && f >= edge - confDrop)) { rec("FAIL", f, 0); continue; }
                             if (f > reach) { rec("LIMIT", f, bw(f)); continue; }
-                            if (MemScan.SlowAgainst(st, f, bw(f)) > 0) { rec("SLOW", f, bw(f)); continue; }   // the scan's own rule
+                            double ag; string verdict = MemScan.SpeedVerdict(st, f, bw(f), out ag);   // the scan's own rule
+                            if (verdict != "PASS") { rec(verdict, f, bw(f)); continue; }
                             rec(n.Key == "CONFIRM" ? "CONFIRMED" : "PASS", f, bw(f));
                         }
                         int best = st.Best();
@@ -634,6 +707,7 @@ static class Sim {
                         if (MemDump(rp) != MemDump(st)) Fail(tag + " replay differs: " + MemDump(rp) + " vs " + MemDump(st));
                         if ((j.OpenStep() != null) != (rp.Pending != null)) Fail(tag + " OpenStep disagrees with the replay");
                     }
+        if (only <= 0) MemNoise(dir);
         // a crash mid-step = FAIL at that offset, and the scan continues below it
         {
             string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);

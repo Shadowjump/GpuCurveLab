@@ -41,7 +41,6 @@ namespace GpuLab
         // Cold check: cool to about the GPU's idle temperature (from the profile; 0 = unknown), then a short burst
         public int IdleTempC;
         public int ColdBurstSeconds = 24, ColdLightSeconds = 12, ColdMaxWaitSeconds = 360;
-        public const int ColdReachMhz = 8; public const double ColdHoldSeconds = 8;   // a pass needs this long AT the clock, not one peak reading;            // "reached the clock": within half a bin of it (readings are not bin-exact)
 
         public volatile ScanPoint Current; public volatile int CurrentMhz; public DateTime StepEnds; public volatile string StepKind = "";
         public volatile Sample Live;
@@ -214,7 +213,7 @@ namespace GpuLab
         private void Record(ScanPoint sp, string kind, int mhz, string note, int liveMv)
         {
             _journal.Write(kind, sp.VoltageMv, mhz, note);
-            Search.Apply(sp, kind, mhz, liveMv);
+            Search.Apply(sp, kind, mhz, liveMv, kind == "PASS" ? _liveMhz : 0);
         }
 
         private StepResult AbortScan(ScanPoint sp, int f, string why)
@@ -428,7 +427,7 @@ namespace GpuLab
             { Outcome late = TailCheck(out why); if (late != Outcome.Pass) return late; }
 
             liveMv = Profile.Median(volts);
-            int liveMhz = Profile.Median(clocks), load = Profile.Median(loads);
+            int liveMhz = _liveMhz = Profile.Median(clocks), load = Profile.Median(loads);
             // With a clock cap, the top of the curve sits above the clock under test: running above it means the cap
             // did not hold and the GPU was not at this voltage. Says nothing about stability: stop instead of recording.
             if (capped && !DryRun && clocks.Count >= 4 && liveMhz > f + ReachToleranceMhz)
@@ -468,8 +467,9 @@ namespace GpuLab
         // than the clock it was asked for. A game started on a cool GPU runs the full clock. So at the end of the scan,
         // per voltage: cool down with the loads idling (the CUDA reference stays the stock one, and the GPU stays awake,
         // no 20 s low-clock start), then a short burst at the found clock: light load first (low power, so the GPU
-        // really reaches the full clock), then full load. Pass = zero wrong results AND the measured clock reached the
-        // found clock itself. Not reached even cool = inconclusive (written as such), never a fail.
+        // really reaches the full clock), then full load. Pass = zero wrong results AND the measured clock was the found
+        // clock itself or, on a GPU that stays under its curve even cool, at least what the confirm run really ran
+        // (Search.ColdPassed). Slower than that even cool = inconclusive (written as such), never a fail.
 
         /// <summary>False if the scan must end (stopped / aborted).</summary>
         private bool ColdPhase()
@@ -482,15 +482,17 @@ namespace GpuLab
                 while (true)
                 {
                     if (!ColdWait()) { Record(sp, "STOP", sp.StableMhz, "stopped by user", 0); return false; }
-                    string why; int reached; double held;
-                    Outcome o = ColdBurst(sp, sp.StableMhz, out why, out reached, out held);
+                    string why, seen; int reached, need = Search.ColdNeedMhz(sp); double held, heldHot;
+                    Outcome o = ColdBurst(sp, sp.StableMhz, need, out why, out reached, out held, out heldHot, out seen);
                     if (o == Outcome.Pass)
                     {
-                        bool got = held >= ColdHoldSeconds;
-                        string hs = held.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " s";
-                        string from = _coldStartC > 0 ? ", started at " + _coldStartC + " °C, goal " + _coldGoalC + " °C" : "";
-                        if (!got && ++tries < 2) { Record(sp, "PAUSE", sp.StableMhz, "cold: only " + hs + " at the clock (max " + reached + " MHz" + from + "), repeating", 0); continue; }
-                        Record(sp, got ? "COLDOK" : "COLDNR", sp.StableMhz, got ? "cold: ran " + sp.StableMhz + " MHz for " + hs + " without errors" + from : "cold: only " + hs + " at the clock (max " + reached + " MHz" + from + ")", 0);
+                        bool full = held >= Search.ColdHoldSeconds, got = Search.ColdPassed(sp.StableMhz, reached, held, heldHot, tries > 0);
+                        string hs = (full ? held : heldHot).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " s";
+                        string at = need < sp.StableMhz ? "at the " + need + " MHz of the hot test or more" : "at the clock";
+                        string from = (_coldStartC > 0 ? ", started at " + _coldStartC + " °C, goal " + _coldGoalC + " °C" : "") + seen;
+                        if (!got && ++tries < 2) { Record(sp, "PAUSE", sp.StableMhz, "cold: only " + hs + " " + at + " (max " + reached + " MHz" + from + "), repeating", 0); continue; }
+                        Record(sp, got ? "COLDOK" : "COLDNH", sp.StableMhz, full ? "cold: ran " + sp.StableMhz + " MHz for " + hs + " without errors" + from
+                            : got ? "cold: ran " + hs + " " + at + " without errors (max " + reached + " MHz" + from + ")" : "cold: only " + hs + " " + at + " (max " + reached + " MHz" + from + ")", 0);
                         break;
                     }
                     if (o == Outcome.Stopped) { Record(sp, "STOP", sp.StableMhz, why, 0); return false; }
@@ -559,9 +561,11 @@ namespace GpuLab
             return !_stop;
         }
 
-        private Outcome ColdBurst(ScanPoint sp, int f, out string why, out int reached, out double held)
+        /// <param name="need">the clock the confirm run really ran (Search.ColdNeedMhz), f = only the full clock counts</param>
+        /// <param name="seen">for the journal: voltage, clock and power of the light and the full half, and what held the GPU back</param>
+        private Outcome ColdBurst(ScanPoint sp, int f, int need, out string why, out int reached, out double held, out double heldHot, out string seen)
         {
-            why = ""; reached = 0; held = 0;
+            why = seen = ""; reached = 0; held = heldHot = 0;
             _coldStartC = DryRun ? 0 : _coldReadC;
             Current = sp; CurrentMhz = f; StepKind = "COLD";
             Changed_();
@@ -593,6 +597,7 @@ namespace GpuLab
             DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
             StepEnds = start.AddSeconds(seconds);
             int tick = 0;
+            var light = new List<Sample>(); var heavy = new List<Sample>(); ulong reasons = 0;
             while (Mono.Now < StepEnds)
             {
                 if (_stop) { why = "stopped by user"; return Outcome.Stopped; }
@@ -604,7 +609,9 @@ namespace GpuLab
                 // an unknown voltage is not "at this voltage": such a sample counts for nothing (audit FB-05)
                 bool voltOk = DryRun || (s.VoltageMv > 0 && s.VoltageMv <= sp.VoltageMv + VoltSlackMv);
                 if (t > 2 && s.CoreMhz > reached && voltOk) reached = s.CoreMhz;
-                if (voltOk && s.CoreMhz >= f - ColdReachMhz) held += 0.5;   // one sample per 500 ms tick
+                if (voltOk && s.CoreMhz >= f - Search.ColdReachMhz) held += 0.5;   // one sample per 500 ms tick
+                if (voltOk && s.CoreMhz >= need - Search.ColdReachMhz) heldHot += 0.5;
+                if (t > 2) { (t < ColdLightSeconds ? light : heavy).Add(s); reasons |= s.Reasons; }
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
                 if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
@@ -632,10 +639,18 @@ namespace GpuLab
             { Outcome late = TailCheck(out why); if (late != Outcome.Pass) return late; }
             SetLoad(0);
             if (!DryRun) NvCurve.ResetToStock();
-            if (DryRun) { reached = f; held = seconds; }
+            if (DryRun) { reached = f; held = heldHot = seconds; }
+            else seen = ", light load " + Typical(light) + ", full load " + Typical(heavy) + ", held back by: " + Nvml.ReasonText(reasons & ~0x401UL);
             return Outcome.Pass;
         }
 
+        private static string Typical(List<Sample> l)
+        {
+            return l.Count == 0 ? "not read" : string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0} MHz {1} mV {2:0} W",
+                Profile.Median(l.Select(s => s.CoreMhz)), Profile.Median(l.Select(s => s.VoltageMv)), Profile.MedianD(l.Select(s => s.PowerW)));
+        }
+
+        private int _liveMhz;    // the clock the last finished step really ran at (the same number its PASS line shows)
         private int _stepMaxC;   // hottest reading of the running step
 
         /// <summary>Loads closed, stock curve, until the GPU is at goalC. settle: also enough when it stops getting cooler for

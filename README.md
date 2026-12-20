@@ -75,7 +75,8 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
 3. **Cold check.** A hot GPU runs a clock step or two under its curve, so a hot test can pass at a little less than
    it asked for (in one scan it asked for 2970 MHz and ran 2940). A game started on a cool GPU runs the full clock.
    So at the end every result runs once more on a cooled-down GPU with the clock pinned at the result. It passes only
-   after 8 seconds at that exact clock and voltage with zero wrong results; a result that fails is searched again
+   after 8 seconds at that voltage with zero wrong results, at that exact clock or, on a GPU that stays under its
+   curve even when cool, at least as fast as the 2-minute run really was; a result that fails is searched again
    lower.
 4. **Three curves to choose from**, each with its own Apply button:
    - **Same speed, less power:** your usual full-load clock at the lowest voltage that held it. The safe default.

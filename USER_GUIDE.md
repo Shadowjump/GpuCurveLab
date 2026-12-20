@@ -150,8 +150,8 @@ The **table** has one row per tested voltage:
 | X needs Y mV, as lower · X needs Y mV | the GPU ran X, but at the higher voltage Y: it doesn't count for this voltage |
 | voided: failed at a higher mV | this voltage's pass no longer counts: the same clock, or a lower one, failed at a higher voltage. More voltage never makes a clock less stable, so the failure wins. The row then shows what a lower voltage proved, or nothing; the recommendations already leave the voided pass out, so there is nothing you need to do |
 | cold check due | waiting for the cold check (also shown after *same as lower*) |
-| cold ✓ | passed the cold check |
-| cold: not reached | even cool, the GPU didn't stay at the clock long enough to judge (not a failure) |
+| cold ✓ | passed the cold check: ran without errors on the cool GPU, at the full clock or at least as fast as in the hot confirm run |
+| cold: not reached | even cool, the GPU ran slower than in the hot confirm run, so there is nothing to judge (not a failure) |
 
 **Stable MHz** is what passed; **Gain** is how much above stock that is at the same voltage; **MHz per mV** is
 efficiency.
@@ -183,7 +183,8 @@ speed and result:
 | :--- | :--- |
 | short test passed | no wrong data for 30–60 s. Only enough to go on climbing: **not** proof that it is stable, so it can't be applied |
 | confirmed | no wrong data in the long run (5 minutes by default), which also switches the memory clock down and up where possible |
-| slower | no errors, but at least 0.5 % slower than a lower clock tested in the same run: the memory is repeating bad transfers (too high) |
+| read slower, measuring again… | this clock read slower than a lower one; both are measured again before it counts |
+| slower | no errors, but at least 0.5 % slower than a lower clock, three times in a row: the memory is repeating bad transfers (too high) |
 | ERRORS | wrong data, or the driver stopped the test: unstable (the "artifacts before a freeze"). The reason is in the row |
 | not reached | the driver or power limit kept the memory below the asked clock |
 
