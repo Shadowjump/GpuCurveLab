@@ -626,6 +626,48 @@ namespace GpuLab
             return curve == null ? null : curve.Where(p => p.VoltageMv <= mv).OrderByDescending(p => p.VoltageMv).FirstOrDefault();
         }
 
+        /// <summary>A stock curve this far under what the GPU really ran is a wrong reading, not temperature (that moves it ~20 MHz).</summary>
+        public const int LowReadMhz = 100;
+
+        /// <summary>
+        /// How many MHz too low this reading of the stock curve is, 0 = fine. Seen on an RTX 5070 Ti laptop: after a rest the
+        /// driver gave 2475 MHz at 1020 mV, while the GPU ran 2700 there at stock, and after a load it gave ~2700. Offsets
+        /// worked out from the low reading land that much too high under load, and "stock + 300" was only + 75.
+        /// 'loaded' = the stock clocks as read under load (slot → MHz, null = never read); without it the profile's usual
+        /// full-load point tells: at stock the GPU can't run above its own curve.
+        /// </summary>
+        public static int ReadsLowBy(List<CurvePoint> curve, IDictionary<int, int> loaded, int typicalMv, int typicalMhz)
+        {
+            if (curve == null || curve.Count == 0) return 0;
+            int gap = 0;
+            if (loaded != null)
+            {
+                var diff = new List<int>(); int v;
+                foreach (CurvePoint p in curve.Skip(curve.Count / 2)) if (loaded.TryGetValue(p.Slot, out v)) diff.Add(v - p.BaseMhz);
+                if (diff.Count > 0) gap = Profile.Median(diff);
+            }
+            else if (typicalMv > 0 && typicalMhz > 0)
+            {
+                CurvePoint a = Anchor(curve, typicalMv);
+                if (a != null) gap = typicalMhz - a.BaseMhz;
+            }
+            return gap >= LowReadMhz ? gap : 0;
+        }
+
+        /// <summary>The curve with a too low reading corrected (ReadsLowBy): stock and effective clocks go up, offsets stay. Never
+        /// lowers a point. The flat bottom (the idle clock) stays unless it was read under load. Same list when the reading is fine.</summary>
+        public static List<CurvePoint> Lift(List<CurvePoint> curve, IDictionary<int, int> loaded, int typicalMv, int typicalMhz)
+        {
+            int gap = ReadsLowBy(curve, loaded, typicalMv, typicalMhz);
+            if (gap == 0) return curve;
+            int idle = curve.Min(p => p.BaseMhz);
+            return curve.Select(p =>
+            {
+                int v, up = loaded != null && loaded.TryGetValue(p.Slot, out v) ? Math.Max(0, v - p.BaseMhz) : p.BaseMhz > idle ? gap : 0;
+                return new CurvePoint { Slot = p.Slot, VoltageMv = p.VoltageMv, FreqMhz = p.FreqMhz + up, OffsetMhz = p.OffsetMhz };
+            }).ToList();
+        }
+
         /// <summary>
         /// Offsets (slot → MHz) for a flat curve: clock 'mhz' from the anchor (highest point ≤ 'mv') upwards, nothing
         /// higher. Points BELOW the anchor are never raised by guesswork: each keeps its stock clock, or the clock the scan

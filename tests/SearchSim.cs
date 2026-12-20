@@ -23,6 +23,29 @@ static class Sim {
         }
         return all;
     }
+    // 0.3.11: the driver reports the stock curve too low while the GPU rests.
+    static void LowReading() {
+        int bad0 = bad;
+        Func<int, List<CurvePoint>> curve = low => Enumerable.Range(0, 80).Select(i => new CurvePoint { Slot = i, VoltageMv = 450 + 10 * i, FreqMhz = i < 10 ? 180 : 180 + (i - 9) * 40 - (i > 20 ? low : 0) }).ToList();
+        List<CurvePoint> real = curve(0); int at = real.First(p => p.VoltageMv == 1020).BaseMhz;
+        var loaded = real.ToDictionary(p => p.Slot, p => p.BaseMhz);
+        foreach (int low in new[] { -60, 0, 20, 60, 99, 100, 225, 400 }) foreach (bool file in new[] { false, true }) {
+            List<CurvePoint> c = curve(low), l = Smart.Lift(c, file ? loaded : null, 1020, at); string w = "low reading " + low + (file ? " file" : " profile");
+            if (low < 100) { if (!ReferenceEquals(c, l)) Fail(w + ": changed"); continue; }
+            if (Smart.ReadsLowBy(c, file ? loaded : null, 1020, at) != low) Fail(w + ": says " + Smart.ReadsLowBy(c, file ? loaded : null, 1020, at));
+            if (Smart.ReadsLowBy(l, file ? loaded : null, 1020, at) != 0) Fail(w + ": still low after the correction");
+            for (int i = 0; i < l.Count; i++) {
+                if (l[i].BaseMhz < c[i].BaseMhz || l[i].OffsetMhz != c[i].OffsetMhz) Fail(w + ": point lowered or offset changed");
+                if ((file || i > 20) && l[i].BaseMhz != real[i].BaseMhz) Fail(w + ": " + l[i].VoltageMv + " mV is " + l[i].BaseMhz + ", really " + real[i].BaseMhz);
+                if (i < 10 && l[i].BaseMhz != 180) Fail(w + ": idle clock raised");
+            }
+            // offsets from the corrected curve never make the GPU faster than asked once the real curve is back
+            Dictionary<int, int> d = Smart.Flatten(l, 1020, at + 100, null, 0);
+            foreach (CurvePoint p in real) if (p.BaseMhz + d[p.Slot] > at + 100) Fail(w + ": runs " + (p.BaseMhz + d[p.Slot]) + " at " + p.VoltageMv + " mV");
+        }
+        if (Smart.ReadsLowBy(curve(225), null, 0, 0) != 0 || Smart.ReadsLowBy(null, loaded, 1020, at) != 0) Fail("low reading: no profile or no curve");
+        Console.WriteLine("low-reading failures " + (bad - bad0));
+    }
     // GitHub issues 3 and 4 (0.3.8): voltage range and step, test options, unconfirmed memory results, what a step did.
     static void Issues(string dir) {
         int bad0 = bad;
@@ -919,7 +942,7 @@ static class Sim {
                 }
         Console.WriteLine("ceiling-change failures " + (bad - bad0));
         }
-        if (part == "" || part == "rest") { CurveShape(dir); Cold(dir); Truncated(dir); Refute(dir); AboveProof(dir); Issues(dir); }
+        if (part == "" || part == "rest") { CurveShape(dir); LowReading(); Cold(dir); Truncated(dir); Refute(dir); AboveProof(dir); Issues(dir); }
         if (part == "" || part.StartsWith("mem")) MemSim(dir, part == "" ? -1 : part[3] - '0');
         Console.WriteLine(bad == 0 ? (part == "" ? "ALL OK" : part + " OK") : "FAILED " + bad);
         return bad == 0 ? 0 : 1;

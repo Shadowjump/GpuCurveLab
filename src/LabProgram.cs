@@ -123,7 +123,7 @@ namespace GpuLab
                     bool memDead = false; int memDeadMhz = 0;
                     try
                     {
-                        List<CurvePoint> left = coreNew || memNew ? NvCurve.Read() : null;
+                        List<CurvePoint> left = coreNew || memNew ? StockRef.Read() : null;
                         bool edited = left != null && left.Any(p => p.OffsetMhz != 0);
                         if (coreNew && edited)
                         {
@@ -193,7 +193,8 @@ namespace GpuLab
                     }
                     if (needCore)
                     {
-                        if (CurveApply.Write(c, null, out problem)) { any = true; say(string.Format("applied {0} MHz @ {1} mV (margin {2} MHz{3})", c.Mhz, c.Mv, c.Margin, c.Lowered.Count > 0 ? ", " + c.Lowered.Count + " point(s) lowered by hand" : "")); }
+                        if (CurveApply.Write(c, null, out problem)) { any = true; say(string.Format("applied {0} MHz @ {1} mV (margin {2} MHz{3}){4}", c.Mhz, c.Mv, c.Margin, c.Lowered.Count > 0 ? ", " + c.Lowered.Count + " point(s) lowered by hand" : "",
+                            CurveApply.LowBy > 0 ? "; the stock curve read " + CurveApply.LowBy + " MHz too low, corrected" : "")); }
                         else say("curve NOT applied: " + problem);
                         int mo2, mn2, mx2, mb2;
                         if (memSet && NvCurve.MemOffset(out mo2, out mn2, out mx2, out mb2) && mo2 != c.MemMhz) say("memory: the curve write changed it to " + mo2.ToString("+0;-0") + " MHz");

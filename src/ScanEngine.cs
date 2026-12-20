@@ -100,7 +100,8 @@ namespace GpuLab
                 int mo, mmin, mmax, mbase;
                 if (!DryRun && NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) && mo != 0 && !NvCurve.SetMemOffset(0)) { Say("Can't put the memory clock back to stock: " + NvCurve.LastError + ". Run as Administrator."); return; }
                 Thread.Sleep(1000);
-                _stock = NvCurve.Read();
+                int lowBy;
+                _stock = StockRef.Read(out lowBy);
                 if (_stock == null || _stock.Count == 0) { Say("Can't read the curve: " + NvCurve.LastError); return; }
                 // With a curve applied, the plan was read from it, and the driver can hold points just under the flat part above
                 // their own stock clock while it reports no offset there (seen on an RTX 3050 laptop: 1372 MHz at 687 mV,
@@ -108,7 +109,7 @@ namespace GpuLab
                 if (!DryRun)
                     foreach (ScanPoint sp in _plan)
                     {
-                        CurvePoint real = _stock.FirstOrDefault(p => p.Slot == sp.Slot);
+                        CurvePoint real = Smart.Lift(_stock, null, TypicalMv, TypicalMhz).FirstOrDefault(p => p.Slot == sp.Slot);
                         if (real != null && real.OffsetMhz == 0 && real.BaseMhz < sp.StockMhz - 2 * Search.FineMhz) sp.StockMhz = real.BaseMhz;
                     }
                 int rmin, rmax; NvCurve.CoreRange(out rmin, out rmax);
@@ -127,7 +128,7 @@ namespace GpuLab
                 if (err != null) { Say(err); return; }
 
                 // which settings this run used: for the report (read by nothing)
-                _journal.Write("OPTIONS", 0, 0, RangeText + ", clock held, up to stock +" + _maxAbove + " MHz, "
+                _journal.Write("OPTIONS", 0, 0, RangeText + ", clock held, up to stock +" + _maxAbove + " MHz, " + (lowBy > 0 ? "stock curve read " + lowBy + " MHz too low at rest (corrected), " : "")
                     + new ScanTuning { CoarseMhz = CoarseMhz, MaxBelowMhz = MaxBelowMhz, StepSeconds = StepSeconds, ConfirmSeconds = ConfirmSeconds });
                 Smart.Reopen(_plan, _maxAbove);   // points that stopped at an older, lower ceiling
                 // voltages an earlier run had to leave out because the clocks could not be held that low: now they can
@@ -335,7 +336,7 @@ namespace GpuLab
                 Thread.Sleep(300);
                 // Stock clocks move ~20 MHz with temperature: offsets are worked out from what the curve is right now.
                 List<CurvePoint> fresh = NvCurve.Read();
-                if (fresh != null && fresh.Count > 0 && fresh.All(p => p.OffsetMhz == 0)) _stock = fresh;
+                if (fresh != null && fresh.Count > 0 && fresh.All(p => p.OffsetMhz == 0)) _stock = Smart.Lift(fresh, StockRef.Load(), TypicalMv, TypicalMhz);
             }
             // A CUDA worker that died since the last check (a driver reset after the previous step) too: Start() below
             // would wipe its error and the first launch of THIS clock would take the blame (audit FB-04).
@@ -584,7 +585,7 @@ namespace GpuLab
             {
                 // offsets from the curve as it is NOW (cool): the same base Apply / reapply-at-logon work from
                 List<CurvePoint> fresh = NvCurve.Read();
-                if (fresh != null && fresh.Count > 0 && fresh.All(p => p.OffsetMhz == 0)) _stock = fresh;
+                if (fresh != null && fresh.Count > 0 && fresh.All(p => p.OffsetMhz == 0)) _stock = Smart.Lift(fresh, StockRef.Load(), TypicalMv, TypicalMhz);
                 Dictionary<int, int> offsets = Smart.Flatten(_stock, sp.VoltageMv, f, _plan, 0);
                 if (offsets.Count == 0) { why = "no curve point at " + sp.VoltageMv + " mV."; return Outcome.Abort; }
                 bool cap = Smart.Clamp(offsets, _rmin, _rmax);
@@ -772,7 +773,7 @@ namespace GpuLab
                     CloseLoads(); return err;
                 }
                 err = WarmUp();
-                if (err != null) CloseLoads();
+                if (err != null) CloseLoads(); else StockUnderLoad();
                 return err;
             }
             CloseLoads();
@@ -806,6 +807,23 @@ namespace GpuLab
             if (_stop) return "stopped";
             if (DryRun) return null;
             return string.Format("under full load the GPU stays at {0} MHz instead of about {1} (silent / battery mode, or another app holding it back?).", last, need);
+        }
+
+        /// <summary>Right after the warm-up the stock curve is what the GPU really uses: kept for Apply and the next start, and the
+        /// limits of the search ("stock + N") are counted from it.</summary>
+        private void StockUnderLoad()
+        {
+            if (DryRun || _stop) return;
+            List<CurvePoint> c = NvCurve.Read();
+            if (c == null || c.Count == 0 || c.Any(p => p.OffsetMhz != 0)) return;
+            StockRef.Save(c); _stock = c;
+            List<CurvePoint> real = Smart.Lift(c, null, TypicalMv, TypicalMhz);
+            foreach (ScanPoint sp in _plan)
+            {
+                CurvePoint p = real.FirstOrDefault(q => q.Slot == sp.Slot);
+                if (p != null && Math.Abs(p.BaseMhz - sp.StockMhz) > 2 * Search.FineMhz) sp.StockMhz = p.BaseMhz;
+            }
+            Changed_();
         }
 
         private string RestartLoads()

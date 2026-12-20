@@ -103,8 +103,14 @@ frame-rate cap and profile again.
 - **Re-read**: reads the curve from the GPU again (e.g. after another tool changed it).
 - **"Your GPU settings were changed"**: while the lab is open it checks every few seconds that the GPU still has the curve and
   memory offset the lab set. If not (another tuning tool, sleep, a driver restart), it says what is different and offers
-  **Apply again** and **Reset to stock**. It never applies by itself: if a game or the driver crashed just before, the
+  **Apply again** and **Reset to stock**. It never puts those back by itself: if a game or the driver crashed just before, the
   settings may be too high. It can't tell which program did it, and it can't see a clock limit another tool set.
+- **"At rest the driver shows this GPU's stock curve about N MHz too low"**: some GPUs (seen on an RTX 5070 Ti laptop) report a
+  lower stock curve after a rest than they run under load. Until 0.3.10 a curve applied at rest could then run about that much
+  too fast, and *stock + 300* was much less than it said. The lab now keeps the stock curve as read under full load (profile,
+  scan, or a game while the lab is open) and corrects the reading with it; before the first one it uses your profile. If an applied curve still runs
+  more than 60 MHz off under load while the lab is open, it writes the same clock and voltage once more with the right offsets and says so. It
+  never changes the clock or voltage you chose. After updating, **Continue scan** goes on from your results.
 - **GPU info…**: writes a report (GPU, driver, curve, the app's files; no personal data) and opens it. Attach it
   when you report a problem.
 - **Power limit** (only on cards that allow it, mostly desktops): percent of the card's default. Set it before

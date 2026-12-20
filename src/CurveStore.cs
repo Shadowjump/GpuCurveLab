@@ -87,6 +87,71 @@ namespace GpuLab
         }
     }
 
+    /// <summary>
+    /// stock-curve.txt: the stock clocks as the driver gave them while the GPU was under full load (profile, scan, a game). At
+    /// rest some GPUs report a curve ~200 MHz lower (Smart.ReadsLowBy). Everything that plans, shows or writes a curve
+    /// corrects the reading with this file.
+    /// </summary>
+    internal static class StockRef
+    {
+        public static string FilePath { get { return Path.Combine(LabPaths.Dir, "stock-curve.txt"); } }
+        private static Dictionary<int, int> _read; private static DateTime _stamp;
+
+        public static Dictionary<int, int> Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) { _read = null; _stamp = DateTime.MinValue; return null; }
+                DateTime t = File.GetLastWriteTimeUtc(FilePath);
+                if (t != _stamp)
+                {
+                    var d = new Dictionary<int, int>();
+                    foreach (string l in LabPaths.ReadLinesShared(FilePath) ?? new string[0])
+                    {
+                        string[] f = l.Split(' '); int slot, mhz;
+                        if (f.Length == 3 && Inv.TryInt(f[0], out slot) && Inv.TryInt(f[2], out mhz) && mhz > 0) d[slot] = mhz;
+                    }
+                    _read = d.Count > 0 ? d : null; _stamp = t;
+                }
+                return _read;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>Call only with a curve read under full load. Its offsets don't matter: the stock clocks are kept.</summary>
+        public static bool Save(List<CurvePoint> underLoad)
+        {
+            if (underLoad == null || underLoad.Count == 0) return false;
+            try { LabPaths.WriteAtomic(FilePath, "slot mV stockMHz\r\n" + string.Join("\r\n", underLoad.Select(p => p.Slot + " " + p.VoltageMv + " " + p.BaseMhz).ToArray()) + "\r\n"); return true; }
+            catch { return false; }
+        }
+
+        /// <summary>The profile's usual full-load point, 0 / 0 = not profiled.</summary>
+        public static void Usual(out int mv, out int mhz)
+        {
+            mv = mhz = 0;
+            try
+            {
+                foreach (string l in LabPaths.ReadLinesShared(Path.Combine(LabPaths.Dir, "profile.txt")) ?? new string[0])
+                { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out mv); Inv.TryInt(f[2], out mhz); } }
+            }
+            catch { }
+        }
+
+        /// <summary>The curve on the GPU now, a too low reading corrected. Null = not readable (NvCurve.LastError).</summary>
+        public static List<CurvePoint> Read() { int low; return Read(out low); }
+
+        /// <param name="lowBy">how many MHz too low the driver's own answer was, 0 = fine</param>
+        public static List<CurvePoint> Read(out int lowBy)
+        {
+            List<CurvePoint> c = NvCurve.Read();
+            int mv, mhz; Usual(out mv, out mhz);
+            Dictionary<int, int> loaded = Load();
+            lowBy = Smart.ReadsLowBy(c, loaded, mv, mhz);
+            return lowBy == 0 ? c : Smart.Lift(c, loaded, mv, mhz);
+        }
+    }
+
     /// <summary>The one way a flat curve is written: the Apply button and the startup reapply both go through here.</summary>
     internal static class CurveApply
     {
@@ -94,15 +159,7 @@ namespace GpuLab
         /// <summary>The scan plan with its proofs, rebuilt from profile.txt + the journal (read-only: no crash resolve).</summary>
         public static List<ScanPoint> LoadPlan(List<CurvePoint> stock)
         {
-            int typMv = 0, typMhz = 0;
-            try
-            {
-                string pf = Path.Combine(LabPaths.Dir, "profile.txt");
-                if (File.Exists(pf))
-                    foreach (string l in File.ReadAllLines(pf))
-                    { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out typMv); Inv.TryInt(f[2], out typMhz); } }
-            }
-            catch { }
+            int typMv, typMhz; StockRef.Usual(out typMv, out typMhz);
             List<ScanPoint> plan = Smart.PlanScan(stock, typMv, LabSettings.LoadRange());
             try { new Journal(LabPaths.Dir, false).Replay(plan, false); } catch { }
             return Smart.Visible(plan);
@@ -110,17 +167,19 @@ namespace GpuLab
 
         /// <summary>
         /// Flat curve c.Mhz from c.Mv up, built on the stock curve as it is right now (its clocks move ~20 MHz with
-        /// temperature), with the margin and the hand-lowered points it was applied with: Apply, the startup / wake
+        /// temperature; a resting GPU's too low reading is corrected, StockRef), with the margin and the hand-lowered points it was applied with: Apply, the startup / wake
         /// reapply and the put-back after a memory scan all build the same curve. Read back and checked. False = nothing
         /// applied, the curve is stock, 'problem' says why. 'plan' null = load it.
         /// </summary>
+        public static int LowBy;   // the last Write's stock reading was this many MHz too low and was corrected (0 = fine)
+
         public static bool Write(SavedCurve c, List<ScanPoint> plan, out string problem)
         {
             int mv = c.Mv, mhz = c.Mhz;
             problem = null;
             if (!NvCurve.ResetToStock()) { problem = "could not write the curve: " + NvCurve.LastError; return false; }
             Thread.Sleep(300);
-            List<CurvePoint> stock = NvCurve.Read();
+            List<CurvePoint> stock = StockRef.Read(out LowBy);
             if (stock == null || stock.Count == 0 || stock.Any(p => p.OffsetMhz != 0)) { problem = "could not read the stock curve back: " + NvCurve.LastError; return false; }
             if (plan == null) plan = LoadPlan(stock);
             CurvePoint anchor = Smart.Anchor(stock, mv);

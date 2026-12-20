@@ -919,6 +919,7 @@ namespace GpuLab
             _profWasRunning = profiling;
             MemoryTick();
             WatchOutside();
+            WatchStock(s);
             _tray.SetText(MemScanRunning ? string.Format("Memory scan: {0} · {1:F0} GB/s · {2} °C", _memScan.Step == "BASE" ? "stock" : _memScan.StepMhz.ToString("+0") + " MHz", _memScan.LiveGbps, s.TempC)
                         : scanning && _scan.Current != null ? string.Format("Scan: {0} MHz @ {1} mV · {2} °C", _scan.CurrentMhz, _scan.Current.VoltageMv, s.TempC)
                         : profiling ? string.Format("Profiling · {0} MHz · {1} °C", s.CoreMhz, s.TempC)
@@ -928,9 +929,12 @@ namespace GpuLab
         }
 
         // ---------------- curve ----------------
+        private int _lowBy;   // the driver's last answer was this many MHz too low (the GPU was resting); _curve is corrected
+        private string LowReadText { get { return "At rest the driver shows this GPU's stock curve about " + _lowBy + " MHz too low. The lab uses what it runs under load."; } }
+
         private void ReadCurve()
         {
-            _curve = NvCurve.Read();
+            _curve = StockRef.Read(out _lowBy);
             if (_curve == null || _curve.Count == 0) { _curve = null; _lblCurve.Text = "Could not read the curve: " + (NvCurve.LastError.Length > 0 ? NvCurve.LastError : "no editable points") + ". This GPU or driver may not expose it; nothing can be changed here."; return; }
             CurvePoint top = _curve.Last();
             NvCurve.CoreRange(out _rangeMin, out _rangeMax);
@@ -941,7 +945,7 @@ namespace GpuLab
             _lblCurve.Text = string.Format("{0} points, {1}–{2} mV, top {3} MHz. {4}{5}", _curve.Count, _curve[0].VoltageMv, top.VoltageMv, top.FreqMhz,
                 applied != null ? string.Format("Applied by the lab: {0} MHz @ {1} mV{2}{3}. ", applied.Mhz, applied.Mv, applied.Margin != Search.DefaultMarginMhz ? ", margin " + applied.Margin + " MHz" : "", applied.Lowered.Count > 0 ? ", " + applied.Lowered.Count + " point(s) lowered by hand" : "")
                 : edited > 0 ? edited + " points edited (curve is not stock, not by the lab). " : "Stock curve. ",
-                knee != null ? "Knee ≈ " + knee.VoltageMv + " mV / " + knee.BaseMhz + " MHz: above it, extra MHz cost much more voltage." : "");
+                _lowBy > 0 ? LowReadText : knee != null ? "Knee ≈ " + knee.VoltageMv + " mV / " + knee.BaseMhz + " MHz: above it, extra MHz cost much more voltage." : "");
         }
 
         /// <summary>The scan ceiling in force: the user's setting, capped by what the driver accepts.</summary>
@@ -1229,6 +1233,9 @@ namespace GpuLab
         private void FinishProfile()
         {
             Phase full = _phases.Last();
+            // Still under full load, at stock: what the stock curve really is (it can read lower at rest).
+            List<CurvePoint> loaded = full.Intensity >= 1 && full.Samples.Count > 0 && _load != null && !_load.Closed ? NvCurve.Read() : null;
+            if (loaded != null && loaded.All(p => p.OffsetMhz == 0)) StockRef.Save(loaded);
             _typicalMv = full.MedMv; _typicalMhz = full.MedMhz;
             string tuners = OtherTuners.Running();
             StopProfile(string.Format("Done. Usual full load: {0} MHz @ {1} mV.{2}", _typicalMhz, _typicalMv, tuners.Length > 0 ? " " + tuners + " is running: if it changes clocks, set it to stock and profile again." : ""));
@@ -1253,7 +1260,7 @@ namespace GpuLab
                 return;
             }
             if (!SaveProfile()) { _typicalMv = 0; _typicalMhz = 0; return; }
-            PrefillSafe();
+            ReadCurve(); PrefillSafe();
             RebuildPlan(); RefreshScanList();
             // "--profile --autoscan" (started on purpose with those words): carry on with the scan, no question asked.
             string[] args = Environment.GetCommandLineArgs();
@@ -1319,7 +1326,7 @@ namespace GpuLab
             ShowRange();
             Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
             Search.IdleMv = idle != null ? idle.MedMv : 0;
-            var full = Smart.PlanScan(_curve, _typicalMv, _range);
+            var full = Smart.PlanScan(Smart.Lift(_curve, null, _typicalMv, _typicalMhz), _typicalMv, _range);
             // A step still open in the journal is a crash only if nobody is scanning right now (a second lab window
             // shares the journal).
             string crash = _journal.Replay(full, !ScanLock.HeldElsewhere());

@@ -58,6 +58,8 @@ namespace GpuLab
                     line(string.Format("{0} points, {1}-{2} mV, top {3} MHz, edited points: {4}", c.Count, c[0].VoltageMv, c.Last().VoltageMv, c.Max(p => p.BaseMhz), c.Count(p => p.OffsetMhz != 0)));
                     line("driver core offset range: " + (rmin == 0 && rmax == 0 ? "unknown" : rmin + " .. +" + rmax + " MHz"));
                     line("perf decrease flags: " + NvCurve.PerfDecreaseText(NvCurve.PerfDecrease()));
+                    int um, uc; StockRef.Usual(out um, out uc); Dictionary<int, int> loaded = StockRef.Load(); int low = Smart.ReadsLowBy(c, loaded, um, uc);
+                    line("stock clocks below are as the driver gives them now: " + (low > 0 ? low + " MHz too low (the GPU is resting); the lab corrects that" : "fine") + ", read under load before: " + (loaded != null ? "yes" : "no"));
                     line("slot mV stockMHz offsetMHz");
                     foreach (CurvePoint p in c) line(p.Slot + " " + p.VoltageMv + " " + p.BaseMhz + " " + p.OffsetMhz);
                 }
