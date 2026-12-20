@@ -732,6 +732,43 @@ static class Sim {
             if (s2.ConfirmedMhz != 0 || s2.PassMhz != 0) Fail("mem SLOW after confirm: " + MemDump(s2));
         }
         {
+            // a confirm whose speed sags (issue 3): stock measured warm, one more confirm, then SLOW; never confirmed, always ends
+            if (!MemScan.Sagged(195.1, 170.5) || MemScan.Sagged(965.6, 965.4) || MemScan.Sagged(195, 188) || MemScan.Sagged(0, 100)) Fail("mem Sagged");
+            foreach (int sagFrom in new[] { 500, 300, 150, 9999 })   // offsets from here up sag every time; 9999: one sag only, by chance
+            {
+                string jp = Path.Combine(dir, "mem-journal.txt"); if (File.Exists(jp)) File.Delete(jp);
+                var j = new MemJournal(dir, false); var st = new MemState(); int steps = 0, confirms = 0; bool chance = sagFrom == 9999; var order = new List<string>();
+                Action<string, int, double> rec = (k, f, g) => { j.Write(k, f, g, ""); MemJournal.Apply(st, k, f, g); };
+                while (true)
+                {
+                    var n = MemScan.Next(st, 500); int f = n.Value; double g = 180 + f * 0.03;
+                    if (n.Key == "DONE") { rec("DONE", f, 0); break; }
+                    if (++steps > 60) { Fail("mem sag " + sagFrom + ": no end"); break; }
+                    order.Add(n.Key + f); rec(n.Key, f, 0);
+                    if (n.Key == "CONFIRM")
+                    {
+                        confirms++;
+                        if (chance || f >= sagFrom) { bool twice = st.SagMhz == f && st.SagTries > 0; chance = false; rec(twice ? "SLOW" : "SAG", f, g); if (!twice && (MemScan.Next(st, 500).Key != "REF" || MemScan.Next(st, 500).Value != 0)) Fail("mem sag: stock not measured next"); }
+                        else rec("CONFIRMED", f, g);
+                    }
+                    else rec(n.Key == "BASE" ? "BASE" : n.Key == "REF" ? "REFOK" : "PASS", f, n.Key == "REF" ? g * 0.97 : g);
+                    var rp = new MemState(); j.Replay(rp, false);
+                    if (MemDump(rp) != MemDump(st) || rp.SagMhz != st.SagMhz || rp.SagTries != st.SagTries || rp.SagRef != st.SagRef) Fail("mem sag replay differs");
+                    if (j.OpenStep() != null) Fail("mem sag: a step left open");
+                }
+                if (st.BaseGbps != 180) Fail("mem sag: the warm stock check replaced the reference");
+                if (st.ConfirmedMhz >= sagFrom || st.Best() >= sagFrom) Fail("mem sag " + sagFrom + " confirmed " + st.ConfirmedMhz);
+                if (sagFrom == 9999 && (st.ConfirmedMhz == 0 || confirms != 2)) Fail("mem sag by chance: " + st.ConfirmedMhz + " after " + confirms);
+                if (sagFrom == 500 && st.ConfirmedMhz < 400) Fail("mem sag 500: nothing confirmed under it, " + string.Join(" ", order.ToArray()));
+                File.Delete(jp);
+            }
+            // heat or another program: the scan stopped at the stock check; Continue measures stock anew and starts the count again
+            var s3 = new MemState();
+            foreach (var e in new[] { "BASE 0 180", "PASS 200 186", "CONFIRM 200 0", "SAG 200 186", "REF 0 0", "STOP 0 0" }) { string[] p = e.Split(' '); MemJournal.Apply(s3, p[0], int.Parse(p[1]), double.Parse(p[2])); }
+            if (s3.ConfirmedMhz != 0 || s3.Done) Fail("mem sag stop");
+            MemJournal.Apply(s3, "BASE", 0, 180); if (s3.SagMhz != 0 || s3.SagRef) Fail("mem sag kept over a new BASE");
+        }
+        {
             // audit F-15: invariant whole numbers
             int v;
             if (!Inv.TryInt("-1", out v) || v != -1 || Inv.TryInt("\u22121", out v)) Fail("Inv.TryInt");

@@ -84,13 +84,17 @@ namespace GpuLab
         /// slower, and whether it was the confirm run that did. SuspectMhz 0 = none.</summary>
         public int SuspectMhz, SuspectRef, SuspectTries; public double SuspectRefGbps; public bool SuspectConfirm;
         public void NoSuspect() { SuspectMhz = SuspectRef = SuspectTries = 0; SuspectRefGbps = 0; SuspectConfirm = false; }
+        /// <summary>A confirm run without errors whose speed sagged by its last minute (MemScan.Sagged): the offset, how many runs
+        /// in a row did that, and whether stock must be measured next, while the GPU is still as warm. 0 = none.</summary>
+        public int SagMhz, SagTries; public bool SagRef;
+        public void NoSag() { SagMhz = SagTries = 0; SagRef = false; }
         /// <summary>The user's maximum offset (0 = none): an earlier pass above it is not the best and is not confirmed. A
         /// setting, not a result: Clear leaves it.</summary>
         public int CapMhz;
 
         public void Clear()
         {
-            BaseGbps = MedianBase = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Watts.Clear(); SessionGbps.Clear(); Detail.Clear(); Pending = null; PendingMhz = 0; Done = false; NoSuspect();
+            BaseGbps = MedianBase = 0; PassMhz = FailMhz = SlowMhz = LimitMhz = ConfirmedMhz = 0; Gbps.Clear(); Result.Clear(); Watts.Clear(); SessionGbps.Clear(); Detail.Clear(); Pending = null; PendingMhz = 0; Done = false; NoSuspect(); NoSag();
         }
 
         /// <summary>The upper bound: nothing at or above it is worth testing.</summary>
@@ -139,6 +143,9 @@ namespace GpuLab
     ///   SLOW   no errors, but bandwidth 0.5 % under a lower offset's of the same session (SlowAgainst; TEST and
     ///          CONFIRM), and again each time both were measured once more, one right after the other (MAYBE, REF): the memory is
     ///          already repeating bad transfers (GDDR6X / GDDR7 error correction). Treated as the top: going higher only gets worse.
+    ///   SAG    a confirm without errors that was over 5 % slower in its last minute than in its first 30 s: stock is measured
+    ///          while the GPU is still warm (slower too = heat or another program, the scan stops and counts nothing), then the
+    ///          confirm runs once more; a second sag is SLOW. Never CONFIRMED.
     ///   LIMIT  the GPU never ran the memory at that clock (driver / power): a ceiling, not instability
     ///   PASS   no errors, ran the clock; its bandwidth is kept
     /// Coarse steps up to the first FAIL / SLOW, then halving down to 50 MHz, then the sweet spot (MemState.Best) gets a
@@ -160,6 +167,7 @@ namespace GpuLab
         /// <summary>The usual full-load core clock (0 = from the stock curve). The test pins the core a bit under it.</summary>
         public int CoreMaxMhz;
         private int _corePin, _baseCore;
+        private double _baseMedian;   // stock speed of this run as a median, to compare a sagging confirm's stock check with
         public event Action<string> Status;
         public event Action Changed;
 
@@ -246,6 +254,14 @@ namespace GpuLab
             return against <= 0 ? "PASS" : again && s.SuspectTries + 1 >= SlowReadings ? "SLOW" : "MAYBE";
         }
 
+        /// <summary>A confirm's speed held when its last minute is within 5 % of its first 30 s (medians). The two healthy cards
+        /// measured moved 0.02 % (5070 Ti laptop, another at +2800); the RTX 3050 laptop of issue 3 fell 12.6 % and was still
+        /// called confirmed, because the step's own speed is its 90th percentile, i.e. its good part.</summary>
+        public const double SagShare = 0.95;
+        public static bool Sagged(double early, double late) { return early > 0 && late > 0 && late < early * SagShare; }
+
+        private static double MedianOf(IEnumerable<double> v) { List<double> l = v.OrderBy(x => x).ToList(); return l.Count == 0 ? 0 : l[l.Count / 2]; }
+
         /// <summary>How long a step runs: BASE / CONFIRM fixed; a TEST of the open climb is short, one near the edge long, and so
         /// are the ones that settle whether a clock is slower.</summary>
         public static int SecondsFor(string kind, MemState s, int driverMax, int baseS, int coarseS, int stepS, int confirmS)
@@ -264,6 +280,7 @@ namespace GpuLab
             if (tune == null) tune = new MemTuning();
             int CoarseMhz = tune.CoarseMhz, FineMhz = tune.FineMhz;
             if (s.BaseGbps <= 0) return new KeyValuePair<string, int>("BASE", 0);
+            if (s.SagRef) return new KeyValuePair<string, int>("REF", 0);
             if (s.SuspectMhz > 0) return s.SuspectRefGbps <= 0 ? new KeyValuePair<string, int>("REF", s.SuspectRef) : new KeyValuePair<string, int>("TEST", s.SuspectMhz);
             int ceil, lo, hi;
             bool open = Open(s, driverMax, out ceil, out lo, out hi);
@@ -624,6 +641,14 @@ namespace GpuLab
                 }
                 return "FAIL";
             }
+            // Another tool set its own memory offset meanwhile: this step didn't test the clock it says. (Only after a step without
+            // errors: a driver reset also drops the offset, and that is a result.)
+            int liveOff, offMin, offMax, offBase;
+            if (!DryRun && NvCurve.MemOffset(out liveOff, out offMin, out offMax, out offBase) && Math.Abs(liveOff - mhz - _gap) > 1)
+            {
+                Record("STOP", mhz, 0, string.Format("the memory offset was changed from outside ({0:+0;-0;0} MHz, not {1:+0;-0;0}): not counted", liveOff, mhz + _gap));
+                return "RETRY";
+            }
             // The speed nine in ten passes don't beat. Other programs using the GPU (browser, desktop) only ever slow single passes
             // down, and moved the median by 1 % at the same clock; a memory repeating bad transfers slows all of them.
             double med = bw.Count == 0 ? 0 : bw.OrderBy(x => x).ElementAt(bw.Count * 9 / 10);
@@ -638,8 +663,15 @@ namespace GpuLab
                 SetGap(0);
                 return "AGAIN";
             }
-            if (kind == "BASE") { _baseCore = core; Record("BASE", 0, med, string.Format("{0} MHz core {1}{2}{3}", clk, core, w, did)); return "PASS"; }
+            if (kind == "BASE") { _baseCore = core; _baseMedian = MedianOf(bw); Record("BASE", 0, med, string.Format("{0} MHz core {1}{2}{3}", clk, core, w, did)); return "PASS"; }
             string ran1 = string.Format("{0} MHz core {1}{2}", clk, core, w);
+            bool sagRef; int sagAt; lock (State) { sagRef = State.SagRef; sagAt = State.SagMhz; }
+            if (kind == "REF" && sagRef && Sagged(_baseMedian, MedianOf(bw)))
+            {
+                Record("STOP", mhz, 0, string.Format(CultureInfo.InvariantCulture, "stock is slower now too ({0:F1} of {1:F1} GB/s): heat or another program, not the offset; nothing counted", MedianOf(bw), _baseMedian) + did);
+                Say(string.Format("The speed fell during the long run at {0:+0} MHz, but stock is slower now too: heat or another program, not the overclock. Stopped, nothing counted. Close other programs, let the GPU cool and press Continue.", sagAt));
+                return "ABORT";
+            }
             if (kind == "REF") { Record("REFOK", mhz, med, ran1 + did); return "PASS"; }
             // The core dropped under its pin (power / heat): the speed is not comparable with the other steps.
             if (!DryRun && _baseCore > 0 && core > 0 && core < _baseCore - 30)
@@ -653,6 +685,22 @@ namespace GpuLab
                 Record("LIMIT", mhz, med, string.Format("memory ran {0} MHz, not {1}", clk, _baseMhz + mhz) + did);
                 return "LIMIT";
             }
+            // Confirm: the speed of its first 30 s against its last minute. Before the other speed check: that one settles a doubt
+            // with one-minute tests, which would not show this.
+            string drift = "";
+            if (kind == "CONFIRM" && seconds >= 120)
+            {
+                double early = MedianOf(bw.Where((x, i) => bwAt[i] < 30)), late = MedianOf(bw.Where((x, i) => bwAt[i] >= seconds - 60));
+                if (early > 0 && late > 0) drift = string.Format(CultureInfo.InvariantCulture, " early={0:F1} late={1:F1}", early, late);
+                if (Sagged(early, late))
+                {
+                    bool twice; lock (State) twice = State.SagMhz == mhz && State.SagTries > 0;
+                    string fell = string.Format(CultureInfo.InvariantCulture, "speed fell from {0:F1} to {1:F1} GB/s by the last minute", early, late);
+                    if (twice) { Record("SLOW", mhz, med, fell + ", twice, while stock held its speed" + w + drift + did); return "SLOW"; }
+                    Record("SAG", mhz, med, fell + ": stock is measured, then the confirm runs again" + w + drift + did);
+                    return "SAG";
+                }
+            }
             double bestBelow; string verdict; bool confirmAgain;
             lock (State) { verdict = SpeedVerdict(State, mhz, med, out bestBelow); confirmAgain = State.SuspectMhz == mhz && State.SuspectConfirm; }
             if (verdict == "MAYBE")
@@ -665,16 +713,6 @@ namespace GpuLab
             {
                 Record("SLOW", mhz, med, string.Format(CultureInfo.InvariantCulture, "{0:F1} GB/s, below the {1:F1} GB/s of a lower clock, " + SlowReadings + " times in a row{2}{3}", med, bestBelow, w, did));
                 return "SLOW";
-            }
-            // Confirm: the speed of the first 30 s and of the last minute, written down only (no verdict yet: whether it
-            // sags as the memory warms, and by how much, has not been measured on real cards). Read by nothing.
-            string drift = "";
-            if (kind == "CONFIRM" && seconds >= 120)
-            {
-                var early = bw.Where((x, i) => bwAt[i] < 30).OrderBy(x => x).ToList();
-                var late = bw.Where((x, i) => bwAt[i] >= seconds - 60).OrderBy(x => x).ToList();
-                if (early.Count > 0 && late.Count > 0)
-                    drift = string.Format(CultureInfo.InvariantCulture, " early={0:F1} late={1:F1}", early[early.Count / 2], late[late.Count / 2]);
             }
             // The confirm run itself had no errors; only its speed was in doubt, and that is settled: it stands, with its own line.
             if (confirmAgain && _confirmNote != null) Record("CONFIRMED", mhz, med, _confirmNote);
@@ -765,7 +803,7 @@ namespace GpuLab
             switch (kind)
             {
                 case "RESET": s.Clear(); return;
-                case "BASE": if (gbps > 0) { s.BaseGbps = gbps; s.Pending = null; s.SessionGbps.Clear(); s.NoSuspect(); } else { s.Pending = kind; s.PendingMhz = 0; } return;
+                case "BASE": if (gbps > 0) { s.BaseGbps = gbps; s.Pending = null; s.SessionGbps.Clear(); s.NoSuspect(); s.NoSag(); } else { s.Pending = kind; s.PendingMhz = 0; } return;
                 case "TEST": case "CONFIRM": case "REF": s.Pending = kind; s.PendingMhz = mhz; return;
                 case "STOP": s.Pending = null; return;
                 case "MAYBE":
@@ -776,7 +814,15 @@ namespace GpuLab
                         foreach (KeyValuePair<int, double> kv in s.SessionGbps) if (kv.Key < mhz && kv.Value > top) { top = kv.Value; s.SuspectRef = kv.Key; }
                     }
                     s.SuspectTries++; s.SuspectRefGbps = 0; s.Pending = null; return;
+                case "SAG":
+                    s.Pending = null; s.NoSuspect();
+                    if (s.SagMhz != mhz) { s.NoSag(); s.SagMhz = mhz; }
+                    s.SagTries++; s.SagRef = true;
+                    if (s.ConfirmedMhz == mhz) s.ConfirmedMhz = 0;
+                    s.Done = false;
+                    return;
                 case "REFOK":
+                    if (s.SagRef && mhz == 0) { s.SagRef = false; s.Pending = null; return; }   // stock held its speed; the first, cooler reading stays the reference
                     // the newer, longer reading replaces the one that made the other clock look slower
                     s.Pending = null; s.SuspectRefGbps = gbps;
                     if (mhz == 0) s.BaseGbps = gbps; else { s.Gbps[mhz] = gbps; s.SessionGbps[mhz] = gbps; }
@@ -786,10 +832,10 @@ namespace GpuLab
                     s.Pending = null; if (mhz == s.SuspectMhz) s.NoSuspect();
                     if (mhz > s.PassMhz) s.PassMhz = mhz;
                     s.Gbps[mhz] = gbps; s.SessionGbps[mhz] = gbps; s.Result[mhz] = "pass";
-                    if (kind == "CONFIRMED") s.ConfirmedMhz = mhz;
+                    if (kind == "CONFIRMED") { s.ConfirmedMhz = mhz; s.NoSag(); }
                     return;
                 case "FAIL":
-                    s.Pending = null; s.NoSuspect();
+                    s.Pending = null; s.NoSuspect(); s.NoSag();
                     if (s.FailMhz == 0 || mhz < s.FailMhz) s.FailMhz = mhz;
                     s.Result[mhz] = "errors"; s.Gbps.Remove(mhz); s.SessionGbps.Remove(mhz);
                     if (s.PassMhz >= mhz) s.PassMhz = s.Result.Where(kv => kv.Key < mhz && kv.Value == "pass").Select(kv => kv.Key).DefaultIfEmpty(0).Max();
@@ -797,13 +843,13 @@ namespace GpuLab
                     s.Done = false;
                     return;
                 case "SLOW":
-                    s.Pending = null; s.NoSuspect();
+                    s.Pending = null; s.NoSuspect(); s.NoSag();
                     if (s.SlowMhz == 0 || mhz < s.SlowMhz) s.SlowMhz = mhz;
                     s.Result[mhz] = "slower"; s.Gbps[mhz] = gbps; s.SessionGbps[mhz] = gbps;
                     Unpass(s, mhz);
                     return;
                 case "LIMIT":
-                    s.Pending = null; s.NoSuspect();
+                    s.Pending = null; s.NoSuspect(); s.NoSag();
                     if (s.LimitMhz == 0 || mhz < s.LimitMhz) s.LimitMhz = mhz;
                     s.Result[mhz] = "not reached"; s.Gbps.Remove(mhz); s.SessionGbps.Remove(mhz);
                     Unpass(s, mhz);
