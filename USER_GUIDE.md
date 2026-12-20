@@ -49,8 +49,10 @@ The rest of this section describes the **Advanced** view.
 
 ### Top row: live readings
 **Core** clock, **Voltage**, **Temp**, **Power** (now / limit), **Load**, **Memory** clock and **Limited by**: what
-holds the GPU back right now (power limit, temperature, voltage, or *idle* with the power state, e.g. P0 = full
-speed, P8 = idle).
+holds the GPU back right now (power limit, temperature, voltage, or *not fully busy*) with the power state, e.g. P0 =
+full speed, P8 = idle. *Not fully busy* in a game means the GPU waits between frames (an FPS cap, V-Sync, Reflex, or
+the CPU holding the game back), so it lowers its own clock and voltage to save power, even while Load shows close to
+100 %. That is normal, not the curve: the curve's clock is reached only when the game needs the whole GPU.
 
 **Memory** adds the video memory's temperature (memory junction, the same reading HWiNFO shows) on cards that report
 it: RTX 50 series and GDDR6X cards (RTX 3080 / 3090 / 40 series). It turns amber at 90 °C and red at 100 °C; the memory

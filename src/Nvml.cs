@@ -326,7 +326,7 @@ namespace GpuLab
         {
             if (r == 0) return "none";
             var parts = new System.Collections.Generic.List<string>();
-            if ((r & 0x1) != 0) parts.Add("idle");
+            if ((r & 0x1) != 0) parts.Add("not fully busy");   // NVML "GPU idle": also set in games that leave gaps between frames (FPS cap, V-Sync, CPU), even at 98 % load
             if ((r & 0x4) != 0) parts.Add("power limit");
             if ((r & 0x8) != 0) parts.Add("HW slowdown");
             if ((r & 0x20) != 0) parts.Add("thermal (SW)");
