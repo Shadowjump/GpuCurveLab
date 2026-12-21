@@ -443,6 +443,23 @@ static class Sim {
                                        new double[] { 1815, 1792, 0, 7.5, 1, 0 }, new double[] { 1815, 1807, 3, 20, 0, 0 }, new double[] { 1815, 1807, 3, 20, 1, 1 },
                                        new double[] { 1815, 1807, 7.5, 7.5, 1, 0 }, new double[] { 2595, 2475, 0, 0, 1, 0 } })
             if (Search.ColdPassed((int)c[0], (int)c[1], c[2], c[3], c[4] > 0) != (c[5] > 0)) Fail("cold7: " + string.Join("/", c));
+        // test load share: {W with no heavy load, W more at the most, power limit, clock noise MHz, start C, least share, most share, least median W}
+        // the clock falls 8 MHz per W over the limit, one bin (15) with the heavy load; f = 2000, 1980 counts as 20 under
+        foreach (double[] c in new[] { new double[] { 70, 45, 140, 0, 60, 1, 1, 112 }, new double[] { 70, 45, 140, 8, 60, 0.6, 1, 95 }, new double[] { 110, 60, 140, 0, 60, 0.2, 0.8, 125 },
+                                       new double[] { 139, 60, 140, 0, 60, 0, 0.1, 135 }, new double[] { 70, 45, 0, 0, 60, 1, 1, 112 }, new double[] { 70, 45, 140, 0, 86, 0, 0.1, 69 } })
+        {
+            var lf = new LoadFill(); lf.NewStep(1970); var rnd = new Random(5); var fs = new List<double>(); var ws = new List<double>(); var ms = new List<int>();
+            for (int i = 0; i < 240; i++)
+            {
+                double w = c[0] + c[1] * lf.Fill, over = c[2] > 0 ? Math.Max(0, w - c[2]) : 0;
+                var s = new Sample { PowerW = w - over, PowerLimitW = c[2], TempC = (int)c[4], CoreMhz = (int)(1995 - 15 * lf.Fill - 8 * over + (rnd.NextDouble() * 2 - 1) * c[3]) };
+                if (i >= 40) { fs.Add(lf.Fill); ws.Add(s.PowerW); ms.Add(s.CoreMhz); }
+                lf.Tick(s, 87);
+            }
+            double mf = Profile.MedianD(fs), mw = Profile.MedianD(ws);
+            if (mf < c[5] - 0.001 || mf > c[6] + 0.001 || mw < c[7] || Profile.Median(ms) < 1970) Fail("loadfill " + string.Join("/", c) + ": share " + mf + ", " + mw + " W, " + Profile.Median(ms) + " MHz");
+            for (double x = 0; x <= 1; x += 0.05) { typeof(LoadFill).GetProperty("Fill").SetValue(lf, x, null); if (Math.Max(lf.Donut, lf.CheckDuty) < 0.999 || lf.CheckDuty < LoadFill.CheckShare - 0.001) Fail("loadfill: a gap or no check at " + x); }
+        }
         // cool-down goal: coolest seen lately + 2, or profile idle + 1 if cooler; floor 40, cap resume; neither = 50
         foreach (int[] c in new[] { new[] { 46, 0, 65, 47 }, new[] { 46, 40, 65, 42 }, new[] { 0, 40, 65, 42 }, new[] { 46, 50, 65, 47 },
                                     new[] { 55, 40, 65, 42 }, new[] { 0, 0, 65, 50 }, new[] { 36, 0, 65, 40 }, new[] { 70, 0, 65, 65 }, new[] { 0, 0, 45, 45 } })

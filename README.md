@@ -70,7 +70,8 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
    Everything after is planned around these measured numbers, not guesses.
 2. **Auto-tuner.** For every voltage from 200 mV below your full-load voltage up to it (or the range you set), it raises the clock one step
    at a time and runs a CUDA load whose results are checked bit for bit, plus a 3D load. One wrong bit is a failure,
-   so it catches instability before it turns into a game crash. The best clock at each voltage is then confirmed
+   so it catches instability before it turns into a game crash. The load is turned up at every step until just before
+   the power limit, the temperature or the clock gives way, so a voltage is proven at the current a heavy game draws there. The best clock at each voltage is then confirmed
    with a 2-minute run.
 3. **Cold check.** A hot GPU runs a clock step or two under its curve, so a hot test can pass at a little less than
    it asked for (in one scan it asked for 2970 MHz and ran 2940). A game started on a cool GPU runs the full clock.

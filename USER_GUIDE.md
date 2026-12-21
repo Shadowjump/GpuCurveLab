@@ -224,6 +224,11 @@ row.
 
 - A window with a moving pattern opens: that's the test load. **Closing it stops the scan.**
 - Fans get loud. That's expected.
+- **The load adjusts itself.** At each step the 3D load is turned up as long as the GPU still runs the clock under test, and
+  turned down when the power limit, the temperature or the clock says stop. So every voltage is tested about as hard as it can
+  be there. Up to 0.3.11.1 the scan used a much lighter load on laptops (70 W instead of 112 W at the same voltage on an RTX
+  5070 Ti laptop), so a result could pass the scan and still crash in a heavy game. **Laptop results from those versions: press
+  *Start over* and scan again.**
 - **Short black screen** (a few seconds): the NVIDIA driver restarted because a clock was too high. The app notices,
   marks that clock unstable and carries on by itself.
 - **Frozen PC:** hold the power button, start Windows, open the app, press **Continue scan**. The step that was

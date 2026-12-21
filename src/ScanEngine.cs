@@ -51,6 +51,7 @@ namespace GpuLab
         private List<CurvePoint> _stock;
         private CudaLoad _cuda;
         private GlLoad _gl;
+        private readonly LoadFill _fill = new LoadFill();   // heavy share of the test load (see LoadFill)
         private Nvml _nvml;
         private Thread _thread;
         private volatile bool _stop, _running;
@@ -375,9 +376,9 @@ namespace GpuLab
 
             Interlocked.Exchange(ref _cuda.Mismatches, 0);
             if (!_cuda.Running) _cuda.Start();
-            SetLoad(1.0);
+            _fill.NewStep(f - ReachToleranceMhz); SetLoad(1.0);
 
-            var volts = new List<int>(); var clocks = new List<int>(); var loads = new List<int>();
+            var volts = new List<int>(); var clocks = new List<int>(); var loads = new List<int>(); var watts = new List<double>(); var fills = new List<double>();
             bool pulse = kind == "CONFIRM" && seconds >= 60;   // confirm run: 7 s full / 3 s light, so load steps are tested too
             long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
             DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
@@ -392,11 +393,18 @@ namespace GpuLab
                 DateTime now = Mono.Now;
                 double t = (now - start).TotalSeconds;
                 bool settled = t > 4;
-                if (pulse) { double ph = t % 10; SetLoad(ph < 7 ? 1.0 : 0.35); settled = t > 4 && ph >= 1.5 && ph < 7; }
+                bool fullNow = true;
+                if (pulse) { double ph = t % 10; fullNow = ph < 7; SetLoad(fullNow ? 1.0 : 0.35); settled = t > 4 && ph >= 1.5 && ph < 7; }
 
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
                 _stepMaxC = Math.Max(_stepMaxC, s.TempC);
-                if (settled) { if (s.VoltageMv > 0) volts.Add(s.VoltageMv); if (s.CoreMhz > 0) clocks.Add(s.CoreMhz); if (s.LoadPct >= 0) loads.Add(s.LoadPct); reasons |= s.Reasons; }
+                if (settled)
+                {
+                    if (s.VoltageMv > 0) volts.Add(s.VoltageMv); if (s.CoreMhz > 0) clocks.Add(s.CoreMhz); if (s.LoadPct >= 0) loads.Add(s.LoadPct); reasons |= s.Reasons;
+                    if (s.PowerW > 0) watts.Add(s.PowerW); fills.Add(_fill.Fill);
+                }
+                // as much heavy load as this voltage meets at this clock (the light 3 s of a confirm's pulse don't judge it)
+                if (fullNow && !(pulse && t % 10 < 1.5) && !DryRun && _fill.Tick(s, PauseAtC)) SetLoad(1.0);
 
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
@@ -439,6 +447,8 @@ namespace GpuLab
             if (capped && !DryRun && clocks.Count >= 4 && liveMhz > f + ReachToleranceMhz)
             { why = string.Format("the GPU clock cap did not hold (ran {0} MHz, cap {1} MHz)", liveMhz, f); return Outcome.Abort; }
             why = string.Format("live {0} mV {1} MHz {2}%", liveMv, liveMhz, load);
+            // the load the step ran (after the parts the journal reads): watts and the heavy share, for the reports
+            if (watts.Count > 0) why += string.Format(System.Globalization.CultureInfo.InvariantCulture, " {0:F0} W heavy {1:F0}%", Profile.MedianD(watts), 100 * Profile.MedianD(fills));
             if (DryRun)
             {
                 // Simulated limits so the whole search / confirm / journal path runs: stable up to stock +100, not
@@ -602,6 +612,7 @@ namespace GpuLab
             }
             Interlocked.Exchange(ref _cuda.Mismatches, 0);
             if (!_cuda.Running) _cuda.Start();
+            _fill.Reset();   // light half first, then the heavy share climbs as in a test step
             int seconds = DryRun ? 3 : ColdBurstSeconds;
             long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
             DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
@@ -622,6 +633,7 @@ namespace GpuLab
                 if (voltOk && s.CoreMhz >= f - Search.ColdReachMhz) held += 0.5;   // one sample per 500 ms tick
                 if (voltOk && s.CoreMhz >= need - Search.ColdReachMhz) heldHot += 0.5;
                 if (t > 2) { (t < ColdLightSeconds ? light : heavy).Add(s); reasons |= s.Reasons; }
+                if (t >= ColdLightSeconds + 1 && !DryRun && _fill.Tick(s, PauseAtC)) SetLoad(1.0);
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
                 if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
@@ -704,10 +716,6 @@ namespace GpuLab
         }
 
         // ----- loads -----
-        // The donut draws far more power than the CUDA check and the two take turns on the GPU: the check gets a small share
-        // (one ~25 ms run per 100 ms), or the scan would test at much less power than the profile / a heavy game.
-        internal const double CheckShare = 0.2;
-
         private bool LoadsGone() { return _cuda == null || _gl == null || _gl.Closed || _gl.Error != null || _cuda.LastCudaError != null; }
 
         /// <summary>
@@ -748,10 +756,11 @@ namespace GpuLab
             return _stop || (Interlocked.Read(ref _cuda.Launches) != launches && _gl.Frames != frames);
         }
 
+        /// <summary>level 0..1 (0 = paused, 0.35 = light); how the two loads share a full load: LoadFill.</summary>
         private void SetLoad(double level)
         {
-            if (_cuda != null) { _cuda.Duty = level * CheckShare; _cuda.Paused = level <= 0; }
-            if (_gl != null) _gl.Intensity = level;
+            if (_cuda != null) { _cuda.Duty = level * _fill.CheckDuty; _cuda.Paused = level <= 0; }
+            if (_gl != null) _gl.Intensity = level * _fill.Donut;
         }
 
         /// <summary>Starts CUDA (reference taken now: the curve must be stock) and the 3D window. Null = ok, else why not.</summary>
@@ -765,7 +774,7 @@ namespace GpuLab
                 var c = new CudaLoad();
                 if (!c.Open() || !c.Prepare()) { err = "the CUDA load would not start (" + (c.Error ?? c.LastCudaError) + ")."; c.Dispose(); continue; }
                 c.Duty = 1.0; _cuda = c;
-                var g = new GlLoad("Auto-tuner load · closing this window stops the scan"); _gl = g;
+                var g = new GlLoad("Auto-tuner load · closing this window stops the scan", true); _gl = g;   // the heavy load, laptops too
                 if (g.Error != null || g.Closed) { err = "the 3D load would not start (" + (g.Error ?? "window closed") + ")."; CloseLoads(); continue; }
                 if (!g.OnNvidia)
                 {
@@ -786,6 +795,7 @@ namespace GpuLab
         /// </summary>
         private string WarmUp()
         {
+            _fill.Reset();   // the light load: the warm-up and the stock reading look for the GPU's usual clocks, not a power limit
             _cuda.Start(); SetLoad(1.0);
             // Under full load the GPU sits at its usual voltage: a range above it must not raise the goal to a clock it never
             // runs, one far below it must not lower it to a clock it always runs.

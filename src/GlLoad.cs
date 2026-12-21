@@ -326,13 +326,15 @@ void main() {
         private volatile bool _closed, _closing;
         private volatile string _startError;
 
-        public GlLoad(string title)
+        /// <summary>heavy: the donut even on a laptop (the scan's test load, run at a LoadFill share), else the profile's
+        /// load (flat on laptops, see UseFlat).</summary>
+        public GlLoad(string title, bool heavy = false)
         {
             _thread = new System.Threading.Thread(delegate()
             {
                 try
                 {
-                    Form f = UseFlat ? (Form)new FlatLoadForm() : new GlLoadForm();
+                    Form f = UseFlat && !heavy ? (Form)new FlatLoadForm() : new GlLoadForm();
                     f.Text = title;
                     // Close() before the window was up (the 15 s wait ran out) finds no handle to post to: close it here, or
                     // a forgotten load window keeps the GPU at full load next to the new one (audit F-13).
@@ -360,7 +362,7 @@ void main() {
 
         private static int _flat = -1;
         /// <summary>
-        /// Laptop GPUs ("... Laptop GPU") get the flat load, desktop cards the donut. The donut draws so much power per MHz
+        /// The PROFILE's load (scans: always the donut, see LoadFill): laptop GPUs ("... Laptop GPU") get the flat load, desktop cards the donut. The donut draws so much power per MHz
         /// that a laptop GPU sits at its power limit far down the curve (5070 Ti laptop: 2070 MHz @ 795 mV vs 2737 MHz
         /// @ 1015 mV with the flat load, both 140 W), so profile and scan would miss the clocks games actually run.
         /// </summary>

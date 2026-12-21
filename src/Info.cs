@@ -67,7 +67,8 @@ namespace GpuLab
             catch (Exception ex) { line("EXCEPTION " + ex.Message); }
             line("");
             line("[Lab files] " + LabPaths.Dir);
-            line("test load: " + (GlLoad.UseFlat ? "flat shader (laptop GPU), " + FlatLoadForm.StoredPasses + " pass(es) per frame" : "furry donut"));
+            line("scan load: heavy 3D load + checked CUDA load, as much as the clock under test holds");
+            line("profile load: " + (GlLoad.UseFlat ? "flat shader (laptop GPU), " + FlatLoadForm.StoredPasses + " pass(es) per frame" : "furry donut"));
             line("scan tries up to: stock +" + LabSettings.LoadMaxAboveStockMhz() + " MHz");
             // what a scan started now would use; what earlier runs used is in their journals' OPTIONS lines
             ScanRange r = LabSettings.LoadRange();

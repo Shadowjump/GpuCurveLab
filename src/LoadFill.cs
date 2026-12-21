@@ -1,0 +1,67 @@
+using System;
+
+namespace GpuLab
+{
+    /// <summary>
+    /// How much of the heavy 3D load a test step runs. A voltage is only proven at a clock if it holds there under the
+    /// heaviest load the GPU can meet AT that point: a heavier one lowers the clock (power limit, heat), and the GPU is then
+    /// at another point of the curve. So during a step the heavy share climbs while the clock under test holds and the power
+    /// stays under the limit, and backs off when the clock slips or the GPU nears its pause temperature.
+    /// Measured on a 5070 Ti laptop at 2000 MHz / ~790 mV: the scan load up to 0.3.11 on laptops (CUDA check + the light flat
+    /// load) drew 68 W, donut + check 115 W, the donut alone 132 W. So laptops were proven at about half the current a heavy
+    /// game can draw at the same voltage (an RTX 3070 Ti laptop: 92 of 140 W at 762 mV, and that pick crashed in games).
+    /// </summary>
+    internal sealed class LoadFill
+    {
+        public const double Up = 0.1, Down = 0.15;
+        /// <summary>The clock has slipped when it is more than this under the best clock of the step. Judged against the
+        /// step's own best: some GPUs always run 15-40 MHz under the clock asked for. A heavier load alone costs one bin.</summary>
+        public const int SlipMhz = 25;
+        /// <summary>Power counts as at the limit from this share of it.</summary>
+        public const double FullShare = 0.96;
+        /// <summary>This close to the scan's pause temperature: no more climbing / back off.</summary>
+        public const int WarmMarginC = 4, HotMarginC = 2;
+        /// <summary>The check's share at the heaviest load (one ~25 ms run per 100 ms): it draws less than the donut and the
+        /// two take turns on the GPU.</summary>
+        public const double CheckShare = 0.2;
+        /// <summary>Share of Fill in which the donut grows; the rest of the way the check shrinks.</summary>
+        private const double DonutPart = 0.7;
+
+        /// <summary>0 = the check alone (about the old laptop load's power), 1 = the donut flat out next to a small check.</summary>
+        public double Fill { get; private set; }
+
+        /// <summary>One of the two loads always runs flat out. With both part-time the GPU idled for moments, its clock
+        /// sagged 20-90 MHz at half the power limit, and that looked like too much load (measured, 5070 Ti laptop). The two
+        /// take turns on the GPU, so the current also steps up and down many times a second, as between a game's frames.</summary>
+        public double Donut { get { return Math.Max(0.05, Math.Min(1.0, Fill / DonutPart)); } }   // never 0: its frames must keep counting
+        public double CheckDuty { get { return Fill <= DonutPart ? 1.0 : 1.0 - (1.0 - CheckShare) * (Fill - DonutPart) / (1.0 - DonutPart); } }
+
+        private int _wait, _best, _prev, _floor;
+
+        /// <summary>A new step starts a little under where the last one settled (it usually asks for more clock). floorMhz:
+        /// the lowest clock that still counts as reaching the clock under test (0 = none).</summary>
+        public void NewStep(int floorMhz) { Fill = Math.Max(0, Fill - Up); _wait = 3; _best = _prev = 0; _floor = floorMhz; }
+
+        /// <summary>Back to the light load (warm-up, stock reading, cool-down).</summary>
+        public void Reset() { Fill = 0; _wait = _best = _prev = _floor = 0; }
+
+        /// <summary>One reading at full load (every 500 ms). True = Fill changed.</summary>
+        public bool Tick(Sample s, int pauseAtC)
+        {
+            if (s == null || s.CoreMhz <= 0) return false;
+            // two readings in a row: one odd reading neither sets the step's best nor counts as a slip
+            int low = _prev > 0 ? Math.Min(_prev, s.CoreMhz) : 0, high = Math.Max(_prev, s.CoreMhz); _prev = s.CoreMhz;
+            if (low > _best) _best = low;
+            bool slip = _best > 0 && (high < _best - SlipMhz || _best >= _floor && high < _floor);
+            bool hot = pauseAtC > 0 && s.TempC >= pauseAtC - HotMarginC;
+            if (_wait > 0) { _wait--; return false; }   // the last change must show first (the power reading is a ~1 s average)
+            double was = Fill;
+            if (slip || hot) { Fill = Math.Max(0, Fill - Down); _wait = 4; return Fill != was; }
+            bool full = s.PowerLimitW > 0 && s.PowerW >= s.PowerLimitW * FullShare;
+            bool warm = pauseAtC > 0 && s.TempC >= pauseAtC - WarmMarginC;
+            if (full || warm) return false;
+            Fill = Math.Min(1, Fill + Up); _wait = 1;
+            return Fill != was;
+        }
+    }
+}
