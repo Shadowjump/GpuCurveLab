@@ -410,7 +410,7 @@ namespace GpuLab
     /// (power / heat limited) but at a lower voltage, so the same performance costs less power (cooler, quieter, and
     /// under a power limit it then clocks higher). So the scan tests voltages from 200 mV (or the range the user set) below the usual full-load
     /// voltage up to it, finds the highest stable clock at each, and recommends:
-    ///  - "Same speed, less power": the lowest voltage whose stable clock reaches the usual full-load clock.
+    ///  - "Same speed, less power": the lowest voltage whose stable clock reaches the usual full-load clock + the margin.
     ///  - "Best efficiency": the tested point with the most MHz per mV (the knee of the stable curve).
     /// </summary>
     internal static class Smart
@@ -541,16 +541,15 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// Your usual clock at the lowest voltage whose confirmed clock is at least that. No extra margin: the clock is the
-        /// usual one, already at or under what that voltage passed (seen in testing: 885 mV passed 2730, usual 2722, and the
-        /// margin had pushed the pick up to 935 mV). Only a safety margin set ABOVE the default one asks for more: the
-        /// voltage must have passed the usual clock plus the extra (margin 30 → usual + 15).
+        /// Your usual clock at the lowest voltage that passed it plus the safety margin, like the other two picks. Null = no
+        /// voltage did. Up to 0.3.11.1 the default margin asked for nothing extra (it can cost voltage: 885 mV passed 2730,
+        /// usual 2722, and the pick went to 935 mV), so a pick could sit exactly at its proven clock: 1650 @ 737 mV on an
+        /// RTX 3070 Ti laptop, where 1665 failed. Owner's choice 2026-12-22: the margin always counts.
         /// </summary>
         public static Pick SameSpeed(List<ScanPoint> pts, int typicalMhz, int marginMhz)
         {
             if (typicalMhz <= 0) return null;   // "same speed" means nothing before the GPU was profiled
-            int extra = Math.Max(0, marginMhz - Search.DefaultMarginMhz);
-            Pick c = Candidates(pts, 0).FirstOrDefault(p => p.ProvenMhz >= typicalMhz + extra);
+            Pick c = Candidates(pts, marginMhz).FirstOrDefault(p => p.Mhz >= typicalMhz);
             return c == null ? null : new Pick { Mv = c.Mv, Mhz = typicalMhz, ProvenMhz = c.ProvenMhz };
         }
 

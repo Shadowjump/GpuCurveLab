@@ -80,7 +80,8 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
    curve even when cool, at least as fast as the 2-minute run really was; a result that fails is searched again
    lower.
 4. **Three curves to choose from**, each with its own Apply button:
-   - **Same speed, less power:** your usual full-load clock at the lowest voltage that held it. The safe default.
+   - **Same speed, less power:** your usual full-load clock at the lowest voltage that passed it with the safety
+     margin to spare. The safe default.
    - **Best efficiency:** the most MHz per mV among the proven results (the knee of the curve), which in practice is
      close to the most clock per watt.
    - **Max OC** (*Most performance* in the Simple view): the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage

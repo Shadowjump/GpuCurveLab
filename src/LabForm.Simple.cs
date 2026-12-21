@@ -570,7 +570,7 @@ namespace GpuLab
                     o.Pick = p;
                     o.Active = IsApplied(p, on);   // same point, margin and hand-lowered points: Apply would change nothing
                     o.Value.Text = p == null ? "—" : p.Mhz + " MHz @ " + p.Mv + " mV";
-                    o.Sub.Text = p == null ? "No result for this yet." : OptionGain(p);
+                    o.Sub.Text = p != null ? OptionGain(p) : i == 0 && picks[1] != null && _typicalMhz > 0 ? "No voltage passed your usual clock\nplus the safety margin." : "No result for this yet.";
                     o.Go.Text = o.Active ? "✓ Active" : "Apply";
                     o.Go.Enabled = p != null && !LabBusy && _blocked == null;
                     o.Go.BackColor = o.Active ? Color.FromArgb(30, 120, 56) : i == 0 ? Accent : Line;

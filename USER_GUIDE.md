@@ -169,7 +169,9 @@ The **table** has one row per tested voltage:
 efficiency.
 
 The three **Apply** buttons under the results apply a ready-made curve (you confirm first):
-- **same speed**: your usual full-load clock at the lowest voltage that held it. Best default for laptops.
+- **same speed**: your usual full-load clock at the lowest voltage that passed it with the safety margin to spare (15 MHz by
+  default). Best default for laptops. Up to 0.3.11.1 the default margin didn't count here, so this pick may now be a step
+  higher in voltage; the curve you already applied doesn't change by itself.
 - **best efficiency**: the most MHz per mV among the proven results (the knee), close to the most clock per watt.
 - **max OC** (*Most performance* in the Simple view): the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage that
   ran within one bin of it.

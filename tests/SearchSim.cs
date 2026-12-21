@@ -337,14 +337,15 @@ static class Sim {
             }
         }
         if (Search.ClampMargin(0) != 15 || Search.ClampMargin(20) != 15 || Search.ClampMargin(23) != 30 || Search.ClampMargin(999) != Search.MaxMarginMhz) Fail("margin clamp");
-        // SameSpeed: the default margin keeps the old pick, a bigger one asks the voltage for more
+        // SameSpeed: the voltage must have passed the usual clock plus the whole margin
         {
             var sp = new List<ScanPoint> { new ScanPoint { VoltageMv = 885, Slot = 1 }, new ScanPoint { VoltageMv = 910, Slot = 2 } };
             sp[0].Proofs.Add(new Proof { Mv = 885, Mhz = 2730 }); sp[1].Proofs.Add(new Proof { Mv = 910, Mhz = 2760 });
             Smart.Pick s15 = Smart.SameSpeed(sp, 2722, 15), s30 = Smart.SameSpeed(sp, 2722, 30), s60 = Smart.SameSpeed(sp, 2722, 60);
-            if (s15 == null || s15.Mv != 885) Fail("same speed m15: " + (s15 == null ? "none" : s15.Mv.ToString()));
+            if (s15 == null || s15.Mv != 910 || s15.Mhz != 2722) Fail("same speed m15: " + (s15 == null ? "none" : s15.Mv.ToString()));
             if (s30 == null || s30.Mv != 910 || s30.Mhz != 2722) Fail("same speed m30: " + (s30 == null ? "none" : s30.Mv.ToString()));
             if (s60 != null) Fail("same speed m60 should find nothing, got " + s60.Mv);
+            Smart.Pick edge = Smart.SameSpeed(sp, 2715, 15); if (edge == null || edge.Mv != 885) Fail("same speed: exactly the margin is enough");
         }
         // point editor (lower only): an entry caps its point and every point under it, never raises one, and is
         // ignored at or above the anchor

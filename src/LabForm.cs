@@ -1506,8 +1506,8 @@ namespace GpuLab
                 ? string.Format("Your usual full load: {0} MHz @ {1} mV. The scan tests {2} voltages from {3} to {4} mV.", _typicalMhz, _typicalMv, _plan.Count(p => p.Scheduled),
                     _plan.Where(p => p.Scheduled).Select(p => p.VoltageMv).FirstOrDefault(), _plan.Where(p => p.Scheduled).Select(p => p.VoltageMv).LastOrDefault())
                 : "Profile your GPU first: the scan is planned around the voltage it really runs at.";
-            string reco = best == null ? "\nRecommendations appear here after the scan:\n• Same speed, less power: lowest voltage that holds your usual clock.\n• Best efficiency: the most MHz per mV (lowest voltage that still clocks high).\n• Max OC: the highest stable clock at the lowest voltage that holds it."
-                : "" + (same != null ? "\nSame speed, less power: " + PickText(same) : "")
+            string reco = best == null ? "\nRecommendations appear here after the scan:\n• Same speed, less power: lowest voltage that holds your usual clock, plus the safety margin.\n• Best efficiency: the most MHz per mV (lowest voltage that still clocks high).\n• Max OC: the highest stable clock at the lowest voltage that holds it."
+                : "" + (same != null ? "\nSame speed, less power: " + PickText(same) : _typicalMhz > 0 ? "\nSame speed, less power: no voltage passed your usual clock plus the " + MarginMhz + " MHz margin" : "")
                 + "\nBest efficiency: " + PickText(best)
                 + "\nMax OC: " + PickText(max);
             _lblReco.Text = head + reco;
