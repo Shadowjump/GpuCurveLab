@@ -13,6 +13,8 @@ namespace GpuLab
         [STAThread]
         private static int Main(string[] args)
         {
+            // the lab's own CUDA helper (HelperLink): before anything else, it touches no settings, files or windows
+            if (args.Length >= 2 && args[0] == HelperLink.Arg) return CudaHelper.Run(args[1]);
             if (Array.IndexOf(args, "--writetest") >= 0) return WriteTest();
             if (Array.IndexOf(args, "--picktest") >= 0) return PickTest();
             if (Array.IndexOf(args, "--reapply") >= 0) return Reapply();

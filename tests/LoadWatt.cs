@@ -13,7 +13,7 @@ namespace GpuLab
         {
             string mode = a[0]; int secs = int.Parse(a[1]);
             if (a.Length > 5) { GlLoadForm.Shells = int.Parse(a[2]); GlLoadForm.FixedMix = new LoadMix { Tex = int.Parse(a[3]), Math = int.Parse(a[4]) }; GlLoadForm.TexSize = int.Parse(a[5]); }
-            var nv = new Nvml(); CudaLoad c = null; GlLoad g = null;
+            var nv = new Nvml(); CudaWorker c = null; GlLoad g = null;
             if (mode == "tune" && GlLoad.UseFlat) { Console.WriteLine("tune: this is a laptop GPU, the flat load has no mixes to tune"); return 1; }
             if (a.Length > 5 && GlLoad.UseFlat) Console.WriteLine("note: laptop GPU, the flat load ignores the mix arguments");
             if (mode == "tune")
@@ -25,7 +25,7 @@ namespace GpuLab
                 Console.WriteLine(t.Log + "\nbest: " + (m == null ? "none" : m.Tex + "/" + m.Math + " " + m.Watts.ToString("F0") + " W") + " " + g.Error);
                 g.Close(); return 0;
             }
-            if (mode != "gl") { c = new CudaLoad(); if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; } if (mode == "both") c.Duty = ScanEngine.CheckShare; c.Start(); }
+            if (mode != "gl") { c = new CudaWorker(); if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; } if (mode == "both") c.Duty = ScanEngine.CheckShare; c.Start(); }
             if (mode != "cuda") { g = new GlLoad("LoadWatt"); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; } g.Intensity = Environment.GetEnvironmentVariable("LW_INT") == null ? 1 : double.Parse(Environment.GetEnvironmentVariable("LW_INT"), System.Globalization.CultureInfo.InvariantCulture); }
             DateTime t0 = DateTime.Now; double w = 0, maxW = 0, load = 0; int n = 0, temp = 0, mhz = 0, mv = 0; long f0 = 0; string why = "";
             while ((DateTime.Now - t0).TotalSeconds < secs)

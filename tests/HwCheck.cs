@@ -15,9 +15,9 @@ namespace GpuLab
             int fails = 0;
 
             // --- CUDA check load
-            var c = new CudaLoad();
+            var c = new CudaWorker();
             if (!c.Open() || !c.Prepare()) { Console.WriteLine("CUDA open/prepare FAILED: " + (c.Error ?? c.LastCudaError)); return 1; }
-            Console.WriteLine("CUDA prepare OK, iters = " + typeof(CudaLoad).GetField("_iters", P).GetValue(c));
+            Console.WriteLine("CUDA prepare OK, iters = " + typeof(CudaWorker).GetField("_iters", P).GetValue(c));
             c.Duty = 0.2; c.Start(); Thread.Sleep(6000);
             Console.WriteLine("duty 0.2, 6 s: launches " + c.Launches + ", mismatches " + c.Mismatches + ", err " + c.LastCudaError);
             if (c.Mismatches != 0 || c.LastCudaError != null) fails++;
@@ -27,7 +27,7 @@ namespace GpuLab
             c.Dispose();
 
             // --- VRAM test
-            var v = new VramTest();
+            var v = new VramWorker();
             if (!v.Open(0.5)) { Console.WriteLine("VRAM open FAILED: " + v.Error); return 1; }
             Console.WriteLine("VRAM: " + (v.Bytes >> 20) + " MB under test");
             var sw = System.Diagnostics.Stopwatch.StartNew(); int passes = 0; double g = 0; long bad = 0;
@@ -35,12 +35,12 @@ namespace GpuLab
             Console.WriteLine(string.Format("{0} passes in 6 s, bad {1}, last {2:F1} GB/s", passes, bad, g));
             if (bad != 0) fails++;
             // the copy check must count every piece when the expected pattern is wrong (seed + 1000)
-            var ctx = (IntPtr)typeof(VramTest).GetField("_ctx", P).GetValue(v);
-            ulong buf = (ulong)typeof(VramTest).GetField("_buf", P).GetValue(v), n4 = (ulong)typeof(VramTest).GetField("_n4", P).GetValue(v);
-            uint seed = (uint)typeof(VramTest).GetField("_seed", P).GetValue(v) - 1;
-            var check = typeof(VramTest).GetField("_check", P).GetValue(v);
-            var launch = typeof(VramTest).GetMethod("Launch", P);
-            var t = typeof(VramTest);
+            var ctx = (IntPtr)typeof(VramWorker).GetField("_ctx", P).GetValue(v);
+            ulong buf = (ulong)typeof(VramWorker).GetField("_buf", P).GetValue(v), n4 = (ulong)typeof(VramWorker).GetField("_n4", P).GetValue(v);
+            uint seed = (uint)typeof(VramWorker).GetField("_seed", P).GetValue(v) - 1;
+            var check = typeof(VramWorker).GetField("_check", P).GetValue(v);
+            var launch = typeof(VramWorker).GetMethod("Launch", P);
+            var t = typeof(VramWorker);
             Func<string, MethodInfo> ext = n => t.GetMethod(n, BindingFlags.NonPublic | BindingFlags.Static);
             ext("cuCtxPushCurrent").Invoke(null, new object[] { ctx });
             ulong err = (ulong)t.GetField("_err", P).GetValue(v);
