@@ -474,6 +474,23 @@ static class Sim {
             if (mf < c[5] - 0.001 || mf > c[6] + 0.001 || mw < c[7] || Profile.Median(ms) < 1970) Fail("loadfill " + string.Join("/", c) + ": share " + mf + ", " + mw + " W, " + Profile.Median(ms) + " MHz");
             for (double x = 0; x <= 1; x += 0.05) { typeof(LoadFill).GetProperty("Fill").SetValue(lf, x, null); if (Math.Max(lf.Donut, lf.CheckDuty) < 0.999 || lf.CheckDuty < LoadFill.CheckShare - 0.001) Fail("loadfill: a gap or no check at " + x); }
         }
+        // a step that begins with too much load for its clock (a 140 W laptop, 2026-12-22): {W light, W more, power limit, noise, share the
+        // last step left, reached at the end 1/0}. As RunStep: a StartOver begins the 30 s and the readings again.
+        foreach (double[] c in new[] { new double[] { 110, 60, 140, 0, 1, 1 }, new double[] { 110, 60, 140, 6, 1, 1 }, new double[] { 135, 60, 140, 0, 1, 1 }, new double[] { 110, 60, 140, 0, 0.4, 1 },
+                                       new double[] { 125, 60, 140, 0, 0.5, 1 }, new double[] { 190, 60, 140, 0, 1, 0 }, new double[] { 190, 60, 140, 0, 0, 0 }, new double[] { 70, 45, 140, 0, 1, 1 } })
+        {
+            var lf = new LoadFill(); typeof(LoadFill).GetProperty("Fill").SetValue(lf, c[4], null); lf.NewStep(1970);
+            var rnd = new Random(7); var ms = new List<int>(); var ws = new List<double>(); int from = 0, i = 0, again = 0;
+            for (; i - from < 60 && i < 1000; i++)
+            {
+                double w = c[0] + c[1] * lf.Fill, over = Math.Max(0, w - c[2]);
+                var s = new Sample { PowerW = w - over, PowerLimitW = c[2], TempC = 60, CoreMhz = (int)(1995 - 15 * lf.Fill - 8 * over + (rnd.NextDouble() * 2 - 1) * c[3]) };
+                if (i - from >= 8) { ms.Add(s.CoreMhz); ws.Add(s.PowerW); }
+                if (lf.Tick(s, 87) && lf.StartOver) { again++; from = i; ms.Clear(); ws.Clear(); }
+            }
+            bool got = Profile.Median(ms) >= 1970;
+            if (got != (c[5] > 0) || again > 4 || i > 110 || got && c[0] > 100 && Profile.MedianD(ws) < 120) Fail("loadfill start " + string.Join("/", c) + ": " + Profile.Median(ms) + " MHz, " + Profile.MedianD(ws) + " W, " + again + " restarts, " + i / 2 + " s");
+        }
         // cool-down goal: coolest seen lately + 2, or profile idle + 1 if cooler; floor 40, cap resume; neither = 50
         foreach (int[] c in new[] { new[] { 46, 0, 65, 47 }, new[] { 46, 40, 65, 42 }, new[] { 0, 40, 65, 42 }, new[] { 46, 50, 65, 47 },
                                     new[] { 55, 40, 65, 42 }, new[] { 0, 0, 65, 50 }, new[] { 36, 0, 65, 40 }, new[] { 70, 0, 65, 65 }, new[] { 0, 0, 45, 45 } })

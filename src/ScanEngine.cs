@@ -404,7 +404,17 @@ namespace GpuLab
                     if (s.PowerW > 0) watts.Add(s.PowerW); fills.Add(_fill.Fill);
                 }
                 // as much heavy load as this voltage meets at this clock (the light 3 s of a confirm's pulse don't judge it)
-                if (fullNow && !(pulse && t % 10 < 1.5) && !DryRun && _fill.Tick(s, PauseAtC)) SetLoad(1.0);
+                if (fullNow && !(pulse && t % 10 < 1.5) && !DryRun && _fill.Tick(s, PauseAtC))
+                {
+                    SetLoad(1.0);
+                    // the load was too heavy to reach this clock at all: the step's full time counts from the lighter one
+                    // (at most 4 times, the share is at 0 then). A wrong result still counts, whatever the load was.
+                    if (_fill.StartOver)
+                    {
+                        volts.Clear(); clocks.Clear(); loads.Clear(); watts.Clear(); fills.Clear(); reasons = 0; over = 0;
+                        start = now; StepEnds = start.AddSeconds(seconds);
+                    }
+                }
 
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }

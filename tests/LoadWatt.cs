@@ -3,6 +3,7 @@
 // LW_DUTY=0.5 sets the CUDA share in "both"; LW_INT the 3D intensity; LW_DONUT=1 the donut on a laptop too;
 // LW_LOCK=2000 caps the clock (needs Administrator; unlocked at the end). The curve itself is never touched.
 // LoadWatt fill seconds   (the scan's test load with its LoadFill controller; use with LW_LOCK as the clock under test)
+// LW_START=1 begins at that heavy share, as after an easier step; LW_LOCK - 30 is then the clock it has to reach
 // LoadWatt gl|cuda|both seconds [shells tex math texsize] [shot.png]
 using System;
 using System.Drawing;
@@ -62,7 +63,9 @@ namespace GpuLab
             var g = new GlLoad("LoadWatt fill", true); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; }
             var fill = new LoadFill(); int pause = nv.PauseAtC();
             Action set = delegate { c.Duty = fill.CheckDuty; g.Intensity = fill.Donut; };
-            c.Start(); fill.NewStep(0); set();
+            c.Start(); string ls = Environment.GetEnvironmentVariable("LW_START"), lk = Environment.GetEnvironmentVariable("LW_LOCK");
+            if (ls != null) typeof(LoadFill).GetProperty("Fill").SetValue(fill, double.Parse(ls, System.Globalization.CultureInfo.InvariantCulture), null);
+            fill.NewStep(ls != null && lk != null ? int.Parse(lk) - 30 : 0); set();
             DateTime t0 = DateTime.Now; int tick = 0;
             while ((DateTime.Now - t0).TotalSeconds < secs)
             {
@@ -70,7 +73,7 @@ namespace GpuLab
                 Sample s = nv.Read(); s.VoltageMv = NvCurve.VoltageMv();
                 if (s.TempC >= 85) { Console.WriteLine("too hot"); break; }
                 if (g.Error != null || g.Closed || c.LastCudaError != null) { Console.WriteLine("load stopped " + g.Error + c.LastCudaError); break; }
-                if (fill.Tick(s, pause)) set();
+                if (fill.Tick(s, pause)) { set(); if (fill.StartOver) Console.WriteLine("step starts over"); }
                 if (tick % 4 == 0) Console.WriteLine("{0,3:F0} s  heavy {1,3:F0}%  {2,4:F0} W of {3:F0}  {4} MHz  {5} mV  {6} C  [{7}]", (DateTime.Now - t0).TotalSeconds, 100 * fill.Fill, s.PowerW, s.PowerLimitW, s.CoreMhz, s.VoltageMv, s.TempC, Nvml.ReasonText(s.Reasons & ~0x400UL));
             }
             Console.WriteLine("mismatches " + c.Mismatches);

@@ -230,7 +230,8 @@ row.
   turned down when the power limit, the temperature or the clock says stop. So every voltage is tested about as hard as it can
   be there. Up to 0.3.11.1 the scan used a much lighter load on laptops (70 W instead of 112 W at the same voltage on an RTX
   5070 Ti laptop), so a result could pass the scan and still crash in a heavy game. **Laptop results from those versions: press
-  *Start over* and scan again.**
+  *Start over* and scan again.** Versions 0.3.11.2 to 0.3.12.1 could keep the load too heavy for a step: every voltage then
+  said *power-limited* and max OC could end up under your usual clock. If yours did, press *Start over* too.
 - **Short black screen** (a few seconds): the NVIDIA driver restarted because a clock was too high. The app notices,
   marks that clock unstable and carries on by itself.
 - **Frozen PC:** hold the power button, start Windows, open the app, press **Continue scan**. The step that was

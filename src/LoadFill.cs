@@ -38,6 +38,10 @@ namespace GpuLab
 
         private int _wait, _best, _prev, _floor;
 
+        /// <summary>The last Tick lowered the share before the step ever reached the clock under test: what ran until now was
+        /// too much load for it and says nothing about the clock. The step starts its time and its readings over.</summary>
+        public bool StartOver { get; private set; }
+
         /// <summary>A new step starts a little under where the last one settled (it usually asks for more clock). floorMhz:
         /// the lowest clock that still counts as reaching the clock under test (0 = none).</summary>
         public void NewStep(int floorMhz) { Fill = Math.Max(0, Fill - Up); _wait = 3; _best = _prev = 0; _floor = floorMhz; }
@@ -48,15 +52,24 @@ namespace GpuLab
         /// <summary>One reading at full load (every 500 ms). True = Fill changed.</summary>
         public bool Tick(Sample s, int pauseAtC)
         {
+            StartOver = false;
             if (s == null || s.CoreMhz <= 0) return false;
             // two readings in a row: one odd reading neither sets the step's best nor counts as a slip
             int low = _prev > 0 ? Math.Min(_prev, s.CoreMhz) : 0, high = Math.Max(_prev, s.CoreMhz); _prev = s.CoreMhz;
             if (low > _best) _best = low;
-            bool slip = _best > 0 && (high < _best - SlipMhz || _best >= _floor && high < _floor);
+            // Under the floor counts from the first reading on. Up to 0.3.12.1 only once the step had reached it: a step that
+            // began over the power limit kept its load to the end and was written down as the GPU's limit (a 140 W RTX 5070 Ti
+            // laptop: asked 2775 MHz, 2572 for 30 s, every voltage "power-limited" and max OC under the stock clock).
+            bool slip = _best > 0 && (high < _best - SlipMhz || high < _floor), never = _best < _floor;
             bool hot = pauseAtC > 0 && s.TempC >= pauseAtC - HotMarginC;
             if (_wait > 0) { _wait--; return false; }   // the last change must show first (the power reading is a ~1 s average)
             double was = Fill;
-            if (slip || hot) { Fill = Math.Max(0, Fill - Down); _wait = 4; return Fill != was; }
+            if (slip || hot)
+            {
+                Fill = Math.Max(0, Fill - (slip && never ? 2 * Down : Down)); _wait = 4;
+                StartOver = slip && never && Fill != was;   // at 0 there is nothing left to take off: the step runs out and is a limit
+                return Fill != was;
+            }
             bool full = s.PowerLimitW > 0 && s.PowerW >= s.PowerLimitW * FullShare;
             bool warm = pauseAtC > 0 && s.TempC >= pauseAtC - WarmMarginC;
             if (full || warm) return false;
