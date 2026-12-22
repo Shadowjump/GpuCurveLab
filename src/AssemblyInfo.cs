@@ -8,5 +8,5 @@ using System.Runtime.InteropServices;
 [assembly: AssemblyTitle("GPU Curve Lab")]
 [assembly: AssemblyProduct("GPU Curve Lab")]
 [assembly: AssemblyDescription("Undervolt / overclock tool for NVIDIA GPUs (experimental)")]
-[assembly: AssemblyVersion("0.3.11.2")]
-[assembly: AssemblyFileVersion("0.3.11.2")]
+[assembly: AssemblyVersion("0.3.12.0")]
+[assembly: AssemblyFileVersion("0.3.12.0")]
