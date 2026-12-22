@@ -374,7 +374,7 @@ namespace GpuLab
             }
             else Record(sp, kind, f, "dry run", 0);
 
-            Interlocked.Exchange(ref _cuda.Mismatches, 0);
+            _cuda.ClearMismatches();
             if (!_cuda.Running) _cuda.Start();
             _fill.NewStep(f - ReachToleranceMhz); SetLoad(1.0);
 
@@ -620,7 +620,7 @@ namespace GpuLab
                 List<CurvePoint> back = NvCurve.Read();
                 if (back != null) foreach (CurvePoint p in back) set[p.Slot] = p.OffsetMhz;
             }
-            Interlocked.Exchange(ref _cuda.Mismatches, 0);
+            _cuda.ClearMismatches();
             if (!_cuda.Running) _cuda.Start();
             _fill.Reset();   // light half first, then the heavy share climbs as in a test step
             int seconds = DryRun ? 3 : ColdBurstSeconds;

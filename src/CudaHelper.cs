@@ -10,7 +10,7 @@ namespace GpuLab
     /// GpuCurveLab.exe --cuda-helper core|vram: the helper process the lab starts for its CUDA work (see HelperLink for
     /// why). No window. Reads one command per line on stdin, answers "r ..." on stdout; ends on "quit" or when the lab's
     /// end of the pipe closes (the lab ended, or was ended).
-    /// core: open, prepare, start, stop, reset, duty x, pause 0|1; sends "s launches mismatches running error" every 50 ms
+    /// core: open, prepare, start, stop, reset, clear, duty x, pause 0|1; sends "s launches mismatches running error" every 50 ms
     ///       while something changes, and before every answer.
     /// vram: open share, pass, hold (answers "between", waits for "go").
     /// </summary>
@@ -19,6 +19,7 @@ namespace GpuLab
         private static readonly object Out = new object();
         private static StreamWriter _out;
         private static StreamReader _in;
+        internal static CudaWorker CoreWorker;   // for tests\HelperCheck.cs only
 
         public static int Run(string kind)
         {
@@ -42,7 +43,7 @@ namespace GpuLab
 
         private static void Core()
         {
-            var w = new CudaWorker();
+            var w = CoreWorker = new CudaWorker();
             bool done = false;
             string last = null;
             Func<string> state = () => string.Format(CultureInfo.InvariantCulture, "s {0} {1} {2} {3}",
@@ -74,6 +75,7 @@ namespace GpuLab
                         case "start": w.Start(); answer("ok"); break;
                         case "stop": answer(w.Stop() ? "1" : "0"); break;
                         case "reset": w.ResetReference(); answer("ok"); break;
+                        case "clear": Interlocked.Exchange(ref w.Mismatches, 0); answer("ok"); break;
                         case "duty": { double d; if (a.Length > 1 && double.TryParse(a[1], NumberStyles.Float, CultureInfo.InvariantCulture, out d)) w.Duty = d; break; }
                         case "pause": w.Paused = a.Length > 1 && a[1] == "1"; break;
                         case "quit": return;

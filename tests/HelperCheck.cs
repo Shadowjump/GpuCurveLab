@@ -23,7 +23,7 @@ namespace GpuLab
         [DllImport("nvcuda.dll")] private static extern int cuLaunchKernel(IntPtr f, uint a, uint b, uint c, uint d, uint e, uint g, uint sh, IntPtr st, IntPtr[] args, IntPtr ex);
         [DllImport("nvcuda.dll")] private static extern int cuCtxSynchronize();
 
-        private const string Env = "GPULAB_HELPERCHECK_FAULT";   // "early": 700 before the helper starts; "late": 2 s after
+        private const string Env = "GPULAB_HELPERCHECK_FAULT";   // "early": 700 before the helper starts; "late": 2 s after; "wrong": a made-up wrong result every 3 s
 
         /// <summary>A kernel that stores to address 16: error 700, and CUDA is done for this process.</summary>
         private static int Fault()
@@ -47,11 +47,30 @@ namespace GpuLab
                 string f = Environment.GetEnvironmentVariable(Env);
                 if (f == "early") Fault();
                 if (f == "late") new Thread(() => { Thread.Sleep(2000); Fault(); }) { IsBackground = true }.Start();
+                if (f == "wrong") new Thread(() => { while (true) { Thread.Sleep(3000); if (CudaHelper.CoreWorker != null) Interlocked.Increment(ref CudaHelper.CoreWorker.Mismatches); } }) { IsBackground = true }.Start();
                 return CudaHelper.Run(a[1]);
             }
             int fails = 0;
             Action<bool, string> check = (ok, what) => { Console.WriteLine((ok ? "  ok   " : "  FAIL ") + what); if (!ok) fails++; };
             Func<int> helpers = () => Process.GetProcessesByName(Process.GetCurrentProcess().ProcessName).Length - 1;
+
+            Console.WriteLine("0. core: a wrong result, cleared for the next step (issue 5, 0.3.12)");
+            Environment.SetEnvironmentVariable(Env, "wrong");
+            var m = new CudaLoad();
+            check(m.Open() && m.Prepare(), "open + prepare (" + (m.Error ?? m.LastCudaError ?? m.DeviceName) + ")");
+            m.Duty = 0.2; m.Start(); m.ClearMismatches();
+            for (int round = 1; round <= 2; round++)
+            {
+                var w0 = Stopwatch.StartNew();
+                while (Interlocked.Read(ref m.Mismatches) == 0 && w0.Elapsed.TotalSeconds < 6) Thread.Sleep(10);
+                check(Interlocked.Read(ref m.Mismatches) == 1, "round " + round + ": the wrong result is seen (" + Interlocked.Read(ref m.Mismatches) + ")");
+                m.ClearMismatches();
+                long seen = Interlocked.Read(ref m.Mismatches), l = Interlocked.Read(ref m.Launches);
+                for (int i = 0; i < 100; i++) { Thread.Sleep(15); seen = Math.Max(seen, Interlocked.Read(ref m.Mismatches)); }
+                check(seen == 0 && Interlocked.Read(ref m.Launches) > l, "round " + round + ": cleared, and stays 0 while the load runs (" + seen + ", " + (Interlocked.Read(ref m.Launches) - l) + " launches)");
+            }
+            m.Dispose(); Thread.Sleep(300);
+            if (a.Length > 0 && a[0] == "clear") { Console.WriteLine(fails == 0 ? "ALL OK" : "FAILED " + fails); return fails; }
 
             Console.WriteLine("1. core: 700 while the load runs");
             Environment.SetEnvironmentVariable(Env, "late");

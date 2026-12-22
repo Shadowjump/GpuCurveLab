@@ -23,6 +23,7 @@ namespace GpuLab
         public string Error { get; private set; }
         public string DeviceName { get; private set; }
         public long Launches;
+        /// <summary>The helper's count, a copy: only ClearMismatches sets it back.</summary>
         public long Mismatches;
         /// <summary>A failed launch, or the helper gone: ends the load.</summary>
         public string LastCudaError
@@ -103,6 +104,12 @@ namespace GpuLab
             _running = false;
             return r == "1";
         }
+
+        /// <summary>Before a step: wrong results until now belong to an earlier clock. The count is the helper's, so it is cleared
+        /// there; its status comes before the answer, so Mismatches is 0 (or new wrong results) on return. From 0.3.11.1 to
+        /// 0.3.12.2 only the copy here was cleared: the next status line brought the old count back, and after one wrong
+        /// result every step of the scan failed at once (issue 5).</summary>
+        public void ClearMismatches() { _link.Call("clear", QuickMs); }
 
         public void ResetReference() { _link.Call("reset", QuickMs); }
 
