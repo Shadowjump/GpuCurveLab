@@ -220,13 +220,17 @@ namespace GpuLab
             catch (EntryPointNotFoundException) { if (inited && !Ok) try { nvmlShutdown(); } catch { } }   // init took: undo it (audit F-19)
         }
 
+        /// <summary>A clock from the driver, 0 = no reading. Seen on an RTX 5070 Ti laptop at rest: the call succeeds but
+        /// says 65535 MHz (0xFFFF). Taken as a clock it would count as "reached" in a scan's warm-up and cold check.</summary>
+        internal static int Clock(uint mhz) { return mhz >= 0xFFFF ? 0 : (int)mhz; }
+
         public Sample Read()
         {
             Sample s = new Sample { Time = Mono.Now };   // only ever used for elapsed time (Profile.Summarize's settled tail)
             if (!Ok) return s;
             uint v; int p; Util u; ulong r;
-            if (nvmlDeviceGetClockInfo(_dev, 0, out v) == 0) s.CoreMhz = (int)v;
-            if (nvmlDeviceGetClockInfo(_dev, 2, out v) == 0) s.MemMhz = (int)v;
+            if (nvmlDeviceGetClockInfo(_dev, 0, out v) == 0) s.CoreMhz = Clock(v);
+            if (nvmlDeviceGetClockInfo(_dev, 2, out v) == 0) s.MemMhz = Clock(v);
             if (nvmlDeviceGetTemperature(_dev, 0, out v) == 0) { s.TempC = (int)v; CoolTrack.Note(s.TempC, Mono.Now); }
             if (nvmlDeviceGetPowerUsage(_dev, out v) == 0) s.PowerW = v / 1000.0;
             if (nvmlDeviceGetEnforcedPowerLimit(_dev, out v) == 0) s.PowerLimitW = v / 1000.0;
@@ -316,7 +320,7 @@ namespace GpuLab
         public int MaxCoreMhz()
         {
             uint v;
-            return Ok && nvmlDeviceGetMaxClockInfo(_dev, 0, out v) == 0 ? (int)v : 0;
+            return Ok && nvmlDeviceGetMaxClockInfo(_dev, 0, out v) == 0 ? Clock(v) : 0;
         }
 
         public void Dispose() { if (Ok) { try { nvmlShutdown(); } catch { } Ok = false; } }
@@ -343,7 +347,7 @@ namespace GpuLab
     internal sealed class Sample
     {
         public DateTime Time;
-        public int CoreMhz, MemMhz, TempC, PState = -1;
+        public int CoreMhz, MemMhz, TempC, PState = -1;   // clocks: 0 = no reading (Nvml.Clock)
         public int LoadPct = -1;       // NVML utilisation; -1 = could not be read (never "0 % busy", audit N-04)
         public double PowerW, PowerLimitW;
         public int VoltageMv;          // from NvCurve (private NVAPI); 0 = unknown

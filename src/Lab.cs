@@ -37,7 +37,7 @@ namespace GpuLab
             var tail = p.Samples.Where(s => (s.Time - start).TotalSeconds >= p.SettleSeconds).ToList();
             if (tail.Count == 0) tail = p.Samples;
             if (tail.Count == 0) return;
-            p.MedMhz = Median(tail.Select(s => s.CoreMhz));
+            p.MedMhz = Median(tail.Where(s => s.CoreMhz > 0).Select(s => s.CoreMhz));   // 0 = no reading
             p.MedMv = Median(tail.Where(s => s.VoltageMv > 0).Select(s => s.VoltageMv));
             p.MedTempC = Median(tail.Select(s => s.TempC));
             p.MaxTempC = tail.Max(s => s.TempC);

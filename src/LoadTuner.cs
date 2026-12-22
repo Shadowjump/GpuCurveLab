@@ -69,7 +69,7 @@ namespace GpuLab
             if (s.TempC >= _pauseC) { Log += "too hot, stopped early. "; return true; }   // no unfair comparison under throttling
             double t = (Mono.Now - _since).TotalSeconds;
             if (_i < 0) { if (t >= WarmSeconds) Next(); return false; }
-            if (t >= SettleSeconds && t < MixSeconds && s.PowerW > 0) { _w += s.PowerW; _mhz += s.CoreMhz; _n++; }
+            if (t >= SettleSeconds && t < MixSeconds && s.PowerW > 0 && s.CoreMhz > 0) { _w += s.PowerW; _mhz += s.CoreMhz; _n++; }
             if (t < MixSeconds) return false;
             if (_n > 0)
             {

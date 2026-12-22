@@ -887,7 +887,7 @@ namespace GpuLab
             Sample s = _nvml.Read();
             s.VoltageMv = NvCurve.VoltageMv();
             _last = s;
-            _tile["Core"].Text = s.CoreMhz > 0 ? s.CoreMhz + " MHz" : "—";   // 0 = GPU asleep (laptop idle)
+            _tile["Core"].Text = s.CoreMhz > 0 ? s.CoreMhz + " MHz" : "—";   // 0 = GPU asleep (laptop idle) or no valid reading
             _tile["Voltage"].Text = s.VoltageMv > 0 ? s.VoltageMv + " mV" : "—";
             _tile["Temp"].Text = s.TempC > 0 ? s.TempC + " °C" : "—";   // a failed read is no reading
             _tile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
@@ -898,7 +898,7 @@ namespace GpuLab
             _tile["Power"].Text = s.PowerW.ToString("F0") + (s.PowerLimitW > 0 ? " / " + s.PowerLimitW.ToString("F0") : "") + " W";
             _tile["Load"].Text = s.LoadPct >= 0 ? s.LoadPct + " %" : "—";
             RefreshUpdateCard();
-            _tile["Memory"].Text = s.MemMhz + " MHz";
+            _tile["Memory"].Text = s.MemMhz > 0 ? s.MemMhz + " MHz" : "—";
             _tile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL) + (s.PState >= 0 ? "  · P" + s.PState : "");
 
             if (s.LoadPct > 20) { _history.Add(s); if (_history.Count > 240) _history.RemoveAt(0); }
@@ -922,8 +922,8 @@ namespace GpuLab
             WatchStock(s);
             _tray.SetText(MemScanRunning ? string.Format("Memory scan: {0} · {1:F0} GB/s · {2} °C", _memScan.Step == "BASE" ? "stock" : _memScan.StepMhz.ToString("+0") + " MHz", _memScan.LiveGbps, s.TempC)
                         : scanning && _scan.Current != null ? string.Format("Scan: {0} MHz @ {1} mV · {2} °C", _scan.CurrentMhz, _scan.Current.VoltageMv, s.TempC)
-                        : profiling ? string.Format("Profiling · {0} MHz · {1} °C", s.CoreMhz, s.TempC)
-                        : string.Format("{0} · {1} MHz · {2} °C · {3:F0} W", LabPaths.AppName, s.CoreMhz, s.TempC, s.PowerW));
+                        : profiling ? string.Format("Profiling · {0} · {1} °C", _tile["Core"].Text, s.TempC)
+                        : string.Format("{0} · {1} · {2} °C · {3:F0} W", LabPaths.AppName, _tile["Core"].Text, s.TempC, s.PowerW));
             _chart.Invalidate();
             SimpleTick(s);
         }
@@ -1575,8 +1575,8 @@ namespace GpuLab
                 if (_typicalMv > 0)
                     using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5, Y(_typicalMhz) - 5, 10, 10); g.DrawString("usual full load", f, b, X(_typicalMv) + 8, Y(_typicalMhz) - th); }
                 using (var b = new SolidBrush(Color.FromArgb(70, Accent)))
-                    foreach (Sample s in _history) if (s.VoltageMv >= vMin) g.FillEllipse(b, X(s.VoltageMv) - 2.5f, Y(s.CoreMhz) - 2.5f, 5, 5);
-                if (_last != null && _last.VoltageMv >= vMin)
+                    foreach (Sample s in _history) if (s.VoltageMv >= vMin && s.CoreMhz > 0) g.FillEllipse(b, X(s.VoltageMv) - 2.5f, Y(s.CoreMhz) - 2.5f, 5, 5);
+                if (_last != null && _last.VoltageMv >= vMin && _last.CoreMhz > 0)
                     using (var b = new SolidBrush(Accent)) g.FillEllipse(b, X(_last.VoltageMv) - 6, Y(_last.CoreMhz) - 6, 12, 12);
 
                 // legend: on the title row, right-aligned, each item as wide as its text

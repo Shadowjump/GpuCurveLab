@@ -51,6 +51,19 @@ static class Sim {
         Console.WriteLine("reopen failures " + (bad - bad0));
     }
     // 0.3.11: the driver reports the stock curve too low while the GPU rests.
+    // The driver can answer "65535 MHz" (0xFFFF = no reading): never a clock, and it must not move the profile's usual clock.
+    static void NoReading() {
+        int bad0 = bad;
+        foreach (uint raw in new uint[] { 0, 210, 2647, 3090, 15001, 18001, 65534 }) if (Nvml.Clock(raw) != (int)raw) Fail("clock " + raw + " read as " + Nvml.Clock(raw));
+        foreach (uint raw in new uint[] { 65535, 65536, uint.MaxValue }) if (Nvml.Clock(raw) != 0) Fail("no-reading " + raw + " read as " + Nvml.Clock(raw));
+        foreach (int lost in new[] { 0, 1, 10, 29, 30 }) {
+            var p = new Phase { Name = "Full", SettleSeconds = 0 };
+            for (int i = 0; i < 30; i++) p.Samples.Add(new Sample { Time = new DateTime(2026, 1, 1).AddSeconds(i), CoreMhz = Nvml.Clock(i < lost ? 65535u : 2647u), VoltageMv = 1005 });
+            Profile.Summarize(p);
+            if (p.MedMhz != (lost == 30 ? 0 : 2647)) Fail("profile with " + lost + " of 30 readings lost says " + p.MedMhz);
+        }
+        Console.WriteLine("no-reading failures " + (bad - bad0));
+    }
     static void LowReading() {
         int bad0 = bad;
         Func<int, List<CurvePoint>> curve = low => Enumerable.Range(0, 80).Select(i => new CurvePoint { Slot = i, VoltageMv = 450 + 10 * i, FreqMhz = i < 10 ? 180 : 180 + (i - 9) * 40 - (i > 20 ? low : 0) }).ToList();
@@ -987,7 +1000,7 @@ static class Sim {
                 }
         Console.WriteLine("ceiling-change failures " + (bad - bad0));
         }
-        if (part == "" || part == "rest") { CurveShape(dir); LowReading(); Reopened(); Cold(dir); Truncated(dir); Refute(dir); AboveProof(dir); Issues(dir); }
+        if (part == "" || part == "rest") { CurveShape(dir); NoReading(); LowReading(); Reopened(); Cold(dir); Truncated(dir); Refute(dir); AboveProof(dir); Issues(dir); }
         if (part == "" || part.StartsWith("mem")) MemSim(dir, part == "" ? -1 : part[3] - '0');
         Console.WriteLine(bad == 0 ? (part == "" ? "ALL OK" : part + " OK") : "FAILED " + bad);
         return bad == 0 ? 0 : 1;
