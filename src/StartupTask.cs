@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -127,13 +128,14 @@ namespace GpuLab
         /// <summary>True when the task exists and starts a copy of THIS exe. Anything else is put right here: the copy after an
         /// update or from another lab exe, and a task from 0.3.13 or older (one account only, started the exe where it lay).
         /// If that fails but the task there still has an exe to start, the answer is true all the same: it keeps working as it
-        /// did, and false would make the caller switch reapply off. False: no task, or one whose exe is gone or another one.</summary>
+        /// did, and false would make the caller switch reapply off. False: no task, or one whose exe is gone or another one.
+        /// A newer copy stays: M-Helper can open the lab from it, and an update then lands there and not in the exe the user keeps.</summary>
         public static bool IsCurrent()
         {
             bool unsure; string xml, err;
             string exe = InstalledExe(out unsure, out xml);
             if (exe == null) return false;
-            if (Same(exe, TaskExe) && ForEveryone(xml) && CopyIsCurrent()) return true;
+            if (Same(exe, TaskExe) && ForEveryone(xml) && Locked() && (CopyIsCurrent() || Version(TaskExe) > Version(ExePath))) return true;
             return Install(out err) || (Same(exe, TaskExe) || Same(exe, ExePath)) && File.Exists(exe);
         }
 
@@ -149,12 +151,32 @@ namespace GpuLab
             catch { return false; }
         }
 
+        /// <summary>null = not a .NET program, or not there (null &gt; anything is false).</summary>
+        private static Version Version(string exe) { try { return AssemblyName.GetAssemblyName(exe).Version; } catch { return null; } }
+
+        /// <summary>Nobody but administrators and Windows itself can change the folder and the copy in it.</summary>
+        private static bool Locked()
+        {
+            try { return (new DirectoryInfo(Dir).Attributes & FileAttributes.ReparsePoint) == 0 && Locked(Directory.GetAccessControl(Dir)) && (!File.Exists(TaskExe) || Locked(File.GetAccessControl(TaskExe))); }
+            catch { return false; }
+        }
+
+        private static bool Locked(FileSystemSecurity s)
+        {
+            var trusted = new[] { "S-1-5-32-544", SystemSid, "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" };   // the last: TrustedInstaller
+            if (!trusted.Contains(s.GetOwner(typeof(SecurityIdentifier)).Value)) return false;
+            // read and run only; the generic forms of those two (0xA0000000) show up in inherit-only entries
+            const int harmless = unchecked((int)0xA0000000) | (int)(FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize);
+            return s.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+                .All(r => r.AccessControlType == AccessControlType.Deny || trusted.Contains(r.IdentityReference.Value) || ((int)r.FileSystemRights & ~harmless) == 0);
+        }
+
         /// <summary>Puts a copy of this exe into Dir, which only administrators and SYSTEM may change: set outright, not
         /// inherited, and owned by Administrators (an owner can always change the rights, and that would be this user's
-        /// programs that are not elevated). Throws when it can't.</summary>
+        /// programs that are not elevated). A folder of that name that others could change is moved aside, whatever is in it: a
+        /// planted .config or .dll next to the exe would run with it. Throws when it can't.</summary>
         private static void PutCopy()
         {
-            if (Same(ExePath, TaskExe)) return;   // the copy itself was opened
             var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
             const InheritanceFlags all = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
             var rights = new DirectorySecurity();
@@ -162,11 +184,16 @@ namespace GpuLab
             rights.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, all, PropagationFlags.None, AccessControlType.Allow));
             rights.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(SystemSid), FileSystemRights.FullControl, all, PropagationFlags.None, AccessControlType.Allow));
             rights.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, all, PropagationFlags.None, AccessControlType.Allow));
-            if (Directory.Exists(Dir)) Directory.SetAccessControl(Dir, rights); else Directory.CreateDirectory(Dir, rights);
+            var own = new FileSecurity(); own.SetOwner(admins);
+            // The copy itself was opened: it can't replace itself. After an update in there the new exe can belong to the user
+            // (Windows decides who owns what an elevated program writes), and is then not trusted until it is put right here.
+            if (Same(ExePath, TaskExe)) { Directory.SetAccessControl(Dir, rights); File.SetAccessControl(TaskExe, own); return; }
+            if (Directory.Exists(Dir) && !Locked()) Directory.Move(Dir, Dir + " (not used, " + DateTime.UtcNow.Ticks + ")");
+            if (!Directory.Exists(Dir)) Directory.CreateDirectory(Dir, rights);
             byte[] exe = Bytes(ExePath);
             string tmp = TaskExe + ".new", old = TaskExe + "." + DateTime.UtcNow.Ticks + ".old";
             using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) { f.Write(exe, 0, exe.Length); f.Flush(true); }
-            var own = new FileSecurity(); own.SetOwner(admins); File.SetAccessControl(tmp, own);
+            File.SetAccessControl(tmp, own);
             bool had = File.Exists(TaskExe);
             if (had) File.Move(TaskExe, old);   // allowed while a reapply runs from it (60 s guard); deleting it is not
             try { File.Move(tmp, TaskExe); }
@@ -195,7 +222,7 @@ namespace GpuLab
             string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
-                if (!CopyIsCurrent()) PutCopy();   // first, so the task never points at nothing
+                if (!CopyIsCurrent() || !Locked()) PutCopy();   // first, so the task never points at nothing
                 string xml = BuildXml(TaskExe);
                 File.WriteAllText(tmp, xml, Encoding.Unicode);
                 // %TEMP% can be written by this user's programs that are NOT elevated, and schtasks registers what it reads

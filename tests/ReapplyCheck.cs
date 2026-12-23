@@ -72,6 +72,25 @@ namespace GpuLab
                 _task = Old(mine); _refuse = true; Is("  can't be: it stays, reapply stays on", StartupTask.IsCurrent() + " " + StartupTask.InstalledExe(), "True " + mine);
                 _task = Old(@"C:\gone\GpuCurveLab.exe"); Is("  can't be, and its exe is not this one", StartupTask.IsCurrent(), false); _refuse = false;
                 Is("task of an exe that was moved", StartupTask.IsCurrent() + " " + StartupTask.InstalledExe(), "True " + exe);
+                // the lab was opened from its copy (M-Helper does) and updated there: the older exe the user keeps must not undo that
+                Action<IdentityReference> owner = o => { var fs = new FileSecurity(); fs.SetOwner(o); File.SetAccessControl(exe, fs); };
+                Action<string> make = v => { var n = new System.Reflection.AssemblyName("GpuCurveLab") { Version = new Version(v) }; var ab = AppDomain.CurrentDomain.DefineDynamicAssembly(n, System.Reflection.Emit.AssemblyBuilderAccess.Save, top);
+                    string f = Guid.NewGuid().ToString("N") + ".exe"; ab.DefineDynamicModule("m", f); ab.Save(f); File.Delete(exe); File.Copy(Path.Combine(top, f), exe); owner(new SecurityIdentifier("S-1-5-32-544")); };
+                make("9.0.0.0"); byte[] newer = File.ReadAllBytes(exe); Is("copy: newer than this exe, kept", StartupTask.IsCurrent() + " " + File.ReadAllBytes(exe).SequenceEqual(newer), "True True");
+                Is("  ticked again: this exe after all", StartupTask.Install(out err) + " " + Fresh(), "True True");
+                make("0.1.0.0"); Is("copy: older than this exe, refreshed", StartupTask.IsCurrent() + " " + Fresh(), "True True");
+                // the lab running from the copy: it can neither replace nor delete itself, and says nothing is wrong
+                using (WindowsIdentity me = WindowsIdentity.GetCurrent()) owner(me.User); Is("copy: belongs to the user after an update in place", Others(File.GetAccessControl(exe)) != "", true);
+                using (Process own = Process.Start(new ProcessStartInfo(exe, "own \"" + StartupTask.Dir + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+                { string said = own.StandardOutput.ReadToEnd().Trim(); own.WaitForExit(); Is("copy: opened itself: tick, current, untick", said, "True True True True"); Is("  belongs to Administrators again", Others(File.GetAccessControl(exe)), ""); }
+                Is("  still there, then tidied by the user's own exe", Fresh(), true); _task = null; StartupTask.Tidy(); Is("  gone", Directory.Exists(StartupTask.Dir), false);
+                // a folder of that name others can write to, with something planted in it
+                Directory.CreateDirectory(StartupTask.Dir); File.WriteAllText(exe + ".config", "planted"); File.Copy(mine, exe);
+                Is("folder others can change: not used", StartupTask.Install(out err) + " " + Fresh() + " " + File.Exists(exe + ".config") + " " + Others(Directory.GetAccessControl(StartupTask.Dir)) + Others(File.GetAccessControl(exe)), "True True False ");
+                Is("  moved aside, not deleted", Directory.GetDirectories(top, "x y (not used*").Count(x => File.Exists(Path.Combine(x, "GpuCurveLab.exe.config"))), 1);
+                var open = new FileSecurity(); open.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;0x1301bf;;;AU)"); File.SetAccessControl(exe, open);
+                Is("file others can change: replaced", StartupTask.IsCurrent() + " " + Fresh() + " " + Others(File.GetAccessControl(exe)), "True True ");
+                byte[] same = File.ReadAllBytes(exe); DateTime made = File.GetCreationTimeUtc(exe); StartupTask.IsCurrent(); Is("nothing to do: left alone", File.GetCreationTimeUtc(exe) == made && Directory.GetDirectories(top).Length == 3, true);
                 // a reapply runs from the copy (its 60 s guard) while an updated lab opens, then the box is unticked
                 File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
                 run = Process.Start(new ProcessStartInfo(exe, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
@@ -86,6 +105,12 @@ namespace GpuLab
 
         private static int Main(string[] a)
         {
+            if (a.Length == 2 && a[0] == "own")   // started from the copy by Copy()
+            {
+                string e; StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = a[1];
+                bool tick = StartupTask.Install(out e), cur = StartupTask.IsCurrent(); StartupTask.Remove();
+                Console.WriteLine(tick + " " + cur + " " + (_task == null) + " " + File.Exists(StartupTask.TaskExe)); return 0;
+            }
             if (a.Length == 2 && a[0] == "since")
             {
                 var w = new SavedCurve { Pending = true, PendingAt = DateTime.Parse(a[1], System.Globalization.CultureInfo.InvariantCulture).ToUniversalTime() };
