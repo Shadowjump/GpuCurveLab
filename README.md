@@ -50,7 +50,7 @@ something goes wrong.
    Windows *Settings → System → Display → Graphics*).
 2. **Reset other GPU tuning tools to stock** (Afterburner, the NVIDIA app's auto-tuning, M-Helper's GPU offsets):
    see [Using it with other GPU tools](#using-it-with-other-gpu-tools).
-3. Step 1, **Profile my GPU** (about 6 minutes, hands off).
+3. Step 1, **Profile my GPU** (about 7 minutes, hands off).
 4. Step 2, **Start scan** (about 1–1.5 hours on a laptop, longer if it crashes along the way). Stay near the PC the
    first time. After a black screen or freeze: reopen the app and press **Continue scan**.
 5. Step 3, pick a result: **Same speed, less power**, **Best efficiency** or **Most performance** (in Advanced:
@@ -65,7 +65,7 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
 
 *A desktop RTX 5080: its usual 2632 MHz at 835 mV instead of 955 mV, roughly 24 % less power (the app's estimate).*
 
-1. **Learn your GPU.** Runs its own 3D load (light → medium → full, about 6 minutes) and records the clock, voltage,
+1. **Learn your GPU.** Runs its own 3D load (light → medium → full → heavy, about 7 minutes) and records the clock, voltage,
    power and temperature your GPU really settles at, and what holds it back (power limit, temperature, voltage).
    Everything after is planned around these measured numbers, not guesses.
 2. **Auto-tuner.** For every voltage from 200 mV below your full-load voltage up to it (or the range you set), it raises the clock one step
@@ -80,7 +80,7 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
    curve even when cool, at least as fast as the 2-minute run really was; a result that fails is searched again
    lower.
 4. **Three curves to choose from**, each with its own Apply button:
-   - **Same speed, less power:** your usual full-load clock at the lowest voltage that passed it with the safety
+   - **Same speed, less power:** the clock your GPU holds at stock under full load, at the lowest voltage that passed it with the safety
      margin to spare. The safe default.
    - **Best efficiency:** the most MHz per mV among the proven results (the knee of the curve), which in practice is
      close to the most clock per watt.

@@ -360,6 +360,17 @@ static class Sim {
             if (s60 != null) Fail("same speed m60 should find nothing, got " + s60.Mv);
             Smart.Pick edge = Smart.SameSpeed(sp, 2715, 15); if (edge == null || edge.Mv != 885) Fail("same speed: exactly the margin is enough");
         }
+        // what results are compared with: the heavy phase when it runs clearly slower, else the full one
+        // {full mV, MHz, heavy mV, MHz, compared with mV, MHz}
+        foreach (int[] c in new[] { new[] { 1020, 2715, 945, 2535, 945, 2535 }, new[] { 1020, 2715, 0, 0, 1020, 2715 }, new[] { 955, 2632, 950, 2620, 955, 2632 }, new[] { 955, 2632, 960, 2660, 955, 2632 },
+                                    new[] { 1020, 2715, 0, 2535, 1020, 2715 }, new[] { 0, 0, 945, 2535, 0, 0 }, new[] { 1020, 2715, 1005, 2690, 1020, 2715 }, new[] { 1020, 2715, 1005, 2689, 1005, 2689 } })
+        {
+            var lines = new List<string> { "typical " + c[0] + " " + c[1] + " 2026-12-23T02:00:00", "phase Full " + c[1] + " " + c[0] + " 127.0 70 71 no_limit 99" };
+            if (c[3] > 0) lines.Add("phase Heavy " + c[3] + " " + c[2] + " 140.0 75 76 power_limit 98");
+            UsualLoad u = UsualLoad.Parse(lines);
+            if (u.Mv != c[0] || u.Mhz != c[1] || u.RefMv != c[4] || u.RefMhz != c[5]) Fail("usual load " + string.Join("/", c) + ": " + u.RefMhz + " @ " + u.RefMv);
+        }
+        { UsualLoad u = UsualLoad.Parse(null); if (u.RefMhz != 0 || u.RefMv != 0) Fail("usual load: no profile"); }
         // point editor (lower only): an entry caps its point and every point under it, never raises one, and is
         // ignored at or above the anchor
         {

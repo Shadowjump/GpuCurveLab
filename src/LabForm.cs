@@ -30,7 +30,7 @@ namespace GpuLab
         private List<ScanPoint> _plan = new List<ScanPoint>();
         private readonly List<Sample> _history = new List<Sample>();   // live dots on the chart (last 2 min)
         private Sample _last;
-        private int _typicalMv, _typicalMhz;
+        private int _typicalMv, _typicalMhz, _heavyMv, _heavyMhz;   // the profile's full and heavy phase (UsualLoad)
 
         // profile run
         private List<Phase> _phases; private int _phaseIdx = -1; private DateTime _phaseStart; private GlLoad _load;
@@ -222,6 +222,7 @@ namespace GpuLab
                 if (_guard.Enabled) { _guard.Stop(); CurveStore.ClearPending(); }   // clean close: not a crash
                 GuardSignal.Release();
                 if (_load != null) { _load.Close(); _load = null; }
+                CloseHeavy();
                 RestoreAfterProfile();   // closed during a profile: after the load is gone
                 _nvml.Dispose();
             };
@@ -255,12 +256,12 @@ namespace GpuLab
 
             // ---- Profile card
             var prof = _cardProf = CardPanel("1. LEARN YOUR GPU", new Point(724, 92), new Size(504, 232));
-            _lblProfNote = Note("Runs its own 3D load (light → full, ~6 min) and records the clocks, voltage, power and temps your GPU really uses.", new Point(12, 34), 480, 34);
+            _lblProfNote = Note("Runs its own 3D load (light → heavy, ~7 min) and records the clocks, voltage, power and temps your GPU really uses.", new Point(12, 34), 480, 34);
             prof.Controls.Add(_lblProfNote);
             _btnProfile = Btn("Profile my GPU", new Point(12, 70), 150, Accent); _btnProfile.Click += delegate { StartProfile(); };
             _btnStopProfile = Btn("Stop", new Point(168, 70), 70, Line); _btnStopProfile.Enabled = false; _btnStopProfile.Click += delegate { StopProfile("Stopped."); };
             prof.Controls.Add(_btnProfile); prof.Controls.Add(_btnStopProfile);
-            _lblProfile = Note("", new Point(246, 74), 210, 20); prof.Controls.Add(_lblProfile);
+            _lblProfile = Note("", new Point(246, 74), 210, 20); _lblProfile.TextChanged += delegate { FitProfileText(); }; prof.Controls.Add(_lblProfile);
             _lvPhases = List(new Point(12, 104), new Size(480, 118), new[] { "Load", "Busy", "MHz", "mV", "W", "°C (max)", "Held back by" }, new[] { 62, 44, 52, 44, 40, 62, 150 });
             prof.Controls.Add(_lvPhases);
 
@@ -361,7 +362,7 @@ namespace GpuLab
             };
             _btnUseSame = Btn("Apply: same speed", new Point(586, 226), 150, Line); _btnUseSame.Visible = false;
             _btnUseBest = Btn("Apply: best efficiency", new Point(742, 226), 170, Line); _btnUseBest.Visible = false;
-            _btnUseSame.Click += delegate { UseResult(Smart.SameSpeed(_plan, _typicalMhz, MarginMhz)); };
+            _btnUseSame.Click += delegate { UseResult(Smart.SameSpeed(_plan, Usual.RefMhz, MarginMhz)); };
             _btnUseMax = Btn("Apply: max OC", new Point(908, 226), 130, Line); _btnUseMax.Visible = false;
             _btnUseBest.Click += delegate { UseResult(Smart.BestEfficiency(_plan, MarginMhz)); };
             _btnUseMax.Click += delegate { UseResult(Smart.MaxOc(_plan, MarginMhz)); };
@@ -395,7 +396,7 @@ namespace GpuLab
             _btnProfile.Top = y; _btnStopProfile.Top = y;
             _btnStopProfile.Left = _btnProfile.Right + gap;
             _lblProfile.Left = _btnStopProfile.Right + gap; _lblProfile.Width = Math.Max(40, _cardProf.ClientSize.Width - _lblProfile.Left - pad);
-            _lblProfile.Top = y + (_btnProfile.Height - _lblProfile.Height) / 2;
+            FitProfileText();
             _lvPhases.Top = _btnProfile.Bottom + gap;
             _lvPhases.Height = Math.Max(_btnProfile.Height * 3, _cardProf.ClientSize.Height - _lvPhases.Top - pad);
 
@@ -635,6 +636,15 @@ namespace GpuLab
             _lblReco.Height = Math.Max(20, bottom - _lblReco.Top);
             // and across to the card's right margin: the card grows with the window, the text uses it (audit F-05)
             if (_lblProfNote != null) _lblReco.Width = Math.Max(40, _cardScan.ClientSize.Width - _lblReco.Left - _lblProfNote.Left);
+        }
+
+        /// <summary>The profile's status next to its buttons: one or two lines, centred on them.</summary>
+        private void FitProfileText()
+        {
+            int two = TextRenderer.MeasureText("Ag" + Environment.NewLine + "Ag", _lblProfile.Font).Height;
+            int need = TextRenderer.MeasureText(_lblProfile.Text.Length > 0 ? _lblProfile.Text : "Ag", _lblProfile.Font, new Size(_lblProfile.Width, int.MaxValue), TextFormatFlags.WordBreak).Height;
+            _lblProfile.Height = Math.Min(two, need) + 2;
+            _lblProfile.Top = _btnProfile.Top + (_btnProfile.Height - _lblProfile.Height) / 2;
         }
 
         private static void FitHeight(Label l, Control card)
@@ -1166,7 +1176,7 @@ namespace GpuLab
                 if (!StockForProfile(edited, mem)) return;
             }
             _profMem = mem;
-            _phases = Profile.Plan(); _phaseIdx = -1; _tuner = null;
+            _phases = Profile.Plan(); _phaseIdx = -1; _tuner = null; _loaded = null; _heavySkipped = null;
             KeepAwake.On();
             if (LoadMix.Load() == null && !GlLoad.UseFlat) _phases.Insert(0, new Phase { Name = TunePhase, Intensity = 1.0, Seconds = LoadTuner.Seconds });
             _btnProfile.Enabled = false; _btnStopProfile.Enabled = true; _btnPoints.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _lvPhases.Items.Clear();
@@ -1175,12 +1185,19 @@ namespace GpuLab
 
         private void NextPhase()
         {
-            if (_phaseIdx >= 0) { Profile.Summarize(_phases[_phaseIdx]); ShowPhases(); }
+            if (_phaseIdx >= 0)
+            {
+                Phase was = _phases[_phaseIdx];
+                Profile.Summarize(was); ShowPhases();
+                // Still under full load, at stock: what the stock curve really is (it can read lower at rest).
+                if (was.Name == Profile.Full && was.Samples.Count > 0 && _load != null && !_load.Closed) _loaded = NvCurve.Read();
+            }
             _phaseIdx++;
             if (_phaseIdx >= _phases.Count) { FinishProfile(); return; }
             Phase p = _phases[_phaseIdx];
             _phaseStart = Mono.Now;   // not the wall clock: a time sync or DST step ended the phase early or stretched it (audit FB-10)
             if (p.Intensity <= 0) { if (_load != null) { _load.Close(); _load = null; } }
+            else if (p.Name == Profile.Heavy) StartHeavy();
             else
             {
                 if (_load == null || _load.Closed)
@@ -1194,9 +1211,98 @@ namespace GpuLab
             }
         }
 
+        // ----- heavy phase: the scan's test load on the stock curve, held at its lightest share (LoadFill 0: the CUDA check) -----
+        // That gives the fastest clock the scan could prove at stock. Not left to LoadFill.Tick: with no clock to reach it climbs
+        // while the GPU still sits at its low start-up clock and then stays at a share that pins it far lower (2115, not 2535 MHz).
+        private CudaLoad _heavyCuda;
+        private volatile int _heavyRun;     // which start is the current one: a start that finishes after Stop closes its own loads
+        private string _heavySkipped;       // why the phase gave no reading (null = it did): the profile is saved without it
+        private List<CurvePoint> _loaded;   // the stock curve as read at the end of the full phase
+
+        /// <summary>Opens the loads on a thread of their own: the CUDA start takes seconds. The phase's time starts when they run.</summary>
+        private void StartHeavy()
+        {
+            if (_load != null) { _load.Close(); _load = null; }
+            int run = ++_heavyRun;
+            new System.Threading.Thread(delegate()
+            {
+                string err = null; GlLoad g = null; CudaLoad c = null;
+                try
+                {
+                    c = new CudaLoad();
+                    if (!c.Open() || !c.Prepare()) err = c.Error ?? c.LastCudaError ?? "the CUDA load would not start";
+                    else if (run == _heavyRun && !_closing)
+                    {
+                        g = new GlLoad("GPU load · close this window to stop", true);
+                        if (g.Error != null || g.Closed) err = g.Error ?? "the 3D load would not start";
+                        else if (!g.OnNvidia) err = "the 3D load ran on \"" + g.Renderer + "\"";
+                    }
+                }
+                catch (Exception ex) { err = ex.Message; }
+                Action drop = delegate { if (g != null) g.Close(); if (c != null) c.Dispose(); };
+                if (run != _heavyRun || _closing) { drop(); return; }
+                if (err != null) drop();
+                Ui(delegate
+                {
+                    if (run != _heavyRun) { if (err == null) drop(); return; }
+                    if (err != null) { SkipHeavy(err); return; }
+                    var share = new LoadFill();
+                    _load = g; _heavyCuda = c;
+                    c.Duty = share.CheckDuty; g.Intensity = share.Donut;
+                    c.Start();
+                    _phaseStart = Mono.Now;
+                });
+            }) { IsBackground = true, Name = "HeavyLoad" }.Start();
+        }
+
+        private void CloseHeavy()
+        {
+            _heavyRun++;
+            CudaLoad c = _heavyCuda; _heavyCuda = null;
+            if (c != null) c.Dispose();
+        }
+
+        /// <summary>No heavy reading: the profile is complete without it, results are then compared with the full phase as before.</summary>
+        private void SkipHeavy(string why)
+        {
+            _heavySkipped = why;
+            _phases.RemoveAll(p => p.Name == Profile.Heavy);
+            FinishProfile();
+        }
+
+        /// <summary>One look at the heavy phase. True = nothing more to do this tick.</summary>
+        private bool HeavyTick(Phase p, Sample s)
+        {
+            if (_heavyCuda == null) { _lblProfile.Text = "Starting the scan's heavy load…"; return true; }
+            if (_heavyCuda.LastCudaError != null) { SkipHeavy(_heavyCuda.LastCudaError); return true; }
+            if (_load.Error != null) { SkipHeavy(_load.Error); return true; }
+            if (s.TempC >= _pauseC)   // the scan pauses here too: what has settled until now counts, or nothing
+            {
+                if ((Mono.Now - _phaseStart).TotalSeconds >= p.SettleSeconds + 15) NextPhase(); else SkipHeavy("the GPU got too hot (" + s.TempC + " °C)");
+                return true;
+            }
+            return false;
+        }
+
+        private UsualLoad Usual { get { return new UsualLoad { Mv = _typicalMv, Mhz = _typicalMhz, HeavyMv = _heavyMv, HeavyMhz = _heavyMhz }; } }
+
+        private string UsualText()
+        {
+            return string.Format("Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv) + (Usual.HeavyCounts ? string.Format(" Heavy load: {0} MHz @ {1} mV.", _heavyMhz, _heavyMv) : "");
+        }
+
+        /// <summary>What the comparison with stock leaves out, one line for both views. Empty = nothing to add.</summary>
+        private string CompareNote(Smart.Pick max)
+        {
+            UsualLoad u = Usual;
+            if (u.HeavyCounts) return string.Format(" Compared with stock under the scan's heavy load ({0} MHz). Light games reach {1} MHz at stock; an applied result keeps them at its own clock.", u.HeavyMhz, u.Mhz);
+            return u.HeavyMhz <= 0 && max != null && max.Mhz < u.Mhz ? " Slower than your usual clock? The profile may have used a lighter load than the scan: profile again, it now measures both." : "";
+        }
+
         private void ProfileTick(Sample s)
         {
             Phase p = _phases[_phaseIdx];
+            if (p.Name == Profile.Heavy && HeavyTick(p, s)) return;
             int left = p.Seconds - (int)(Mono.Now - _phaseStart).TotalSeconds;
             int total = _phases.Skip(_phaseIdx + 1).Sum(x => x.Seconds) + Math.Max(0, left);
             if (_tuner == null) { s.Phase = p.Name; p.Samples.Add(s); }
@@ -1222,6 +1328,7 @@ namespace GpuLab
             int idx = _phaseIdx; _phaseIdx = -1; _tuner = null;
             KeepAwake.Off();
             if (_load != null) { var l = _load; _load = null; l.Close(); }
+            CloseHeavy();
             bool scanning = _scan != null && _scan.Running;
             _btnProfile.Enabled = !scanning; _btnStopProfile.Enabled = false; _btnPoints.Enabled = !scanning;   // the editor waits for the profile
             _btnApply.Enabled = _btnReset.Enabled = !scanning;
@@ -1232,13 +1339,18 @@ namespace GpuLab
 
         private void FinishProfile()
         {
-            Phase full = _phases.Last();
-            // Still under full load, at stock: what the stock curve really is (it can read lower at rest).
-            List<CurvePoint> loaded = full.Intensity >= 1 && full.Samples.Count > 0 && _load != null && !_load.Closed ? NvCurve.Read() : null;
-            if (loaded != null && loaded.All(p => p.OffsetMhz == 0)) StockRef.Save(loaded);
+            Phase full = _phases.First(p => p.Name == Profile.Full), heavy = _phases.FirstOrDefault(p => p.Name == Profile.Heavy);
+            if (_loaded != null && _loaded.All(p => p.OffsetMhz == 0)) StockRef.Save(_loaded);
             _typicalMv = full.MedMv; _typicalMhz = full.MedMhz;
+            if (heavy != null)
+            {
+                CurvePoint h = heavy.MedMv > 0 && _curve != null ? Smart.Anchor(_curve, heavy.MedMv) : null;
+                string bad = heavy.MedMv <= 0 || heavy.MedMhz <= 0 ? "no clock or voltage reading" : Profile.FullLoadProblem(heavy, h != null ? h.BaseMhz : 0);
+                if (bad != null) { _heavySkipped = bad; _phases.Remove(heavy); heavy = null; }
+            }
+            _heavyMv = heavy != null ? heavy.MedMv : 0; _heavyMhz = heavy != null ? heavy.MedMhz : 0;
             string tuners = OtherTuners.Running();
-            StopProfile(string.Format("Done. Usual full load: {0} MHz @ {1} mV.{2}", _typicalMhz, _typicalMv, tuners.Length > 0 ? " " + tuners + " is running: if it changes clocks, set it to stock and profile again." : ""));
+            StopProfile(string.Format("{0}{1}{2}", UsualText(), _heavySkipped != null ? " No heavy-load reading: " + _heavySkipped + "." : "", tuners.Length > 0 ? " " + tuners + " is running: if it changes clocks, set it to stock and profile again." : ""));
             if (_typicalMv <= 0 || _typicalMhz <= 0) { _lblProfile.Text = "Profile failed: the GPU voltage or clock could not be read."; return; }
             CurvePoint at = Smart.Anchor(_curve, _typicalMv);   // the profile runs on the stock curve (StartProfile)
             string problem = Profile.FullLoadProblem(full, at != null ? at.BaseMhz : 0);
@@ -1246,26 +1358,24 @@ namespace GpuLab
             {
                 // Not saved: the scan would plan around a clock the GPU only showed because it was half idle.
                 // The table keeps showing this run (with its Busy %); the scan keeps the last saved profile, if any.
-                int oldMv = _typicalMv, oldMhz = _typicalMhz; _typicalMv = 0; _typicalMhz = 0;
-                try
-                {
-                    foreach (string l in LabPaths.ReadLinesShared(ProfilePath) ?? new string[0])
-                        { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out _typicalMv); Inv.TryInt(f[2], out _typicalMhz); } }
-                }
-                catch { }
+                int oldMv = _typicalMv, oldMhz = _typicalMhz; UsualLoad saved = new UsualLoad();
+                try { saved = UsualLoad.Parse(LabPaths.ReadLinesShared(ProfilePath)); } catch { }
+                TakeUsual(saved);
                 FlatLoadForm.ForgetPasses();
                 string msg = string.Format("Profile not saved: {0} ({1} MHz @ {2} mV, {3:F0} W), so that is not its real full-load clock.", problem, oldMhz, oldMv, full.MedW);
                 _lblProfile.Text = msg;
                 MessageBox.Show(this, msg + "\n\nOn a laptop: switch to discrete GPU / dGPU-only mode (MUX, in the maker's app or BIOS), plug in the charger, and close games, video and other GPU apps. Check that no frame-rate cap is set in the NVIDIA app or Control Panel. Then profile again.\n\nIf it still happens, please add the GPU info report to a GitHub issue.", "Profile");
                 return;
             }
-            if (!SaveProfile()) { _typicalMv = 0; _typicalMhz = 0; return; }
+            if (!SaveProfile()) { TakeUsual(new UsualLoad()); return; }
             ReadCurve(); PrefillSafe();
             RebuildPlan(); RefreshScanList();
             // "--profile --autoscan" (started on purpose with those words): carry on with the scan, no question asked.
             string[] args = Environment.GetCommandLineArgs();
             if (!_autoScanned && Array.IndexOf(args, "--profile") > 0 && Array.IndexOf(args, "--autoscan") > 0) { _autoScanned = true; StartScan(false); }
         }
+
+        private void TakeUsual(UsualLoad u) { _typicalMv = u.Mv; _typicalMhz = u.Mhz; _heavyMv = u.HeavyMv; _heavyMhz = u.HeavyMhz; }
 
         private bool _autoScanned;
 
@@ -1300,11 +1410,11 @@ namespace GpuLab
             catch (Exception ex) { _lblProfile.Text = "The saved profile could not be read: " + ex.Message; return; }
             if (lines == null) { _lblProfile.Text = "Not profiled yet."; return; }
             _phases = new List<Phase>();
+            TakeUsual(UsualLoad.Parse(lines));
             foreach (string l in lines)
             {
                 string[] f = l.Split(' ');
-                if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out _typicalMv); Inv.TryInt(f[2], out _typicalMhz); }
-                else if (f[0] == "phase" && f.Length >= 8)
+                if (f[0] == "phase" && f.Length >= 8)
                 {
                     var p = new Phase { Name = f[1], MainLimit = f[7].Replace('_', ' ') };
                     Inv.TryInt(f[2], out p.MedMhz); Inv.TryInt(f[3], out p.MedMv);
@@ -1315,7 +1425,7 @@ namespace GpuLab
                 }
             }
             ShowPhases();
-            _lblProfile.Text = string.Format("Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv);
+            _lblProfile.Text = UsualText();
         }
 
         // ---------------- scanner (UI + plan only) ----------------
@@ -1424,9 +1534,10 @@ namespace GpuLab
             string s = string.Format("{0} MHz @ {1} mV", p.Mhz, p.Mv);
             SavedCurve a = AppliedLabCurve();
             string on = IsApplied(p, a) ? "  ✓ applied" : "";
-            double pw = Smart.PowerVs(p.Mv, p.Mhz, _typicalMv, _typicalMhz);
+            UsualLoad u = Usual;
+            double pw = Smart.PowerVs(p.Mv, p.Mhz, u.RefMv, u.RefMhz);
             if (pw <= 0) return s + "." + on;
-            int dMhz = p.Mhz - _typicalMhz, dPw = (int)Math.Round((pw - 1) * 100);
+            int dMhz = p.Mhz - u.RefMhz, dPw = (int)Math.Round((pw - 1) * 100);
             return s + string.Format(" ({0}, roughly {1} power).", dMhz == 0 ? "same speed" : dMhz.ToString("+0;-0") + " MHz", dPw == 0 ? "the same" : Math.Abs(dPw) + " % " + (dPw < 0 ? "less" : "more")) + on;
         }
 
@@ -1501,15 +1612,19 @@ namespace GpuLab
             // No scroll bar while every row fits; a wide scan range (many voltages) gets one instead of hidden rows.
             UpdateScanScroll();
             _lvScan.EndUpdate();
-            Smart.Pick same = Smart.SameSpeed(_plan, _typicalMhz, MarginMhz), best = Smart.BestEfficiency(_plan, MarginMhz), max = Smart.MaxOc(_plan, MarginMhz);
+            Smart.Pick same = Smart.SameSpeed(_plan, Usual.RefMhz, MarginMhz), best = Smart.BestEfficiency(_plan, MarginMhz), max = Smart.MaxOc(_plan, MarginMhz);
             string head = _typicalMv > 0
                 ? string.Format("Your usual full load: {0} MHz @ {1} mV. The scan tests {2} voltages from {3} to {4} mV.", _typicalMhz, _typicalMv, _plan.Count(p => p.Scheduled),
                     _plan.Where(p => p.Scheduled).Select(p => p.VoltageMv).FirstOrDefault(), _plan.Where(p => p.Scheduled).Select(p => p.VoltageMv).LastOrDefault())
                 : "Profile your GPU first: the scan is planned around the voltage it really runs at.";
             string reco = best == null ? "\nRecommendations appear here after the scan:\n• Same speed, less power: lowest voltage that holds your usual clock, plus the safety margin.\n• Best efficiency: the most MHz per mV (lowest voltage that still clocks high).\n• Max OC: the highest stable clock at the lowest voltage that holds it."
-                : "" + (same != null ? "\nSame speed, less power: " + PickText(same) : _typicalMhz > 0 ? "\nSame speed, less power: no voltage passed your usual clock plus the " + MarginMhz + " MHz margin" : "")
+                : "" + (same != null ? "\nSame speed, less power: " + PickText(same) : _typicalMhz > 0 ? "\nSame speed, less power: no voltage passed your " + (Usual.HeavyCounts ? "stock" : "usual") + " clock plus the " + MarginMhz + " MHz margin" : "")
                 + "\nBest efficiency: " + PickText(best)
                 + "\nMax OC: " + PickText(max);
+            // With results the first line says what they are compared with (the range stands in the boxes above): a fifth line
+            // does not fit over the buttons at the window's normal size.
+            if (best != null && Usual.HeavyCounts) head = string.Format("At stock: {0} MHz under this heavy load, {1} MHz in light games. An applied result caps both.", _heavyMhz, _typicalMhz);
+            else if (best != null && CompareNote(max).Length > 0) head = string.Format("Usual full load: {0} MHz @ {1} mV, maybe with a lighter load than the scan: profile again.", _typicalMhz, _typicalMv);
             _lblReco.Text = head + reco;
             if (_btnUseSame != null) { _btnUseSame.Visible = same != null && !running; _btnUseBest.Visible = best != null && !running; _btnUseMax.Visible = max != null && !running; _chkAuto2.Visible = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible; _chkAuto.Visible = !_chkAuto2.Visible; bool inScan = (same != null || best != null || max != null) && !running; if (inScan != _autoInScan) { _autoInScan = inScan; Relayout(); } }   // one tick box on screen: next to the results when there are any
             if (_btnUseSame != null)
@@ -1574,6 +1689,8 @@ namespace GpuLab
                     using (var pen = new Pen(Warn, 2f)) g.DrawEllipse(pen, X(now.VoltageMv) - 7, Y(_scan.CurrentMhz) - 7, 14, 14);
                 if (_typicalMv > 0)
                     using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5, Y(_typicalMhz) - 5, 10, 10); g.DrawString("usual full load", f, b, X(_typicalMv) + 8, Y(_typicalMhz) - th); }
+                if (Usual.HeavyCounts)
+                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_heavyMv) - 5, Y(_heavyMhz) - 5, 10, 10); g.DrawString("heavy load", f, b, X(_heavyMv) + 8, Y(_heavyMhz) + 6); }
                 using (var b = new SolidBrush(Color.FromArgb(70, Accent)))
                     foreach (Sample s in _history) if (s.VoltageMv >= vMin && s.CoreMhz > 0) g.FillEllipse(b, X(s.VoltageMv) - 2.5f, Y(s.CoreMhz) - 2.5f, 5, 5);
                 if (_last != null && _last.VoltageMv >= vMin && _last.CoreMhz > 0)

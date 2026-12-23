@@ -304,7 +304,7 @@ namespace GpuLab
 
             // 1 · learn
             _sCard1 = SCard("STEP 1", "Learn your GPU");
-            _s1Note = SNote("About 6 minutes of 3D load: records the clock, voltage and power your GPU really runs at.");
+            _s1Note = SNote("About 7 minutes of 3D load: records the clock, voltage and power your GPU really runs at.");
             _s1Go = SBtn("Profile my GPU", Accent); _s1Go.Click += delegate { StartProfile(); };
             _s1Stop = SBtn("Stop", Line); _s1Stop.Click += delegate { StopProfile("Stopped."); };
             _s1Status = SNote(""); _s1Status.ForeColor = Txt;
@@ -537,7 +537,7 @@ namespace GpuLab
                 _sTile["Power"].Text = s.PowerW.ToString("F0") + " W";
                 _sTile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL);
             }
-            relayout |= Mirror(_s1Status, _blocked ?? (_lblProfile.Text.Length > 0 ? _lblProfile.Text : _typicalMhz > 0 ? string.Format("Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv) : "Not profiled yet."));
+            relayout |= Mirror(_s1Status, _blocked ?? (_lblProfile.Text.Length > 0 ? _lblProfile.Text : _typicalMhz > 0 ? UsualText() : "Not profiled yet."));
             relayout |= MirrorButton(_s1Go, _btnProfile, _typicalMhz > 0 && _btnProfile.Text == "Profile my GPU" ? "Profile again" : null)
                       | MirrorButton(_s1Stop, _btnStopProfile, null);
 
@@ -558,9 +558,9 @@ namespace GpuLab
             if (_s2Count.Text != count) { _s2Count.Text = count; relayout = true; }
             if (Math.Abs(v - _sProgValue) > 1e-6 || fin != _sProgDone) { _sProgValue = v; _sProgDone = fin; _sProg.Invalidate(); }
 
-            Smart.Pick[] picks = { Smart.SameSpeed(_plan, _typicalMhz, MarginMhz), Smart.BestEfficiency(_plan, MarginMhz), Smart.MaxOc(_plan, MarginMhz) };
+            Smart.Pick[] picks = { Smart.SameSpeed(_plan, Usual.RefMhz, MarginMhz), Smart.BestEfficiency(_plan, MarginMhz), Smart.MaxOc(_plan, MarginMhz) };
             SavedCurve on = AppliedLabCurve();
-            string sig = string.Join("|", picks.Select(p => p == null ? "-" : p.Mv + "/" + p.Mhz).ToArray()) + "|" + (on == null ? "" : on.Mv + "/" + on.Mhz + "/" + on.Margin + "/" + on.Lowered.Count) + "|" + MarginMhz + "|" + _chkPoints.Checked + "|" + LabBusy;
+            string sig = string.Join("|", picks.Select(p => p == null ? "-" : p.Mv + "/" + p.Mhz).ToArray()) + "|" + (on == null ? "" : on.Mv + "/" + on.Mhz + "/" + on.Margin + "/" + on.Lowered.Count) + "|" + Usual.RefMv + "/" + Usual.RefMhz + "|" + MarginMhz + "|" + _chkPoints.Checked + "|" + LabBusy;
             if (sig != _sSig)
             {
                 _sSig = sig; relayout = true;
@@ -570,7 +570,7 @@ namespace GpuLab
                     o.Pick = p;
                     o.Active = IsApplied(p, on);   // same point, margin and hand-lowered points: Apply would change nothing
                     o.Value.Text = p == null ? "—" : p.Mhz + " MHz @ " + p.Mv + " mV";
-                    o.Sub.Text = p != null ? OptionGain(p) : i == 0 && picks[1] != null && _typicalMhz > 0 ? "No voltage passed your usual clock\nplus the safety margin." : "No result for this yet.";
+                    o.Sub.Text = p != null ? OptionGain(p) : i == 0 && picks[1] != null && _typicalMhz > 0 ? "No voltage passed your " + (Usual.HeavyCounts ? "stock" : "usual") + " clock\nplus the safety margin." : "No result for this yet.";
                     o.Go.Text = o.Active ? "✓ Active" : "Apply";
                     o.Go.Enabled = p != null && !LabBusy && _blocked == null;
                     o.Go.BackColor = o.Active ? Color.FromArgb(30, 120, 56) : i == 0 ? Accent : Line;
@@ -580,19 +580,21 @@ namespace GpuLab
             }
             _s3Reset.Enabled = _btnReset.Enabled && !scanning;
             // a raised safety margin is a choice made in Settings: show it where the options are
-            string foot = S3FootText + (MarginMhz != Search.DefaultMarginMhz ? " Safety margin: " + MarginMhz + " MHz (Settings)." : "");
+            string foot = S3FootText + (MarginMhz != Search.DefaultMarginMhz ? " Safety margin: " + MarginMhz + " MHz (Settings)." : "")
+                + (picks.Any(p => p != null) ? CompareNote(picks[2]) : "");
             if (_s3Foot.Text != foot) { _s3Foot.Text = foot; relayout = true; }
             if (_s3Auto.Checked != _chkAuto.Checked) _s3Auto.Checked = _chkAuto.Checked;
             _s3Auto.Enabled = _chkAuto.Enabled;
             if (relayout) SimpleLayout();
         }
 
-        /// <summary>"same clock · about 23 % less power" against the usual full load.</summary>
+        /// <summary>"same clock · about 23 % less power" against the stock GPU (UsualLoad.RefMhz).</summary>
         private string OptionGain(Smart.Pick p)
         {
-            double pw = Smart.PowerVs(p.Mv, p.Mhz, _typicalMv, _typicalMhz);
-            int dMhz = p.Mhz - _typicalMhz;
-            string clock = dMhz == 0 ? "your usual clock" : dMhz.ToString("+0;-0") + " MHz vs usual";
+            UsualLoad u = Usual;
+            double pw = Smart.PowerVs(p.Mv, p.Mhz, u.RefMv, u.RefMhz);
+            int dMhz = p.Mhz - u.RefMhz;
+            string clock = dMhz == 0 ? (u.HeavyCounts ? "stock clock, heavy load" : "your usual clock") : dMhz.ToString("+0;-0") + " MHz vs " + (u.HeavyCounts ? "stock, heavy load" : "usual");
             if (pw <= 0) return clock;
             int dPw = (int)Math.Round((pw - 1) * 100);
             return clock + "\n" + (dPw == 0 ? "same power" : "about " + Math.Abs(dPw) + " % " + (dPw < 0 ? "less" : "more") + " power");

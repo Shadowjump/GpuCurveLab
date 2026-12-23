@@ -66,18 +66,26 @@ Watts and clock are the honest numbers.
 - **current curve** (blue): what the GPU uses now. After you apply a result it goes flat at the top.
 - **live** (red dot): where the GPU is running this second.
 - **stable (scan)** (green dots): the highest clock the scan proved at each voltage.
-- **usual full load** (orange square): where your GPU settles under a heavy game, from the profile.
+- **usual full load** (orange square): where your GPU settles at full load, from the profile.
+- **heavy load** (second orange square, only when it is clearly slower): the same under the scan's own, heavier load.
 - **Update card** (lower right, only when there is one; in Simple view it opens as a small window): a newer release is out. **Update and restart** downloads it,
   checks it against the release's SHA-256, replaces the exe and reopens the lab; your profile, results and curve stay.
   It waits while a profile or scan runs. **What's new** opens the release page.
 
 ### 1. Learn your GPU
-**Profile my GPU** (*Profile again* in the Simple view once there is a profile) runs the app's own 3D load in a window for about 6 minutes: idle, light, medium, full. The table
+**Profile my GPU** (*Profile again* in the Simple view once there is a profile) runs the app's own 3D load in a window for about 7 minutes: idle, light, medium, full, heavy. The table
 shows the clock, voltage, power and temperature at each level and what held the GPU back. The **Full** row is your
 *usual full load*: the scan is planned around it. Run the profile again if you change the laptop's power mode, the
 power limit or the cooling (e.g. a cooling pad). Scan results are filed under the voltages planned from that usual
 voltage, so after a profile that lands a few mV away the list can start empty: nothing is deleted, and the profile
 before it is kept as `profile.prev.txt` in the data folder.
+
+**Heavy** (new after 0.3.13) is the load the scan tests with. It draws more power per MHz than most games, so a GPU at its power
+limit runs slower under it: an RTX 5070 Ti laptop held about 2690 MHz under the lighter full load and about 2535 MHz under this
+one, both at stock. The full row still decides which voltages are scanned; the results are compared with the heavy row, so
+*-30 MHz* means 30 MHz slower than stock **under the same load**. An applied result is a fixed top clock: light games that ran
+faster than that at stock then run at the result's clock. A profile from 0.3.13 or older has no heavy row: profile again to get
+it. If the heavy load can't start, the profile is saved without the row and says why.
 
 The profile measures the stock GPU. If a curve is applied it asks first and resets it: apply a curve again afterwards. A
 memory overclock is only taken off while the profile runs and goes back when it ends or is stopped.
@@ -169,8 +177,8 @@ The **table** has one row per tested voltage:
 efficiency.
 
 The three **Apply** buttons under the results apply a ready-made curve (you confirm first):
-- **same speed**: your usual full-load clock at the lowest voltage that passed it with the safety margin to spare (15 MHz by
-  default). Best default for laptops. Up to 0.3.11.1 the default margin didn't count here, so this pick may now be a step
+- **same speed**: your stock clock (the profile's heavy row when it is clearly slower than the full row, else the full row) at
+  the lowest voltage that passed it with the safety margin to spare (15 MHz by default). Best default for laptops. Up to 0.3.11.1 the default margin didn't count here, so this pick may now be a step
   higher in voltage; the curve you already applied doesn't change by itself.
 - **best efficiency**: the most MHz per mV among the proven results (the knee), close to the most clock per watt.
 - **max OC** (*Most performance* in the Simple view): the highest clock that passed, minus the safety margin (15 MHz by default), at the lowest voltage that

@@ -132,8 +132,8 @@ namespace GpuLab
             mv = mhz = 0;
             try
             {
-                foreach (string l in LabPaths.ReadLinesShared(Path.Combine(LabPaths.Dir, "profile.txt")) ?? new string[0])
-                { string[] f = l.Split(' '); if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out mv); Inv.TryInt(f[2], out mhz); } }
+                UsualLoad u = UsualLoad.Parse(LabPaths.ReadLinesShared(Path.Combine(LabPaths.Dir, "profile.txt")));
+                mv = u.Mv; mhz = u.Mhz;
             }
             catch { }
         }

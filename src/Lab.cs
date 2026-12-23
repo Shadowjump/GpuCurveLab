@@ -19,7 +19,10 @@ namespace GpuLab
 
     internal static class Profile
     {
-        /// <summary>Idle → light → medium → full (long, so temps and power settle like a long gaming session).</summary>
+        public const string Full = "Full", Heavy = "Heavy";
+
+        /// <summary>Idle → light → medium → full (long, so temps and power settle like a long gaming session) → heavy: the scan's
+        /// own test load. Full finds the voltage the scan is planned around, heavy the clock its results are compared with.</summary>
         public static List<Phase> Plan()
         {
             return new List<Phase>
@@ -27,7 +30,8 @@ namespace GpuLab
                 new Phase { Name = "Idle",   Intensity = 0,    Seconds = 15,  SettleSeconds = 5 },
                 new Phase { Name = "Light",  Intensity = 0.3,  Seconds = 45,  SettleSeconds = 20 },
                 new Phase { Name = "Medium", Intensity = 0.6,  Seconds = 45,  SettleSeconds = 20 },
-                new Phase { Name = "Full",   Intensity = 1.0,  Seconds = 240, SettleSeconds = 120 },
+                new Phase { Name = Full,     Intensity = 1.0,  Seconds = 240, SettleSeconds = 120 },
+                new Phase { Name = Heavy,    Intensity = 1.0,  Seconds = 90,  SettleSeconds = 45 },
             };
         }
 
@@ -71,6 +75,35 @@ namespace GpuLab
 
         public static int Median(IEnumerable<int> v) { var a = v.OrderBy(x => x).ToList(); return a.Count == 0 ? 0 : a[a.Count / 2]; }
         public static double MedianD(IEnumerable<double> v) { var a = v.OrderBy(x => x).ToList(); return a.Count == 0 ? 0 : a[a.Count / 2]; }
+    }
+
+    /// <summary>
+    /// What profile.txt says this GPU runs at on its stock curve. The full phase of a laptop's profile is a light load, the
+    /// scan's is heavy: at a power limit the two settle far apart (RTX 5070 Ti laptop, 140 W: 2692 MHz against 2535). Up to
+    /// 0.3.13 scan results were compared with the light one, so a good result read "-210 MHz" and "same speed" found nothing.
+    /// </summary>
+    internal struct UsualLoad
+    {
+        public int Mv, Mhz;             // full phase: the voltage range of the scan is planned around it. 0 = not profiled
+        public int HeavyMv, HeavyMhz;   // heavy phase: 0 = not measured (profiles up to 0.3.13, or the load would not run)
+
+        /// <summary>The heavy load really runs slower. Within the clock's own wobble the two are the same.</summary>
+        public bool HeavyCounts { get { return Mhz > 0 && HeavyMv > 0 && HeavyMhz > 0 && HeavyMhz < Mhz - LoadFill.SlipMhz; } }
+        /// <summary>The stock point scan results are compared with: like with like.</summary>
+        public int RefMv { get { return HeavyCounts ? HeavyMv : Mv; } }
+        public int RefMhz { get { return HeavyCounts ? HeavyMhz : Mhz; } }
+
+        public static UsualLoad Parse(IEnumerable<string> profileLines)
+        {
+            var u = new UsualLoad();
+            foreach (string l in profileLines ?? new string[0])
+            {
+                string[] f = l.Split(' ');
+                if (f[0] == "typical" && f.Length >= 3) { Inv.TryInt(f[1], out u.Mv); Inv.TryInt(f[2], out u.Mhz); }
+                else if (f[0] == "phase" && f.Length >= 4 && f[1] == Profile.Heavy) { Inv.TryInt(f[2], out u.HeavyMhz); Inv.TryInt(f[3], out u.HeavyMv); }
+            }
+            return u;
+        }
     }
 
     /// <summary>A voltage point the scanner tests, and what it found so far (rebuilt from the journal on every start).</summary>
@@ -541,7 +574,7 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// Your usual clock at the lowest voltage that passed it plus the safety margin, like the other two picks. Null = no
+        /// The clock the GPU holds at stock (UsualLoad.RefMhz) at the lowest voltage that passed it plus the safety margin, like the other two picks. Null = no
         /// voltage did. Up to 0.3.11.1 the default margin asked for nothing extra (it can cost voltage: 885 mV passed 2730,
         /// usual 2722, and the pick went to 935 mV), so a pick could sit exactly at its proven clock: 1650 @ 737 mV on an
         /// RTX 3070 Ti laptop, where 1665 failed. Owner's choice 2026-12-22: the margin always counts.
