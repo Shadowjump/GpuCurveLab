@@ -31,12 +31,15 @@ namespace GpuLab
 
         public static Dictionary<string, GameClocks> Read(IEnumerable<string> lines)
         {
-            var d = new Dictionary<string, GameClocks>();
+            var d = new Dictionary<string, GameClocks>(); var done = new Dictionary<string, string>();
             foreach (string raw in lines)
             {
                 string[] f = raw.Split(' ');
                 if (f.Length < 5) continue;
-                if (f[2] == "RESET") { d.Clear(); continue; }
+                if (f[2] == "RESET") { d.Clear(); done.Clear(); continue; }
+                // Continue on a finished scan can write a row's old result once more (Smart.Reopen): nothing changed then
+                string was; if (f[2] == "DONE" && done.TryGetValue(f[3], out was) && was == f[4]) continue;
+                if (f[2] == "DONE") done[f[3]] = f[4]; else if (f[2] == "FAIL") done.Remove(f[3]);
                 if (f[2] == "DONE" || f[2] == "FAIL") { foreach (string k in d.Keys.Where(k => !k.StartsWith("0/")).ToList()) d.Remove(k); continue; }
                 if (f[2] != "GAME") continue;
                 Match m = Line.Match(raw);

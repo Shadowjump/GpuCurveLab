@@ -538,6 +538,7 @@ static class Sim {
               if (d.Count != 2 || !d.TryGetValue(GameClocks.Key(k[0], 15, 2745), out b) || b.Note(k[0], 15, 2745) != g.Note(k[0], 15, 2745)) Fail("game: not read back");
               if (miss.Count != 2 || miss.Contains(null) || GameClocks.Missing(k, d, 30, 2745).Count != 3 || GameClocks.Missing(k, d, 15, 2512).Count != 4) Fail("game: missing after two: " + miss.Count);
               ps = rows(); if (j.Replay(ps, true) != null || ps.Any(p => p.State != "done" || p.ColdDue)) Fail("game: the lines changed a finished result");
+              j.Write("DONE", 960, 2925, "confirmed"); if (j.Games().Count != 2) Fail("game: the same result once more outdates them"); j.Write("DONE", 960, 2940, "confirmed"); if (j.Games().Count != 1) Fail("game: a new result doesn't outdate them"); j.Write("DONE", 960, 2925, "confirmed");
               j.Write("RUN", 910, 2745, "x"); ps = rows(); string m = j.Replay(ps, true);   // the PC froze here
               if (m == null || !m.Contains("finished curve") || !ps[1].Todo || ps[1].FailMhz != 2745 || ps[0].State != "done" || Smart.ProvenAt(ps, 910) != 2730) Fail("game: a crash in a run: " + m);
               if (j.Games().Count != 1) Fail("game: old curves kept after a fail"); j.Write("RESET", 0, 0, ""); if (j.Games().Count != 0) Fail("game: kept after start over");

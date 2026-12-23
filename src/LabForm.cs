@@ -1557,10 +1557,10 @@ namespace GpuLab
             return s + string.Format(" ({0}, roughly {1} power).", dMhz == 0 ? "same speed" : dMhz.ToString("+0;-0") + " MHz", dPw == 0 ? "the same" : Math.Abs(dPw) + " % " + (dPw < 0 ? "less" : "more")) + on;
         }
 
-        private string GameName(Smart.Pick p) { return p.Mhz + " @ " + p.Mv + (IsApplied(p, AppliedLabCurve()) ? " ✓ applied" : ""); }
-        private static string GameText(GameClocks g)
+        private string GameName(Smart.Pick p) { return p.Mhz + " @ " + p.Mv + (IsApplied(p, AppliedLabCurve()) ? " ✓" : ""); }
+        private static string GameText(GameClocks g, bool watts)
         {
-            return string.Format("light games {0} MHz @ {1} mV, {2} W · heavy {3} MHz @ {4} mV, {5} W", g.LightMhz, g.LightMv, g.LightW, g.HeavyMhz, g.HeavyMv, g.HeavyW);
+            return string.Format(watts ? "light {0} MHz @ {1} mV, {2} W · heavy {3} MHz @ {4} mV, {5} W" : "light {0} MHz @ {1} mV · heavy {3} MHz @ {4} mV", g.LightMhz, g.LightMv, g.LightW, g.HeavyMhz, g.HeavyMv, g.HeavyW);
         }
 
         private Font _scanFont;
@@ -1657,9 +1657,15 @@ namespace GpuLab
             GameClocks gs = Game(null);
             if (best != null && gs != null && Game(best) != null && Game(max) != null && (same == null || Game(same) != null))
             {
-                head = "At stock: " + GameText(gs);
-                reco = "\n" + (same != null ? "Same speed (" + GameName(same) + "): " + GameText(Game(same)) : "Same speed: no voltage passed your " + (Usual.HeavyCounts ? "stock" : "usual") + " clock plus the " + MarginMhz + " MHz margin")
-                    + "\nBest efficiency (" + GameName(best) + "): " + GameText(Game(best)) + "\nMax OC (" + GameName(max) + "): " + GameText(Game(max));
+                // one line each (a fifth one is cut off): a narrow window gets them without the watts
+                for (int watts = 1; watts >= 0; watts--)
+                {
+                bool w = watts > 0;
+                head = "At stock: " + GameText(gs, w).Replace("light", "light games").Replace("heavy", "heavy games");
+                reco = "\n" + (same != null ? "Same speed (" + GameName(same) + "): " + GameText(Game(same), w) : "Same speed: no voltage passed your " + (Usual.HeavyCounts ? "stock" : "usual") + " clock plus the " + MarginMhz + " MHz margin")
+                    + "\nBest efficiency (" + GameName(best) + "): " + GameText(Game(best), w) + "\nMax OC (" + GameName(max) + "): " + GameText(Game(max), w);
+                if (TextRenderer.MeasureText(head + reco, _lblReco.Font).Width <= _lblReco.Width) break;
+                }
             }
             _lblReco.Text = head + reco;
             if (_btnUseSame != null) { _btnUseSame.Visible = same != null && !running; _btnUseBest.Visible = best != null && !running; _btnUseMax.Visible = max != null && !running; _chkAuto2.Visible = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible; _chkAuto.Visible = !_chkAuto2.Visible; bool inScan = (same != null || best != null || max != null) && !running; if (inScan != _autoInScan) { _autoInScan = inScan; Relayout(); } }   // one tick box on screen: next to the results when there are any
