@@ -4,6 +4,8 @@
 // LW_LOCK=2000 caps the clock (needs Administrator; unlocked at the end). The curve itself is never touched.
 // LoadWatt fill seconds   (the scan's test load with its LoadFill controller; use with LW_LOCK as the clock under test)
 // LW_START=1 begins at that heavy share, as after an easier step; LW_LOCK - 30 is then the clock it has to reach
+// LoadWatt sweep seconds mv:mhz mv:mhz ...   (the scan's load on a flat curve per point, built as Apply builds it; WRITES THE CURVE,
+// stock again at the end. Admin. A wrong result ends that point.)
 // LoadWatt gl|cuda|both seconds [shells tex math texsize] [shot.png]
 using System;
 using System.Drawing;
@@ -16,14 +18,14 @@ namespace GpuLab
         private static int Main(string[] a)
         {
             string mode = a[0]; int secs = int.Parse(a[1]);
-            if (a.Length > 5) { GlLoadForm.Shells = int.Parse(a[2]); GlLoadForm.FixedMix = new LoadMix { Tex = int.Parse(a[3]), Math = int.Parse(a[4]) }; GlLoadForm.TexSize = int.Parse(a[5]); }
+            if (a.Length > 5 && mode != "sweep") { GlLoadForm.Shells = int.Parse(a[2]); GlLoadForm.FixedMix = new LoadMix { Tex = int.Parse(a[3]), Math = int.Parse(a[4]) }; GlLoadForm.TexSize = int.Parse(a[5]); }
             var nv = new Nvml(); CudaWorker c = null; GlLoad g = null;
             if (Environment.GetEnvironmentVariable("LW_DONUT") == "1") typeof(GlLoad).GetField("_flat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).SetValue(null, 0);
             string lockErr; string lk = Environment.GetEnvironmentVariable("LW_LOCK");
             if (lk != null && !Nvml.LockMaxClock(int.Parse(lk), out lockErr)) { Console.WriteLine("lock: " + lockErr); return 1; }
             try {
             if (mode == "tune" && GlLoad.UseFlat) { Console.WriteLine("tune: this is a laptop GPU, the flat load has no mixes to tune"); return 1; }
-            if (a.Length > 5 && GlLoad.UseFlat) Console.WriteLine("note: laptop GPU, the flat load ignores the mix arguments");
+            if (a.Length > 5 && mode != "sweep" && GlLoad.UseFlat) Console.WriteLine("note: laptop GPU, the flat load ignores the mix arguments");
             if (mode == "tune")
             {
                 g = new GlLoad("LoadWatt"); g.Intensity = 1;
@@ -34,6 +36,7 @@ namespace GpuLab
                 g.Close(); return 0;
             }
             if (mode == "fill") return Fill(nv, secs);
+            if (mode == "sweep") return Sweep(nv, secs, a);
             if (mode != "gl") { c = new CudaWorker(); if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; } if (mode == "both") c.Duty = Environment.GetEnvironmentVariable("LW_DUTY") == null ? LoadFill.CheckShare : double.Parse(Environment.GetEnvironmentVariable("LW_DUTY"), System.Globalization.CultureInfo.InvariantCulture); c.Start(); }
             if (mode != "cuda") { g = new GlLoad("LoadWatt"); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; } g.Intensity = Environment.GetEnvironmentVariable("LW_INT") == null ? 1 : double.Parse(Environment.GetEnvironmentVariable("LW_INT"), System.Globalization.CultureInfo.InvariantCulture); }
             DateTime t0 = DateTime.Now; double w = 0, maxW = 0, load = 0; int n = 0, temp = 0, mhz = 0, mv = 0; long f0 = 0; string why = "";
@@ -56,13 +59,61 @@ namespace GpuLab
             } finally { if (lk != null) Nvml.UnlockClocks(); }
         }
 
+        private static int Sweep(Nvml nv, int secs, string[] a)
+        {
+            if (!NvCurve.ResetToStock()) { Console.WriteLine("no curve access: " + NvCurve.LastError); return 1; }
+            var c = new CudaWorker(); GlLoad g = null;
+            try
+            {
+                if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; }
+                g = new GlLoad("LoadWatt sweep", true); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; }
+                var fill = new LoadFill(); int pause = nv.PauseAtC();
+                Action set = delegate { c.Duty = fill.CheckDuty; g.Light = fill.Light; g.Intensity = fill.Draw; };
+                set(); c.Start(); Thread.Sleep(25000);   // out of the driver's low start-up clock
+                for (int k = 2; k < a.Length; k++)
+                {
+                    int mv = int.Parse(a[k].Split(':')[0]), mhz = int.Parse(a[k].Split(':')[1]);
+                    NvCurve.ResetToStock(); Thread.Sleep(300);
+                    var stock = NvCurve.Read(); var plan = CurveApply.LoadPlan(stock); int lo, hi; NvCurve.CoreRange(out lo, out hi);
+                    var off = Smart.Flatten(stock, mv, mhz, plan, 0); Smart.Clamp(off, lo, hi); string e;
+                    if (!NvCurve.WriteOffsets(off, true)) { Console.WriteLine("write: " + NvCurve.LastError); return 1; }
+                    Nvml.LockMaxClock(mhz, out e);
+                    System.Threading.Interlocked.Exchange(ref c.Mismatches, 0); fill.NewStep(mhz - 30); set();
+                    var S = new System.Collections.Generic.List<Sample>(); var F = new System.Collections.Generic.List<double>(); ulong why = 0; int again = 0;
+                    DateTime t0 = DateTime.Now; string end = "";
+                    while ((DateTime.Now - t0).TotalSeconds < secs)
+                    {
+                        Thread.Sleep(500); Sample s = nv.Read(); s.VoltageMv = NvCurve.VoltageMv();
+                        if ((DateTime.Now - t0).TotalSeconds > 4) { S.Add(s); F.Add(fill.Fill); why |= s.Reasons; }
+                        if (s.TempC >= 86) { end = "too hot"; break; }
+                        if (c.LastCudaError != null || g.Error != null || g.Closed) { end = "load stopped " + c.LastCudaError + g.Error; break; }
+                        if (c.Mismatches > 0) { end = "WRONG RESULT after " + (int)(DateTime.Now - t0).TotalSeconds + " s"; break; }
+                        if (Environment.GetEnvironmentVariable("LW_V") != null && S.Count % 8 == 1)
+                        {
+                            var now = NvCurve.Read(); var at = Smart.Anchor(now, mv); var b0 = Smart.Anchor(stock, mv); var top = now[now.Count - 1];
+                            Console.WriteLine("   {0} C {1:F0} W share {2:F2}: ran {3} @ {4} mV | anchor {5} mV now {6} (base {7}, was {8}) | top now {9}", s.TempC, s.PowerW, fill.Fill, s.CoreMhz, s.VoltageMv, at.VoltageMv, at.FreqMhz, at.BaseMhz, b0.BaseMhz, top.FreqMhz);
+                        }
+                        if (fill.Tick(s, pause)) { set(); if (fill.StartOver) { again++; t0 = DateTime.Now; S.Clear(); F.Clear(); why = 0; } }
+                    }
+                    if (S.Count == 0) { Console.WriteLine(a[k] + " " + end); if (end.Length > 0) break; continue; }
+                    Console.WriteLine("{0} mV {1} MHz: ran {2} MHz @ {3} mV, {4:F0} W, busy {5}%, share {6:F2} (check {7:F0}%), {8} C, restarts {9} [{10}] {11}{12}", mv, mhz,
+                        Profile.Median(S.ConvertAll(x => x.CoreMhz)), Profile.Median(S.ConvertAll(x => x.VoltageMv)), Profile.MedianD(S.ConvertAll(x => x.PowerW)), Profile.Median(S.ConvertAll(x => x.LoadPct)),
+                        Profile.MedianD(F), 100 * c.Duty, S[S.Count - 1].TempC, again, Nvml.ReasonText(why & ~0x401UL), Profile.Median(S.ConvertAll(x => x.CoreMhz)) >= mhz - 30 ? "REACHED " : "not reached ", end);
+                    Console.Out.Flush();
+                    if (end.StartsWith("load stopped") || end == "too hot") break;
+                }
+                return 0;
+            }
+            finally { NvCurve.ResetToStock(); Nvml.UnlockClocks(); if (g != null) g.Close(); c.Dispose(); }
+        }
+
         /// <summary>The scan's load: heavy donut at the LoadFill share, the CUDA check filling the rest (as ScanEngine.SetLoad).</summary>
         private static int Fill(Nvml nv, int secs)
         {
             var c = new CudaWorker(); if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; }
             var g = new GlLoad("LoadWatt fill", true); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; }
             var fill = new LoadFill(); int pause = nv.PauseAtC();
-            Action set = delegate { c.Duty = fill.CheckDuty; g.Intensity = fill.Donut; };
+            Action set = delegate { c.Duty = fill.CheckDuty; g.Light = fill.Light; g.Intensity = fill.Draw; };
             c.Start(); string ls = Environment.GetEnvironmentVariable("LW_START"), lk = Environment.GetEnvironmentVariable("LW_LOCK");
             if (ls != null) typeof(LoadFill).GetProperty("Fill").SetValue(fill, double.Parse(ls, System.Globalization.CultureInfo.InvariantCulture), null);
             fill.NewStep(ls != null && lk != null ? int.Parse(lk) - 30 : 0); set();

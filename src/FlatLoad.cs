@@ -57,7 +57,7 @@ namespace GpuLab
         private delegate void D_Log(uint s, int max, out int len, StringBuilder log);
         private delegate bool D_Swap(int i);
 
-        private const string Frag = @"#version 120
+        internal const string Frag = @"#version 120
 uniform float t;
 uniform float iters;
 void main() {
@@ -83,6 +83,7 @@ void main() {
         public string Renderer { get; private set; }
         private long _frames;
         public LoadMix NewMix { set { } }   // the flat load has no mix
+        public bool Light { set { } }       // always light
         public long Frames { get { return System.Threading.Interlocked.Read(ref _frames); } }
         /// <summary>0 = draw nothing (the cold check's cool-down); any other value is at least 0.05.</summary>
         public double Intensity { get { return _intensity; } set { _intensity = value <= 0 ? 0 : Math.Max(0.05, Math.Min(1.0, value)); } }

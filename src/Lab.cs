@@ -87,8 +87,13 @@ namespace GpuLab
         public int Mv, Mhz;             // full phase: the voltage range of the scan is planned around it. 0 = not profiled
         public int HeavyMv, HeavyMhz;   // heavy phase: 0 = not measured (profiles up to 0.3.13, or the load would not run)
 
+        /// <summary>The scan proved the full phase's own clock (Smart.SameSpeed finds it), so results are compared with that one.</summary>
+        public bool FullProven;
+
         /// <summary>The heavy load really runs slower. Within the clock's own wobble the two are the same.</summary>
-        public bool HeavyCounts { get { return Mhz > 0 && HeavyMv > 0 && HeavyMhz > 0 && HeavyMhz < Mhz - LoadFill.SlipMhz; } }
+        public bool HeavySlower { get { return Mhz > 0 && HeavyMv > 0 && HeavyMhz > 0 && HeavyMhz < Mhz - LoadFill.SlipMhz; } }
+        /// <summary>Results are compared with the heavy load: only when no voltage holds the clock light games reach at stock.</summary>
+        public bool HeavyCounts { get { return HeavySlower && !FullProven; } }
         /// <summary>The stock point scan results are compared with: like with like.</summary>
         public int RefMv { get { return HeavyCounts ? HeavyMv : Mv; } }
         public int RefMhz { get { return HeavyCounts ? HeavyMhz : Mhz; } }

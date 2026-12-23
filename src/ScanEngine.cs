@@ -408,7 +408,7 @@ namespace GpuLab
                 {
                     SetLoad(1.0);
                     // the load was too heavy to reach this clock at all: the step's full time counts from the lighter one
-                    // (at most 4 times, the share is at 0 then). A wrong result still counts, whatever the load was.
+                    // (at most 7 times, the share is at its lowest then). A wrong result still counts, whatever the load was.
                     if (_fill.StartOver)
                     {
                         volts.Clear(); clocks.Clear(); loads.Clear(); watts.Clear(); fills.Clear(); reasons = 0; over = 0;
@@ -458,7 +458,7 @@ namespace GpuLab
             { why = string.Format("the GPU clock cap did not hold (ran {0} MHz, cap {1} MHz)", liveMhz, f); return Outcome.Abort; }
             why = string.Format("live {0} mV {1} MHz {2}%", liveMv, liveMhz, load);
             // the load the step ran (after the parts the journal reads): watts and the heavy share, for the reports
-            if (watts.Count > 0) why += string.Format(System.Globalization.CultureInfo.InvariantCulture, " {0:F0} W heavy {1:F0}%", Profile.MedianD(watts), 100 * Profile.MedianD(fills));
+            if (watts.Count > 0) why += string.Format(System.Globalization.CultureInfo.InvariantCulture, " {0:F0} W {1} {2:F0}%", Profile.MedianD(watts), Profile.MedianD(fills) < 0 ? "light" : "heavy", 100 * Math.Abs(Profile.MedianD(fills)));
             if (DryRun)
             {
                 // Simulated limits so the whole search / confirm / journal path runs: stable up to stock +100, not
@@ -622,7 +622,7 @@ namespace GpuLab
             }
             _cuda.ClearMismatches();
             if (!_cuda.Running) _cuda.Start();
-            _fill.Reset();   // light half first, then the heavy share climbs as in a test step
+            _fill.Reset(need - ReachToleranceMhz);   // light half first, then the load share finds its place as in a test step
             int seconds = DryRun ? 3 : ColdBurstSeconds;
             long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
             DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
@@ -770,7 +770,7 @@ namespace GpuLab
         private void SetLoad(double level)
         {
             if (_cuda != null) { _cuda.Duty = level * _fill.CheckDuty; _cuda.Paused = level <= 0; }
-            if (_gl != null) _gl.Intensity = level * _fill.Donut;
+            if (_gl != null) { _gl.Light = _fill.Light; _gl.Intensity = level * _fill.Draw; }
         }
 
         /// <summary>Starts CUDA (reference taken now: the curve must be stock) and the 3D window. Null = ok, else why not.</summary>

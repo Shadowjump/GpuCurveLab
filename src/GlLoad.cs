@@ -21,6 +21,7 @@ namespace GpuLab
         long Frames { get; }
         double Intensity { get; set; }
         LoadMix NewMix { set; }
+        bool Light { set; }
     }
 
     internal sealed class GlLoadForm : Form, ILoadForm
@@ -67,6 +68,7 @@ namespace GpuLab
         [DllImport("opengl32.dll")] private static extern void glClear(uint mask);
         [DllImport("opengl32.dll")] private static extern void glClearColor(float r, float g, float b, float a);
         [DllImport("opengl32.dll")] private static extern void glEnable(uint cap);
+        [DllImport("opengl32.dll")] private static extern void glDisable(uint cap);
         [DllImport("opengl32.dll")] private static extern void glDepthFunc(uint f);
         [DllImport("opengl32.dll")] private static extern void glDepthMask(byte on);
         [DllImport("opengl32.dll")] private static extern void glBlendFunc(uint s, uint d);
@@ -87,6 +89,10 @@ namespace GpuLab
         private volatile LoadMix _newMix;
         /// <summary>Another thread asks for a different mix: the render thread switches before its next frame.</summary>
         public LoadMix NewMix { set { _newMix = value; } }
+        /// <summary>Draw the flat load's shader instead of the donut (LoadFill under 0): far less power per MHz.</summary>
+        public bool Light { set { _light = value; } }
+        private volatile bool _light;
+        private bool _lightOn; private int _lightPasses = 1, _lightT, _lightIters; private uint _lightProg;
         internal static int Shells = 40, TexSize = 1024;
         private const double FrameMs = 16;    // one screen update ~16 ms on any GPU: the donut is redrawn as often as that takes
 
@@ -282,6 +288,8 @@ void main() {
                 try { BuildProgram(mix); } catch (Exception ex) { Error = ex.Message; }
             }
             glViewport(0, 0, ClientSize.Width, ClientSize.Height);
+            if (_light) { DrawLight(); return; }
+            if (_lightOn) { _lightOn = false; Proc<D_U>("glUseProgram")(_prog); glEnable(0x0B71); glEnable(0x0BE2); }
             _u1f(_locT, (float)_clock.Elapsed.TotalSeconds);
             var sw = Stopwatch.StartNew();
             for (int p = 0; p < _passes; p++)
@@ -299,6 +307,35 @@ void main() {
             double ms = sw.Elapsed.TotalMilliseconds;
             if (ms < FrameMs * 0.7 && _passes < 64) _passes++;
             else if (ms > FrameMs * 1.5 && _passes > 1) _passes--;
+            System.Threading.Interlocked.Increment(ref _frames);
+        }
+
+        /// <summary>One screen update of the flat load's shader (FlatLoadForm), as many full-screen passes as take ~16 ms.</summary>
+        private void DrawLight()
+        {
+            if (!_lightOn)
+            {
+                if (_lightProg == 0)
+                {
+                    uint fs = Compile(0x8B30, FlatLoadForm.Frag), prog = Proc<D_R>("glCreateProgram")();
+                    Proc<D_UU>("glAttachShader")(prog, fs); Proc<D_U>("glLinkProgram")(prog);
+                    int linked; Proc<D_GetIv>("glGetProgramiv")(prog, 0x8B82, out linked);
+                    if (linked == 0) { Error = "the light shader did not link"; return; }
+                    Proc<D_U>("glDeleteShader")(fs);
+                    var loc = Proc<D_Loc>("glGetUniformLocation"); _lightT = loc(prog, "t"); _lightIters = loc(prog, "iters"); _lightProg = prog;
+                }
+                Proc<D_U>("glUseProgram")(_lightProg); glDisable(0x0B71); glDisable(0x0BE2); _u1f(_lightIters, 400f); _lightOn = true;
+            }
+            var sw = Stopwatch.StartNew();
+            for (int i = 0; i < _lightPasses; i++)
+            {
+                _u1f(_lightT, (float)_clock.Elapsed.TotalSeconds + i * 0.37f);
+                glBegin(7); glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(1, 1); glVertex2f(-1, 1); glEnd();
+            }
+            SwapBuffers(_dc); glFinish();
+            double ms = sw.Elapsed.TotalMilliseconds;
+            if (ms < FrameMs * 0.7 && _lightPasses < 64) _lightPasses++;
+            else if (ms > FrameMs * 1.5 && _lightPasses > 1) _lightPasses--;
             System.Threading.Interlocked.Increment(ref _frames);
         }
 
@@ -358,6 +395,7 @@ void main() {
         public string Renderer { get { ILoadForm f = Lf; return f == null ? "" : f.Renderer ?? ""; } }
         public long Frames { get { ILoadForm f = Lf; return f == null ? 0 : f.Frames; } }
         public double Intensity { set { ILoadForm f = Lf; if (f != null) f.Intensity = value; } }
+        public bool Light { set { ILoadForm f = Lf; if (f != null) f.Light = value; } }
         public void SetMix(LoadMix m) { ILoadForm f = Lf; if (f != null) f.NewMix = m; }
 
         private static int _flat = -1;

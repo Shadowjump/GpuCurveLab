@@ -370,6 +370,7 @@ static class Sim {
             UsualLoad u = UsualLoad.Parse(lines);
             if (u.Mv != c[0] || u.Mhz != c[1] || u.RefMv != c[4] || u.RefMhz != c[5]) Fail("usual load " + string.Join("/", c) + ": " + u.RefMhz + " @ " + u.RefMv);
         }
+        { UsualLoad u = UsualLoad.Parse(new[] { "typical 1020 2745 x", "phase Heavy 2512 935 140" }); if (u.RefMhz != 2512 || !u.HeavySlower) Fail("usual load: heavy"); u.FullProven = true; if (u.RefMhz != 2745 || u.RefMv != 1020 || !u.HeavySlower || u.HeavyCounts) Fail("usual load: full proven"); }
         { UsualLoad u = UsualLoad.Parse(null); if (u.RefMhz != 0 || u.RefMv != 0) Fail("usual load: no profile"); }
         // point editor (lower only): an entry caps its point and every point under it, never raises one, and is
         // ignored at or above the anchor
@@ -483,12 +484,13 @@ static class Sim {
             }
             double mf = Profile.MedianD(fs), mw = Profile.MedianD(ws);
             if (mf < c[5] - 0.001 || mf > c[6] + 0.001 || mw < c[7] || Profile.Median(ms) < 1970) Fail("loadfill " + string.Join("/", c) + ": share " + mf + ", " + mw + " W, " + Profile.Median(ms) + " MHz");
-            for (double x = 0; x <= 1; x += 0.05) { typeof(LoadFill).GetProperty("Fill").SetValue(lf, x, null); if (Math.Max(lf.Donut, lf.CheckDuty) < 0.999 || lf.CheckDuty < LoadFill.CheckShare - 0.001) Fail("loadfill: a gap or no check at " + x); }
+            for (double x = -1; x <= 1; x += 0.05) { typeof(LoadFill).GetProperty("Fill").SetValue(lf, x, null); if (Math.Max(lf.Draw, lf.CheckDuty) < 0.999 || lf.Light != (x < 0) || lf.CheckDuty < LoadFill.CheckShare - 0.001) Fail("loadfill: a gap or no check at " + x); }
         }
         // a step that begins with too much load for its clock (a 140 W laptop, 2026-12-22): {W light, W more, power limit, noise, share the
         // last step left, reached at the end 1/0}. As RunStep: a StartOver begins the 30 s and the readings again.
         foreach (double[] c in new[] { new double[] { 110, 60, 140, 0, 1, 1 }, new double[] { 110, 60, 140, 6, 1, 1 }, new double[] { 135, 60, 140, 0, 1, 1 }, new double[] { 110, 60, 140, 0, 0.4, 1 },
-                                       new double[] { 125, 60, 140, 0, 0.5, 1 }, new double[] { 190, 60, 140, 0, 1, 0 }, new double[] { 190, 60, 140, 0, 0, 0 }, new double[] { 70, 45, 140, 0, 1, 1 } })
+                                       new double[] { 125, 60, 140, 0, 0.5, 1 }, new double[] { 190, 60, 140, 0, 1, 1 }, new double[] { 190, 60, 140, 0, 0, 1 }, new double[] { 190, 60, 140, 0, -1, 1 },   // only the light shader fits
+                                       new double[] { 260, 60, 140, 0, 1, 0 }, new double[] { 260, 60, 140, 0, -1, 0 }, new double[] { 70, 45, 140, 0, 1, 1 }, new double[] { 70, 45, 140, 0, -1, 1 } })
         {
             var lf = new LoadFill(); typeof(LoadFill).GetProperty("Fill").SetValue(lf, c[4], null); lf.NewStep(1970);
             var rnd = new Random(7); var ms = new List<int>(); var ws = new List<double>(); int from = 0, i = 0, again = 0;
@@ -500,7 +502,7 @@ static class Sim {
                 if (lf.Tick(s, 87) && lf.StartOver) { again++; from = i; ms.Clear(); ws.Clear(); }
             }
             bool got = Profile.Median(ms) >= 1970;
-            if (got != (c[5] > 0) || again > 4 || i > 110 || got && c[0] > 100 && Profile.MedianD(ws) < 120) Fail("loadfill start " + string.Join("/", c) + ": " + Profile.Median(ms) + " MHz, " + Profile.MedianD(ws) + " W, " + again + " restarts, " + i / 2 + " s");
+            if (got != (c[5] > 0) || again > 7 || i > 130 || got && c[0] > 100 && Profile.MedianD(ws) < 120) Fail("loadfill start " + string.Join("/", c) + ": " + Profile.Median(ms) + " MHz, " + Profile.MedianD(ws) + " W, " + again + " restarts, " + i / 2 + " s");
         }
         // cool-down goal: coolest seen lately + 2, or profile idle + 1 if cooler; floor 40, cap resume; neither = 50
         foreach (int[] c in new[] { new[] { 46, 0, 65, 47 }, new[] { 46, 40, 65, 42 }, new[] { 0, 40, 65, 42 }, new[] { 46, 50, 65, 47 },

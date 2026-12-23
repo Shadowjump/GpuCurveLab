@@ -256,7 +256,7 @@ namespace GpuLab
 
             // ---- Profile card
             var prof = _cardProf = CardPanel("1. LEARN YOUR GPU", new Point(724, 92), new Size(504, 232));
-            _lblProfNote = Note("Runs its own 3D load (light → heavy, ~7 min) and records the clocks, voltage, power and temps your GPU really uses.", new Point(12, 34), 480, 34);
+            _lblProfNote = Note("Runs its own 3D load (~7 min) and records what your GPU really does.", new Point(12, 34), 480, 17);
             prof.Controls.Add(_lblProfNote);
             _btnProfile = Btn("Profile my GPU", new Point(12, 70), 150, Accent); _btnProfile.Click += delegate { StartProfile(); };
             _btnStopProfile = Btn("Stop", new Point(168, 70), 70, Line); _btnStopProfile.Enabled = false; _btnStopProfile.Click += delegate { StopProfile("Stopped."); };
@@ -391,7 +391,7 @@ namespace GpuLab
             int pad = _lblProfNote.Left;
 
             // profile card: note → buttons + status → table (to the bottom)
-            FitHeight(_lblProfNote, _cardProf);
+            FitHeight(_lblProfNote, _cardProf, true);   // fixed text; the table needs the room for its five rows
             int y = _lblProfNote.Bottom + gap;
             _btnProfile.Top = y; _btnStopProfile.Top = y;
             _btnStopProfile.Left = _btnProfile.Right + gap;
@@ -647,12 +647,12 @@ namespace GpuLab
             _lblProfile.Top = _btnProfile.Top + (_btnProfile.Height - _lblProfile.Height) / 2;
         }
 
-        private static void FitHeight(Label l, Control card)
+        private static void FitHeight(Label l, Control card, bool oneLine = false)
         {
             l.Width = card.ClientSize.Width - l.Left - card.Controls[0].Left;   // right margin = the card title's left margin
             string t = string.IsNullOrEmpty(l.Text) ? "Ag" + Environment.NewLine + "Ag" : l.Text;
             Size need = TextRenderer.MeasureText(t, l.Font, new Size(l.Width, int.MaxValue), TextFormatFlags.WordBreak);
-            l.Height = Math.Max(need.Height, TextRenderer.MeasureText("Ag" + Environment.NewLine + "Ag", l.Font).Height) + 2;
+            l.Height = Math.Max(need.Height, oneLine ? 0 : TextRenderer.MeasureText("Ag" + Environment.NewLine + "Ag", l.Font).Height) + 2;
         }
 
         private Panel CardPanel(string title, Point at, Size size)
@@ -1284,11 +1284,11 @@ namespace GpuLab
             return false;
         }
 
-        private UsualLoad Usual { get { return new UsualLoad { Mv = _typicalMv, Mhz = _typicalMhz, HeavyMv = _heavyMv, HeavyMhz = _heavyMhz }; } }
+        private UsualLoad Usual { get { return new UsualLoad { Mv = _typicalMv, Mhz = _typicalMhz, HeavyMv = _heavyMv, HeavyMhz = _heavyMhz, FullProven = Smart.SameSpeed(_plan, _typicalMhz, MarginMhz) != null }; } }
 
         private string UsualText()
         {
-            return string.Format("Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv) + (Usual.HeavyCounts ? string.Format(" Heavy load: {0} MHz @ {1} mV.", _heavyMhz, _heavyMv) : "");
+            return string.Format("Usual full load: {0} MHz @ {1} mV.", _typicalMhz, _typicalMv) + (Usual.HeavySlower ? string.Format(" Heavy load: {0} MHz @ {1} mV.", _heavyMhz, _heavyMv) : "");
         }
 
         /// <summary>What the comparison with stock leaves out, one line for both views. Empty = nothing to add.</summary>
@@ -1689,7 +1689,7 @@ namespace GpuLab
                     using (var pen = new Pen(Warn, 2f)) g.DrawEllipse(pen, X(now.VoltageMv) - 7, Y(_scan.CurrentMhz) - 7, 14, 14);
                 if (_typicalMv > 0)
                     using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5, Y(_typicalMhz) - 5, 10, 10); g.DrawString("usual full load", f, b, X(_typicalMv) + 8, Y(_typicalMhz) - th); }
-                if (Usual.HeavyCounts)
+                if (Usual.HeavySlower)
                     using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_heavyMv) - 5, Y(_heavyMhz) - 5, 10, 10); g.DrawString("heavy load", f, b, X(_heavyMv) + 8, Y(_heavyMhz) + 6); }
                 using (var b = new SolidBrush(Color.FromArgb(70, Accent)))
                     foreach (Sample s in _history) if (s.VoltageMv >= vMin && s.CoreMhz > 0) g.FillEllipse(b, X(s.VoltageMv) - 2.5f, Y(s.CoreMhz) - 2.5f, 5, 5);

@@ -80,12 +80,12 @@ power limit or the cooling (e.g. a cooling pad). Scan results are filed under th
 voltage, so after a profile that lands a few mV away the list can start empty: nothing is deleted, and the profile
 before it is kept as `profile.prev.txt` in the data folder.
 
-**Heavy** (new after 0.3.13) is the load the scan tests with. It draws more power per MHz than most games, so a GPU at its power
-limit runs slower under it: an RTX 5070 Ti laptop held about 2690 MHz under the lighter full load and about 2535 MHz under this
-one, both at stock. The full row still decides which voltages are scanned; the results are compared with the heavy row, so
-*-30 MHz* means 30 MHz slower than stock **under the same load**. An applied result is a fixed top clock: light games that ran
-faster than that at stock then run at the result's clock. A profile from 0.3.13 or older has no heavy row: profile again to get
-it. If the heavy load can't start, the profile is saved without the row and says why.
+**Heavy** (new after 0.3.13) is the scan's error check alone. It draws more power per MHz than most games, so a GPU at its power
+limit runs slower under it: an RTX 5070 Ti laptop held 2745 MHz under the lighter full load and 2512 MHz under this one, both at
+stock. The full row decides which voltages are scanned and is what results are compared with. Only when no voltage holds the full
+row's clock are they compared with the heavy row: *-30 MHz* then means 30 MHz slower than stock **under that load**, and light
+games that ran faster at stock run at the result's clock, because an applied result is a fixed top clock. A profile from 0.3.13
+or older has no heavy row. If the heavy load can't start, the profile is saved without the row and says why.
 
 The profile measures the stock GPU. If a curve is applied it asks first and resets it: apply a curve again afterwards. A
 memory overclock is only taken off while the profile runs and goes back when it ends or is stopped.
@@ -177,7 +177,7 @@ The **table** has one row per tested voltage:
 efficiency.
 
 The three **Apply** buttons under the results apply a ready-made curve (you confirm first):
-- **same speed**: your stock clock (the profile's heavy row when it is clearly slower than the full row, else the full row) at
+- **same speed**: your stock clock (the profile's full row; its heavy row if no voltage holds that clock) at
   the lowest voltage that passed it with the safety margin to spare (15 MHz by default). Best default for laptops. Up to 0.3.11.1 the default margin didn't count here, so this pick may now be a step
   higher in voltage; the curve you already applied doesn't change by itself.
 - **best efficiency**: the most MHz per mV among the proven results (the knee), close to the most clock per watt.
@@ -241,6 +241,10 @@ row.
   *Start over* and scan again.** Versions 0.3.11.2 to 0.3.12.1 could keep the load too heavy for a step: every voltage then
   said *power-limited* and max OC could end up under your usual clock. In 0.3.11.1 to 0.3.12.2, one wrong result could also make
   every later step fail within a second, so the scan ended early with low clocks. If yours did either, press *Start over* too.
+- **Near the power limit the load gets lighter, not the clock lower.** When even the error check alone is too much for the clock
+  under test, a lighter, game-like picture replaces part of it (the check never stops). Up to 0.3.13.1 the scan could not go
+  under the check alone, and it kept going back to a load it had just found too heavy: a 140 W RTX 5070 Ti laptop stopped at
+  2550 MHz and light games were then held under their stock clock. If most of your rows say *power-limited*, press *Start over*.
 - **Short black screen** (a few seconds): the NVIDIA driver restarted because a clock was too high. The app notices,
   marks that clock unstable and carries on by itself.
 - **Frozen PC:** hold the power button, start Windows, open the app, press **Continue scan**. The step that was

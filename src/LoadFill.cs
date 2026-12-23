@@ -27,27 +27,41 @@ namespace GpuLab
         /// <summary>Share of Fill in which the donut grows; the rest of the way the check shrinks.</summary>
         private const double DonutPart = 0.7;
 
-        /// <summary>0 = the check alone (about the old laptop load's power), 1 = the donut flat out next to a small check.</summary>
+        /// <summary>0 = the check alone, 1 = the donut flat out next to a small check. Under 0 the light shader (the laptop profile's
+        /// full load) runs flat out instead of the donut and takes over from the check, down to its smallest share at -1.
+        /// Why: the check alone already sits at the power limit of a 140 W RTX 5070 Ti laptop at ~2535 MHz / 935 mV, so no clock above
+        /// that could be tested, while light games run 2745 MHz there. The rule stays the same: the heaviest load that fits.</summary>
         public double Fill { get; private set; }
+        public const double Min = -1;
+        /// <summary>The 3D window draws the light shader, not the donut.</summary>
+        public bool Light { get { return Fill < 0; } }
+        /// <summary>How much of the time the 3D window draws.</summary>
+        public double Draw { get { return Light ? 1.0 : Donut; } }
 
         /// <summary>One of the two loads always runs flat out. With both part-time the GPU idled for moments, its clock
         /// sagged 20-90 MHz at half the power limit, and that looked like too much load (measured, 5070 Ti laptop). The two
         /// take turns on the GPU, so the current also steps up and down many times a second, as between a game's frames.</summary>
         public double Donut { get { return Math.Max(0.05, Math.Min(1.0, Fill / DonutPart)); } }   // never 0: its frames must keep counting
-        public double CheckDuty { get { return Fill <= DonutPart ? 1.0 : 1.0 - (1.0 - CheckShare) * (Fill - DonutPart) / (1.0 - DonutPart); } }
+        public double CheckDuty { get { return Light ? 1.0 - (1.0 - CheckShare) * Math.Min(1.0, -Fill) : Fill <= DonutPart ? 1.0 : 1.0 - (1.0 - CheckShare) * (Fill - DonutPart) / (1.0 - DonutPart); } }
 
         private int _wait, _best, _prev, _floor;
+        /// <summary>A share the clock slipped at is not tried again for RetryTicks. Up to 0.3.13.1 the share climbed straight back: the
+        /// clock was under the asked one for more than half of the step, and its median read as "power limit" (860 mV / 2520 MHz
+        /// ran 2482 at a share going 0 - 0.2 - 0; most of a 140 W laptop's limits were exactly this).</summary>
+        private double _cap = 1; private int _held;
+        public const int RetryTicks = 20;
 
         /// <summary>The last Tick lowered the share before the step ever reached the clock under test: what ran until now was
         /// too much load for it and says nothing about the clock. The step starts its time and its readings over.</summary>
         public bool StartOver { get; private set; }
 
-        /// <summary>A new step starts a little under where the last one settled (it usually asks for more clock). floorMhz:
+        /// <summary>A new step starts a little under where the last one settled (it usually asks for more clock); into the light
+        /// shader only Tick goes. floorMhz:
         /// the lowest clock that still counts as reaching the clock under test (0 = none).</summary>
-        public void NewStep(int floorMhz) { Fill = Math.Max(0, Fill - Up); _wait = 3; _best = _prev = 0; _floor = floorMhz; }
+        public void NewStep(int floorMhz) { Fill = Math.Max(Light ? Min : 0, Fill - Up); _wait = 3; _best = _prev = 0; _floor = floorMhz; _cap = 1; _held = 0; }
 
-        /// <summary>Back to the light load (warm-up, stock reading, cool-down).</summary>
-        public void Reset() { Fill = 0; _wait = _best = _prev = _floor = 0; }
+        /// <summary>Back to the check alone (warm-up, stock reading, cool-down). floorMhz as in NewStep (the cold check's burst).</summary>
+        public void Reset(int floorMhz = 0) { Fill = 0; _wait = _best = _prev = 0; _floor = floorMhz; _cap = 1; _held = 0; }
 
         /// <summary>One reading at full load (every 500 ms). True = Fill changed.</summary>
         public bool Tick(Sample s, int pauseAtC)
@@ -66,14 +80,21 @@ namespace GpuLab
             double was = Fill;
             if (slip || hot)
             {
-                Fill = Math.Max(0, Fill - (slip && never ? 2 * Down : Down)); _wait = 4;
-                StartOver = slip && never && Fill != was;   // at 0 there is nothing left to take off: the step runs out and is a limit
+                if (slip) { _cap = Math.Max(Min, Math.Min(_cap, Fill) - Up); _held = 0; }
+                // Heat alone never goes under the check alone: only a clock that can't be reached needs the light shader.
+                Fill = Math.Max(slip ? Min : Math.Min(Fill, 0), Fill - (slip && never ? 2 * Down : Down)); _wait = 4;
+                StartOver = slip && never && Fill != was;   // at Min there is nothing left to take off: the step runs out and is a limit
                 return Fill != was;
             }
             bool full = s.PowerLimitW > 0 && s.PowerW >= s.PowerLimitW * FullShare;
             bool warm = pauseAtC > 0 && s.TempC >= pauseAtC - WarmMarginC;
             if (full || warm) return false;
-            Fill = Math.Min(1, Fill + Up); _wait = 1;
+            if (Fill >= _cap - 0.001)
+            {
+                if (_cap >= 1 || ++_held < RetryTicks) return false;
+                _cap = Math.Min(1, _cap + Up); _held = 0;   // one more try: the slip may have been a moment's
+            }
+            Fill = Math.Min(_cap, Fill + Up); _wait = 1;
             return Fill != was;
         }
     }
