@@ -97,7 +97,7 @@ namespace GpuLab
             {
                 KeepAwake.On();   // this thread only: cleared when the scan thread ends
                 gate = new Mutex(false, ScanLock.Name);
-                try { owned = gate.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
+                try { owned = gate.WaitOne(ScanLock.Wait); } catch (AbandonedMutexException) { owned = true; }
                 if (!owned) { Say("Another GPU curve lab window is already scanning."); return; }
 
                 _nvml = new Nvml();

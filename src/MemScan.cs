@@ -314,7 +314,7 @@ namespace GpuLab
             {
                 KeepAwake.On();
                 gate = new Mutex(false, ScanLock.Name);
-                try { owned = gate.WaitOne(0); } catch (AbandonedMutexException) { owned = true; }
+                try { owned = gate.WaitOne(ScanLock.Wait); } catch (AbandonedMutexException) { owned = true; }
                 if (!owned) { Say("A GPU curve lab scan is already running."); return; }
                 nv = new Nvml();
                 if (!nv.Ok) { Say("Can't read the GPU sensors (NVML). Nothing was changed."); return; }

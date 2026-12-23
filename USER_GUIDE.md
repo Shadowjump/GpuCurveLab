@@ -300,7 +300,8 @@ curve card says so; Simple: no result card shows **Active**), reapply or reboot.
 the same tested curve. Profile in the mode you game in.
 
 **How do I remove it completely?** Untick **Reapply at startup / wake** (this also deletes the task and its copy of the app), press **Reset to stock**, close the app,
-delete `GpuCurveLab.exe` and the folder `C:\ProgramData\GpuCurveLab`.
+delete `GpuCurveLab.exe` and the folder `C:\ProgramData\GpuCurveLab`. If `C:\Program Files` has a folder whose name starts with
+`GpuCurveLab Reapply (not used`, delete that too: the lab found it open to other accounts and put it aside.
 
 **It says it can't read the curve.** Your GPU or driver doesn't expose it. Nothing was changed. Send the
 **GPU info…** report (Advanced view) in an issue.

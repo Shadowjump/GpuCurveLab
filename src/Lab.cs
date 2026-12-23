@@ -386,6 +386,10 @@ namespace GpuLab
     {
         public const string Name = @"Global\GpuCurveLab.Scan";
 
+        /// <summary>ms to wait for it. HeldElsewhere has to take the lock for a moment to look: without a wait, two processes looking
+        /// at once took each other for a scan (a reapply was then skipped, a scan refused to start). A real scan keeps it.</summary>
+        public const int Wait = 50;
+
         /// <summary>True while another thread or process is scanning: its last journal line is a running step, not a crash.</summary>
         public static bool HeldElsewhere()
         {
@@ -394,7 +398,7 @@ namespace GpuLab
                 using (var m = new Mutex(false, Name))
                 {
                     bool got;
-                    try { got = m.WaitOne(0); } catch (AbandonedMutexException) { got = true; }
+                    try { got = m.WaitOne(Wait); } catch (AbandonedMutexException) { got = true; }
                     if (got) m.ReleaseMutex();
                     return !got;
                 }

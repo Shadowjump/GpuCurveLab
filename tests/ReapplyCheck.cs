@@ -55,6 +55,16 @@ namespace GpuLab
         private static void Redirect(string top, string copy) { StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = Path.Combine(top, copy); LabPaths.Root = Path.Combine(top, "pd"); }
         private static void Link(string at, string to) { using (Process p = Process.Start(new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + at + "\" \"" + to + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) p.WaitForExit(); }
 
+        /// <summary>Two that only look whether a scan is running must not take each other for one (0.5% of the looks did).</summary>
+        private static void Looks()
+        {
+            int wrong = 0, looks = 0; var until = DateTime.UtcNow.AddSeconds(1);
+            var two = new System.Threading.Thread[2];
+            for (int i = 0; i < 2; i++) { two[i] = new System.Threading.Thread(() => { while (DateTime.UtcNow < until) { if (ScanLock.HeldElsewhere()) System.Threading.Interlocked.Increment(ref wrong); System.Threading.Interlocked.Increment(ref looks); } }); two[i].Start(); }
+            foreach (var t in two) t.Join();
+            Is("two looking for a scan at once: neither sees one", wrong + " " + (looks > 1000), "0 True");
+        }
+
         private static void Copy()
         {
             using (WindowsIdentity me = WindowsIdentity.GetCurrent()) if (!new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator)) { Console.WriteLine("  SKIPPED: the task's copy (needs administrator rights)"); return; }
@@ -115,8 +125,9 @@ namespace GpuLab
                 Is("a .new left behind with open rights: not used", StartupTask.IsCurrent() + " " + Fresh() + " " + Others(File.GetAccessControl(exe)), "True True ");
                 // the lab's exe is renamed while it runs and another file put in its place
                 string runs = Path.Combine(top, "runs"), lab = Path.Combine(runs, "GpuCurveLab.exe"); Directory.CreateDirectory(runs); File.Copy(mine, lab);
+                { var n = new System.Reflection.AssemblyName("GpuCurveLab") { Version = new Version("9.0.0.0") }; var ab = AppDomain.CurrentDomain.DefineDynamicAssembly(n, System.Reflection.Emit.AssemblyBuilderAccess.Save, runs); ab.DefineDynamicModule("m", "planted.exe"); ab.Save("planted.exe"); }
                 using (Process p = Process.Start(new ProcessStartInfo(lab, "swap \"" + top + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
-                { string said = p.StandardOutput.ReadToEnd().Trim(); p.WaitForExit(); Is("exe swapped while the lab is open: refused, then fine again", said, "False moved or replaced False / True True"); }
+                { string said = p.StandardOutput.ReadToEnd().Trim(); p.WaitForExit(); Is("exe swapped while the lab is open: refused, then fine again", said, "False moved or replaced False / True True / True True / True True"); }
                 // a reapply runs from the copy (its 60 s guard) while an updated lab opens, then the box is unticked
                 File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
                 run = Process.Start(new ProcessStartInfo(exe, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
@@ -134,9 +145,13 @@ namespace GpuLab
             if (a.Length == 2 && a[0] == "swap")   // started by Copy() too
             {
                 string e, me = Process.GetCurrentProcess().MainModule.FileName; Redirect(a[1], "swapped to");
-                File.Move(me, me + ".moved"); File.WriteAllText(me, "other"); bool took = StartupTask.Install(out e);
+                string planted = Path.Combine(Path.GetDirectoryName(me), "planted.exe"); byte[] real = File.ReadAllBytes(me);
+                File.Move(me, me + ".moved"); File.Copy(planted, me); bool took = StartupTask.Install(out e);
                 Console.Write(took + " " + (e != null && e.Contains("moved or replaced") ? "moved or replaced" : e) + " " + File.Exists(StartupTask.TaskExe) + " / ");
-                File.Delete(me); File.Move(me + ".moved", me); took = StartupTask.Install(out e); Console.WriteLine(took + " " + Fresh()); return 0;
+                File.Delete(me); File.Move(me + ".moved", me); took = StartupTask.Install(out e); Console.Write(took + " " + Fresh() + " / ");
+                // swapped again with a task and a copy in place: the window's check and the tick box leave the real one there
+                File.Move(me, me + ".moved"); File.Copy(planted, me); bool cur = StartupTask.IsCurrent(); StartupTask.Install(out e); Console.Write(cur + " " + File.ReadAllBytes(StartupTask.TaskExe).SequenceEqual(real) + " / ");
+                File.Delete(me); File.Move(me + ".moved", me); Console.WriteLine(StartupTask.IsCurrent() + " " + Fresh()); return 0;
             }
             if (a.Length == 2 && a[0] == "own")   // started from the copy by Copy()
             {
@@ -186,7 +201,7 @@ namespace GpuLab
             Is("crash, start, then a normal shutdown", CurveStore.FirstIsShutdown(new[] { 12, 13 }), false);
             Is("nothing in the log", CurveStore.FirstIsShutdown(new int[0]), false);
             Is("this PC's log, from now on", CurveStore.StartsAndStops(DateTime.UtcNow).Count, 0);
-            Copy();
+            Looks(); Copy();
             Console.WriteLine(_bad == 0 ? "REAPPLY OK" : _bad + " BAD");
             return _bad == 0 ? 0 : 1;
         }
