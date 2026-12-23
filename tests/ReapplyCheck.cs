@@ -1,9 +1,16 @@
 // Checks of "Reapply at startup / wake" that need no GPU: the task's XML, telling an old single-account task from the new
-// one, gpu-curve.txt's guard marker, and telling a normal shutdown from a crash. Writes nothing: no task, no lab data.
+// one, gpu-curve.txt's guard marker, telling a normal shutdown from a crash, and the task's protected copy of the exe (in a
+// folder under %TEMP%, with a stand-in for schtasks; needs administrator rights, else skipped). No task, no lab data.
 // Run by tests\run.ps1. "ReapplyCheck since 2026-12-18T00:19:50" shows what this PC's own event log gives for a guard
 // window that began then (local time).
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Security.AccessControl;
+using System.Security.Principal;
+using System.Text;
 using System.Xml;
 
 namespace GpuLab
@@ -15,6 +22,66 @@ namespace GpuLab
         {
             bool ok = Equals(got, want); if (!ok) _bad++;
             Console.WriteLine((ok ? "  ok   " : "  BAD  ") + what + ": " + got + (ok ? "" : "  (want " + want + ")"));
+        }
+
+        // ----- the copy the task starts -----
+        private static string _task; private static bool _refuse;   // the stand-in's one task (null = none); it refuses to create
+
+        private static KeyValuePair<int, string> Sch(string args)
+        {
+            if (args.StartsWith("/Query")) return _task == null ? new KeyValuePair<int, string>(1, "no task") : new KeyValuePair<int, string>(0, _task);
+            if (args.StartsWith("/Delete")) { _task = null; return new KeyValuePair<int, string>(0, ""); }
+            if (_refuse) return new KeyValuePair<int, string>(1, "refused");
+            int i = args.IndexOf("/XML \"") + 6; string p = args.Substring(i, args.IndexOf('"', i) - i);
+            using (var f = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) using (var r = new StreamReader(f, Encoding.Unicode)) _task = r.ReadToEnd();
+            return new KeyValuePair<int, string>(0, "");
+        }
+
+        private static string Old(string exe) { return "<UserId>S-1-5-21-1-2-3-1001</UserId><Command>" + exe + "</Command>"; }
+        private static bool Fresh() { return File.Exists(StartupTask.TaskExe) && File.ReadAllBytes(StartupTask.TaskExe).SequenceEqual(File.ReadAllBytes(Process.GetCurrentProcess().MainModule.FileName)); }
+
+        /// <summary>Who may change it, and who owns it, beside Administrators and SYSTEM. "" = nobody.</summary>
+        private static string Others(FileSystemSecurity s)
+        {
+            const FileSystemRights change = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.WriteAttributes | FileSystemRights.WriteExtendedAttributes | FileSystemRights.Delete |
+                FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+            var ok = new[] { "S-1-5-32-544", "S-1-5-18" };
+            var l = s.GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().Where(r => r.AccessControlType == AccessControlType.Allow && ((r.FileSystemRights & change) != 0 || (int)r.FileSystemRights < 0 || ((int)r.FileSystemRights & 0x50000000) != 0))
+                .Select(r => r.IdentityReference.Value).ToList();
+            l.Add(s.GetOwner(typeof(SecurityIdentifier)).Value);
+            return string.Join(",", l.Where(x => !ok.Contains(x)).Distinct().ToArray());
+        }
+
+        private static void Copy()
+        {
+            using (WindowsIdentity me = WindowsIdentity.GetCurrent()) if (!new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator)) { Console.WriteLine("  SKIPPED: the task's copy (needs administrator rights)"); return; }
+            Is("copy: where", StartupTask.TaskExe, Path.Combine(Environment.GetEnvironmentVariable("ProgramW6432") ?? "", @"GpuCurveLab Reapply\GpuCurveLab.exe"));
+            string top = Path.Combine(Path.GetTempPath(), "GpuCurveLab-copy-" + Guid.NewGuid().ToString("N")), mine = Process.GetCurrentProcess().MainModule.FileName, err;
+            StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = Path.Combine(top, "x y");
+            string exe = StartupTask.TaskExe; Directory.CreateDirectory(top); Process run = null;
+            try
+            {
+                Is("copy: no task", StartupTask.IsCurrent() + " " + Directory.Exists(StartupTask.Dir), "False False");
+                Is("copy: ticked", StartupTask.Install(out err) + " " + err, "True "); Is("  the task starts it", StartupTask.InstalledExe(), exe); Is("  same file as this exe", Fresh(), true); Is("  current", StartupTask.IsCurrent(), true);
+                Is("  others who can change the folder", Others(Directory.GetAccessControl(StartupTask.Dir)), ""); Is("  others who can change the file", Others(File.GetAccessControl(exe)), "");
+                Is("  (this check sees an open folder)", Others(Directory.GetAccessControl(top)) != "", true);
+                File.WriteAllText(exe, "older"); Is("copy: after an update", StartupTask.IsCurrent() + " " + Fresh(), "True True");
+                File.Delete(exe); Is("copy: was deleted", StartupTask.IsCurrent() + " " + Fresh(), "True True");
+                _refuse = true; File.WriteAllText(exe, "older"); Is("copy: refreshed although the task can't be written", StartupTask.IsCurrent() + " " + Fresh(), "True True"); _refuse = false;
+                _task = Old(mine); Is("task of 0.3.13: replaced", StartupTask.IsCurrent() + " " + StartupTask.InstalledExe() + " " + StartupTask.ForEveryone(_task), "True " + exe + " True");
+                _task = Old(mine); _refuse = true; Is("  can't be: it stays, reapply stays on", StartupTask.IsCurrent() + " " + StartupTask.InstalledExe(), "True " + mine);
+                _task = Old(@"C:\gone\GpuCurveLab.exe"); Is("  can't be, and its exe is not this one", StartupTask.IsCurrent(), false); _refuse = false;
+                Is("task of an exe that was moved", StartupTask.IsCurrent() + " " + StartupTask.InstalledExe(), "True " + exe);
+                // a reapply runs from the copy (its 60 s guard) while an updated lab opens, then the box is unticked
+                File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
+                run = Process.Start(new ProcessStartInfo(exe, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+                Is("copy: in use, refreshed all the same", StartupTask.IsCurrent() + " " + Fresh() + " " + !run.HasExited, "True True True");
+                StartupTask.Tidy(); Is("copy: kept while there is a task", Fresh(), true);
+                StartupTask.Remove(); Is("unticked: task and copy gone, only what runs is left", (_task == null) + " " + File.Exists(exe) + " " + Directory.GetFiles(StartupTask.Dir).Length, "True False 1");
+                run.Kill(); run.WaitForExit(); StartupTask.Tidy(); Is("  gone at the next start", Directory.Exists(StartupTask.Dir), false);
+                _refuse = true; Is("copy: no task could be made", StartupTask.Install(out err) + " " + err, "False refused"); StartupTask.Tidy(); Is("  nothing left behind", Directory.Exists(StartupTask.Dir), false);
+            }
+            finally { try { if (run != null && !run.HasExited) { run.Kill(); run.WaitForExit(); } } catch { } try { Directory.Delete(top, true); } catch { } }
         }
 
         private static int Main(string[] a)
@@ -61,6 +128,7 @@ namespace GpuLab
             Is("crash, start, then a normal shutdown", CurveStore.FirstIsShutdown(new[] { 12, 13 }), false);
             Is("nothing in the log", CurveStore.FirstIsShutdown(new int[0]), false);
             Is("this PC's log, from now on", CurveStore.StartsAndStops(DateTime.UtcNow).Count, 0);
+            Copy();
             Console.WriteLine(_bad == 0 ? "REAPPLY OK" : _bad + " BAD");
             return _bad == 0 ? 0 : 1;
         }

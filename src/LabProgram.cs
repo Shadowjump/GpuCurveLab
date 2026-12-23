@@ -22,7 +22,7 @@ namespace GpuLab
             int tx = Array.IndexOf(args, "--taskxml");   // debug: write the startup task's XML to a file, register nothing
             if (tx >= 0 && tx + 1 < args.Length)
             {
-                File.WriteAllText(args[tx + 1], StartupTask.BuildXml(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName), Encoding.Unicode);
+                File.WriteAllText(args[tx + 1], StartupTask.BuildXml(StartupTask.TaskExe), Encoding.Unicode);
                 return 0;
             }
             Updater.AfterUpdate(args);   // started by an update: let the old instance close, delete what it left
@@ -33,6 +33,7 @@ namespace GpuLab
                 string err;
                 StartupTask.Install(out err);
             }
+            if (Array.IndexOf(args, "--shot") < 0) StartupTask.Tidy();   // a preview changes nothing
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new LabForm());

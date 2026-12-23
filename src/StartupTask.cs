@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Security;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 
@@ -13,15 +15,27 @@ namespace GpuLab
     /// when Windows comes back from sleep. It exists only while the tick box is on; nothing is installed otherwise.
     /// It runs as SYSTEM (issue 5): the curve belongs to the GPU, not to a user, and up to 0.3.13 the task ran only for the
     /// account that ticked the box. A standard account could not run it itself: the exe needs administrator rights.
+    /// What runs as SYSTEM must not be replaceable by others: a folder made on C:\ or D:\ lets every account change its files,
+    /// and Downloads this user's programs that are not elevated. So the task starts a copy of this exe in a folder only
+    /// administrators can write to (TaskExe). Install puts it there, IsCurrent keeps it equal to the exe in use, Remove deletes it.
     /// Wake triggers (System log): Power-Troubleshooter 1 = resume from S3 sleep / hibernate, Kernel-Power 507 =
     /// leaving Modern Standby. A PC logs one or the other; the reapply itself does nothing if the curve is still there.
     /// </summary>
     internal static class StartupTask
     {
-        public const string Name = "GpuCurveLab Reapply";
+        internal static string Name = "GpuCurveLab Reapply";   // never changed, except by tests\ReapplyCheck.cs (these three)
+        /// <summary>Its own folder, not "GpuCurveLab": someone may keep the lab itself there, and Remove deletes this one.</summary>
+        internal static string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "GpuCurveLab Reapply");
+        /// <summary>Stands in for schtasks.exe in the tests, so they never touch a real task.</summary>
+        internal static Func<string, KeyValuePair<int, string>> FakeSchtasks = null;
         private const string SystemSid = "S-1-5-18";
 
         private static string ExePath { get { return Process.GetCurrentProcess().MainModule.FileName; } }
+
+        /// <summary>The copy the task starts.</summary>
+        public static string TaskExe { get { return Path.Combine(Dir, "GpuCurveLab.exe"); } }
+
+        private static bool Same(string a, string b) { return string.Equals(a, b, StringComparison.OrdinalIgnoreCase); }
 
         public static string BuildXml(string exe)
         {
@@ -62,6 +76,7 @@ namespace GpuLab
         private static int Run(string args, out string output)
         {
             output = "";
+            if (FakeSchtasks != null) { KeyValuePair<int, string> r = FakeSchtasks(args); output = r.Value; return r.Key; }
             try
             {
                 var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "schtasks.exe"), args)
@@ -109,16 +124,69 @@ namespace GpuLab
         /// <summary>The task runs for every account; false = made by 0.3.13 or older, for one account only.</summary>
         internal static bool ForEveryone(string xml) { return xml.IndexOf("<UserId>" + SystemSid + "</UserId>", StringComparison.OrdinalIgnoreCase) >= 0; }
 
-        /// <summary>True when the task exists and starts THIS exe (a moved / replaced copy needs Install again). A task from
-        /// 0.3.13 or older is replaced here by one for every account. If that fails the answer is still true: the old task
-        /// keeps working for its own account, and false would make the caller switch reapply off.</summary>
+        /// <summary>True when the task exists and starts a copy of THIS exe. Anything else is put right here: the copy after an
+        /// update or from another lab exe, and a task from 0.3.13 or older (one account only, started the exe where it lay).
+        /// If that fails but the task there still has an exe to start, the answer is true all the same: it keeps working as it
+        /// did, and false would make the caller switch reapply off. False: no task, or one whose exe is gone or another one.</summary>
         public static bool IsCurrent()
         {
             bool unsure; string xml, err;
             string exe = InstalledExe(out unsure, out xml);
-            if (exe == null || !string.Equals(exe, ExePath, StringComparison.OrdinalIgnoreCase)) return false;
-            if (!ForEveryone(xml)) Install(out err);
-            return true;
+            if (exe == null) return false;
+            if (Same(exe, TaskExe) && ForEveryone(xml) && CopyIsCurrent()) return true;
+            return Install(out err) || (Same(exe, TaskExe) || Same(exe, ExePath)) && File.Exists(exe);
+        }
+
+        private static byte[] Bytes(string path)
+        {
+            using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+            using (var m = new MemoryStream()) { f.CopyTo(m); return m.ToArray(); }
+        }
+
+        private static bool CopyIsCurrent()
+        {
+            try { return Same(ExePath, TaskExe) || File.Exists(TaskExe) && Bytes(ExePath).SequenceEqual(Bytes(TaskExe)); }
+            catch { return false; }
+        }
+
+        /// <summary>Puts a copy of this exe into Dir, which only administrators and SYSTEM may change: set outright, not
+        /// inherited, and owned by Administrators (an owner can always change the rights, and that would be this user's
+        /// programs that are not elevated). Throws when it can't.</summary>
+        private static void PutCopy()
+        {
+            if (Same(ExePath, TaskExe)) return;   // the copy itself was opened
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+            const InheritanceFlags all = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            var rights = new DirectorySecurity();
+            rights.SetOwner(admins); rights.SetAccessRuleProtection(true, false);
+            rights.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, all, PropagationFlags.None, AccessControlType.Allow));
+            rights.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(SystemSid), FileSystemRights.FullControl, all, PropagationFlags.None, AccessControlType.Allow));
+            rights.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, all, PropagationFlags.None, AccessControlType.Allow));
+            if (Directory.Exists(Dir)) Directory.SetAccessControl(Dir, rights); else Directory.CreateDirectory(Dir, rights);
+            byte[] exe = Bytes(ExePath);
+            string tmp = TaskExe + ".new", old = TaskExe + "." + DateTime.UtcNow.Ticks + ".old";
+            using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) { f.Write(exe, 0, exe.Length); f.Flush(true); }
+            var own = new FileSecurity(); own.SetOwner(admins); File.SetAccessControl(tmp, own);
+            bool had = File.Exists(TaskExe);
+            if (had) File.Move(TaskExe, old);   // allowed while a reapply runs from it (60 s guard); deleting it is not
+            try { File.Move(tmp, TaskExe); }
+            catch { if (had) try { File.Move(old, TaskExe); } catch { } throw; }
+            foreach (string f in Directory.GetFiles(Dir, "GpuCurveLab.exe.*.old")) try { File.Delete(f); } catch { }   // still running: next time
+        }
+
+        /// <summary>Deletes the copy when no task starts it: after Remove, and at the lab's start for one that could not go then
+        /// (a reapply was running from it, or its crash guard removed the task). Can't tell = kept.</summary>
+        public static void Tidy()
+        {
+            try
+            {
+                if (!Directory.Exists(Dir) || Same(ExePath, TaskExe)) return;
+                bool unsure;
+                if (InstalledExe(out unsure) != null || unsure) return;
+                foreach (string f in Directory.GetFiles(Dir, "GpuCurveLab.exe*")) try { File.Delete(f); } catch { }
+                Directory.Delete(Dir, false);
+            }
+            catch { }
         }
 
         public static bool Install(out string error)
@@ -127,7 +195,8 @@ namespace GpuLab
             string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
-                string xml = BuildXml(ExePath);
+                if (!CopyIsCurrent()) PutCopy();   // first, so the task never points at nothing
+                string xml = BuildXml(TaskExe);
                 File.WriteAllText(tmp, xml, Encoding.Unicode);
                 // %TEMP% can be written by this user's programs that are NOT elevated, and schtasks registers what it reads
                 // there to run with highest privileges. So the file is held open against writing, deleting and renaming
@@ -153,6 +222,7 @@ namespace GpuLab
             string o;
             bool unsure;
             if (InstalledExe(out unsure) != null || unsure) Run("/Delete /TN \"" + Name + "\" /F", out o);
+            Tidy();
         }
     }
 }

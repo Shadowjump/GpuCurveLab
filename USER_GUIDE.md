@@ -25,7 +25,8 @@ Lab finds your chip's limit by testing it, and only uses what it proved.
   tuning off (Afterburner, the NVIDIA app, M-Helper's GPU window). See the table in the README. Fans, RGB and
   overlays are fine.
 - **Save your work** in other programs. A scan can freeze the PC.
-- Put `GpuCurveLab.exe` in a folder where it will stay, then run it and accept the administrator prompt.
+- Put `GpuCurveLab.exe` in a folder where it will stay, then run it and accept the administrator prompt. On a PC that others use too,
+  take `C:\Program Files\GpuCurveLab`: files in a folder made directly on a drive (like `C:\Tools`) can be changed by every account.
 
 ## 3. The window
 
@@ -272,7 +273,8 @@ is the problem, turn on the **Point editor** and lower that point.
 
 When you're happy, tick **Reapply at startup / wake**. It creates a Windows scheduled task named
 `GpuCurveLab Reapply`. It works for every Windows account on the PC, also one without administrator rights. (Up to 0.3.13 it
-worked only for the account that ticked the box. Ticked it back then? Open the lab once after the update.) If the PC ever crashes within 60 seconds of a reapply, the reapply switches itself off and you
+worked only for the account that ticked the box. Ticked it back then? Open the lab once after the update.) The task starts its own copy of the app in
+`C:\Program Files\GpuCurveLab Reapply`, which only administrators can change; unticking deletes it. If the PC ever crashes within 60 seconds of a reapply, the reapply switches itself off and you
 start with a stock GPU. If the app was closed by force in the middle of a scan, the next reapply first puts the curve
 the scan left behind back to stock.
 
@@ -297,7 +299,7 @@ curve card says so; Simple: no result card shows **Active**), reapply or reboot.
 **Different power modes on my laptop?** One curve covers them all: with fewer watts the GPU sits on a lower point of
 the same tested curve. Profile in the mode you game in.
 
-**How do I remove it completely?** Untick **Reapply at startup / wake**, press **Reset to stock**, close the app,
+**How do I remove it completely?** Untick **Reapply at startup / wake** (this also deletes the task and its copy of the app), press **Reset to stock**, close the app,
 delete `GpuCurveLab.exe` and the folder `C:\ProgramData\GpuCurveLab`.
 
 **It says it can't read the curve.** Your GPU or driver doesn't expose it. Nothing was changed. Send the
