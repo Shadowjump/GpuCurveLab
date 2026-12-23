@@ -332,6 +332,9 @@ namespace GpuLab
                 case "COLD":
                     // a cold-check burst started (end of the scan): open like a TEST, so a crash in it counts as a FAIL
                     sp.Pending = kind; break;
+                case "RUN":
+                    // a pick's own curve runs under a game-like load (end of the scan): a crash or an error counts like the cold check's
+                    sp.Pending = "COLD"; break;
                 case "COLDOK":
                 case "COLDNA":
                 case "COLDNR":
@@ -609,6 +612,19 @@ namespace GpuLab
             return c.First(p => p.ProvenMhz >= top - Search.FineMhz);
         }
 
+        /// <summary>The three recommendations, in the order they are shown; null = none.</summary>
+        public static Pick[] Picks(List<ScanPoint> pts, UsualLoad u, int marginMhz)
+        {
+            var c = new UsualLoad { Mv = u.Mv, Mhz = u.Mhz, HeavyMv = u.HeavyMv, HeavyMhz = u.HeavyMhz, FullProven = SameSpeed(pts, u.Mhz, marginMhz) != null };
+            return new[] { SameSpeed(pts, c.RefMhz, marginMhz), BestEfficiency(pts, marginMhz), MaxOc(pts, marginMhz) };
+        }
+
+        /// <summary>The row whose confirm run a pick stands on (the lowest one). Null = none (then it is no pick).</summary>
+        public static ScanPoint ProofRow(List<ScanPoint> pts, Pick p)
+        {
+            return pts.OrderBy(q => q.VoltageMv).FirstOrDefault(q => q.ProofList.Any(x => x.Mhz == p.ProvenMhz && x.Mv <= p.Mv && !Refuted(pts, x)));
+        }
+
         /// <summary>Rough power of (mhz @ mv) against the usual full load, as a fraction (0.8 = 20 % less). 0 = unknown.</summary>
         public static double PowerVs(int mv, int mhz, int typicalMv, int typicalMhz)
         {
@@ -813,7 +829,7 @@ namespace GpuLab
                 int ran = 0;   // "live 735 mV 1785 MHz 99%"
                 if (kind == "PASS" && f.Length >= 10 && f[5] == "live" && f[9] == "MHz" && !Inv.TryInt(f[8], out ran)) ran = 0;
                 if (kind == "LIMIT") live = RanHigher(f, mv);
-                if (kind == "TEST" || kind == "CONFIRM" || kind == "COLD") { pendingKind = kind; pmv = mv; pmhz = mhz; } else pendingKind = null;
+                if (kind == "TEST" || kind == "CONFIRM" || kind == "COLD" || kind == "RUN") { pendingKind = kind; pmv = mv; pmhz = mhz; } else pendingKind = null;
                 ScanPoint sp = plan.FirstOrDefault(p => p.VoltageMv == mv);
                 if (sp != null) Search.Apply(sp, kind, mhz, live, ran);
                 if (sp != null && kind == "PASS" && sp.ConfirmedMhz == mhz) sp.LoadShare = Share(f);
@@ -822,7 +838,9 @@ namespace GpuLab
             Write("FAIL", pmv, pmhz, "crash/freeze/driver reset during this step (found on restart)");
             ScanPoint hit = plan.FirstOrDefault(p => p.VoltageMv == pmv);
             if (hit != null) Search.Apply(hit, "FAIL", pmhz, 0);
-            return string.Format(pendingKind == "COLD"
+            return string.Format(pendingKind == "RUN"
+                ? "The last scan stopped while the finished curve of {0} MHz at {1} mV ran (crash or freeze). That clock counts as unstable; Continue searches that voltage again below it."
+                : pendingKind == "COLD"
                 ? "The last scan stopped during the cold check of {0} MHz at {1} mV (crash or freeze). That clock counts as unstable; Continue searches that voltage again below it."
                 : "The last scan stopped while testing {0} MHz at {1} mV (crash or freeze). That step counts as unstable; Continue picks up from there.", pmhz, pmv);
         }
@@ -844,6 +862,8 @@ namespace GpuLab
 
         public bool HasEntries { get { return File.Exists(Path) && new FileInfo(Path).Length > 0; } }
 
+        public Dictionary<string, GameClocks> Games() { return GameClocks.Read(File.Exists(Path) ? JournalFile.ReadCompleteLines(Path) : new string[0]); }
+
         /// <summary>
         /// The journal line of a step that was started and never got a result ("… TEST 885 2730"), or null. Reads the
         /// lines the way Replay does, needs no plan and writes nothing: the startup / wake reapply asks it whether a scan
@@ -862,7 +882,7 @@ namespace GpuLab
                 string kind = f[2];
                 if (kind == "RESET") { open = null; continue; }
                 if (kind == "WARMUP") continue;
-                open = kind == "TEST" || kind == "CONFIRM" || kind == "COLD" ? raw : null;
+                open = kind == "TEST" || kind == "CONFIRM" || kind == "COLD" || kind == "RUN" ? raw : null;
             }
             return open;
         }

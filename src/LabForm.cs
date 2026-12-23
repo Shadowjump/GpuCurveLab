@@ -1430,6 +1430,18 @@ namespace GpuLab
 
         // ---------------- scanner (UI + plan only) ----------------
         /// <summary>Rebuilds the plan from the curve + journal. Returns the crash message if the last run died mid-step.</summary>
+        /// <summary>What the picks' curves and stock really ran at (GameClocks.Key).</summary>
+        private Dictionary<string, GameClocks> _games = new Dictionary<string, GameClocks>();
+        /// <summary>null = the stock curve; result null = not measured.</summary>
+        private GameClocks Game(Smart.Pick p) { GameClocks g; return _games.TryGetValue(GameClocks.Key(p, MarginMhz, _typicalMhz), out g) ? g : null; }
+
+        /// <summary>The scan is finished, only the picks' game clocks are missing (results of 0.3.13.3 and older, another margin).</summary>
+        private bool GamesDue()
+        {
+            if (_typicalMhz <= 0 || !_plan.Any(p => p.Scheduled) || _plan.Any(p => p.Todo || p.ColdDue || Smart.ProofGone(_plan, p))) return false;
+            return GameClocks.Missing(Smart.Picks(_plan, Usual, MarginMhz), _games, MarginMhz, _typicalMhz).Count > 0;
+        }
+
         private string RebuildPlan()
         {
             if (_scan != null && _scan.Running) return null;
@@ -1440,7 +1452,7 @@ namespace GpuLab
             // A step still open in the journal is a crash only if nobody is scanning right now (a second lab window
             // shares the journal).
             string crash = _journal.Replay(full, !ScanLock.HeldElsewhere());
-            _plan = Smart.Visible(full);
+            _plan = Smart.Visible(full); _games = _journal.Games();
             if (crash != null) _lblScan.Text = crash;
             return crash;
         }
@@ -1473,8 +1485,11 @@ namespace GpuLab
             if (!_plan.Any(p => p.Scheduled)) { _lblScan.Text = "The curve has no points in the range the profile found, so there is nothing to scan. Profile again."; return; }
             Smart.Reopen(_plan, Ceiling);
             int left = _plan.Count(p => p.Todo || Smart.ProofGone(_plan, p)), cold = _plan.Count(p => p.ColdDue);
-            if (left == 0 && cold == 0) { _lblScan.Text = "Every voltage in the range is already tested and cold-checked. Change the range, or Start over to scan again."; RefreshScanList(); return; }
-            if (left == 0 && ask && !_dry && MessageBox.Show(this, string.Format("Cold-check the {0} voltages found so far? Takes about {1}–{2} minutes: the GPU cools down, then each found clock runs briefly on the cool GPU, where it really reaches that clock.\n\n" +
+            bool games = left == 0 && cold == 0 && GamesDue();
+            if (left == 0 && cold == 0 && !games) { _lblScan.Text = "Every voltage in the range is already tested and cold-checked. Change the range, or Start over to scan again."; RefreshScanList(); return; }
+            if (games && ask && !_dry && MessageBox.Show(this, "Measure what each of the three settings really runs at in light and heavy games?\n\nTakes about 2 minutes with the GPU at full load: each curve is applied and tested shortly, stock too. " +
+                "The curve and the memory clock are stock when it ends: apply yours again afterwards.", "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            if (left == 0 && cold > 0 && ask && !_dry && MessageBox.Show(this, string.Format("Cold-check the {0} voltages found so far? Takes about {1}–{2} minutes: the GPU cools down, then each found clock runs briefly on the cool GPU, where it really reaches that clock.\n\n" +
                 "A clock that fails is searched again lower (a short black screen is possible). The curve and the memory clock are stock when it ends.", cold, cold * 2, cold * 3), "Auto-tuner", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             if (left > 0 && ask && !_dry && MessageBox.Show(this, string.Format("Scan {0} voltages? It takes roughly {1}–{2} minutes with the GPU at full load and the fans loud, plus a short cold check of each result at the end.\n\n" +
                 "Games or the driver may crash during it (black screen for a few seconds, rarely a freeze). That's how it finds the limit. Progress is saved, so just open this app again and press Continue.\n\n" +
@@ -1483,10 +1498,11 @@ namespace GpuLab
                 "Auto-tuner", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning) != DialogResult.OK) return;
             Phase idle = _phases == null ? null : _phases.FirstOrDefault(q => q.Name == "Idle");
             _scan = new ScanEngine(_journal, _plan) { DryRun = _dry, MaxAboveStockMhz = _maxAbove, TypicalMv = _typicalMv, TypicalMhz = _typicalMhz, RangeText = RangeText(),
-                CoarseMhz = _tune.CoarseMhz, MaxBelowMhz = _tune.MaxBelowMhz, StepSeconds = _tune.StepSeconds, ConfirmSeconds = _tune.ConfirmSeconds, IdleTempC = idle != null ? idle.MedTempC : 0 };
+                CoarseMhz = _tune.CoarseMhz, MaxBelowMhz = _tune.MaxBelowMhz, StepSeconds = _tune.StepSeconds, ConfirmSeconds = _tune.ConfirmSeconds, IdleTempC = idle != null ? idle.MedTempC : 0, Usual = Usual, MarginMhz = MarginMhz };
             if (_dry) { _scan.StepSeconds = 4; _scan.ConfirmSeconds = 6; }
             _scan.Status += msg => Ui(delegate { _lblScan.Text = msg; });
             _scan.Changed += () => Ui(delegate { RefreshScanList(); });
+            _scan.Measured += g => Ui(delegate { _games = g; RefreshScanList(); });
             _btnScan.Enabled = false; _btnRestart.Enabled = false; _btnStopScan.Enabled = true; _btnProfile.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _btnPoints.Enabled = false; _numMax.Enabled = false; _numFrom.Enabled = _numTo.Enabled = _numStep.Enabled = false;
             _scanWasRunning = true;
             // The scan takes the curve and the memory offset off first: a freeze in its first minute is its own (journal), not
@@ -1541,10 +1557,22 @@ namespace GpuLab
             return s + string.Format(" ({0}, roughly {1} power).", dMhz == 0 ? "same speed" : dMhz.ToString("+0;-0") + " MHz", dPw == 0 ? "the same" : Math.Abs(dPw) + " % " + (dPw < 0 ? "less" : "more")) + on;
         }
 
+        private string GameName(Smart.Pick p) { return p.Mhz + " @ " + p.Mv + (IsApplied(p, AppliedLabCurve()) ? " ✓ applied" : ""); }
+        private static string GameText(GameClocks g)
+        {
+            return string.Format("light games {0} MHz @ {1} mV, {2} W · heavy {3} MHz @ {4} mV, {5} W", g.LightMhz, g.LightMv, g.LightW, g.HeavyMhz, g.HeavyMv, g.HeavyW);
+        }
+
         private Font _scanFont;
 
         private string ScanProgressText()
         {
+            if (_scan != null && _scan.Running && _scan.StepKind == "GAME" && _scan.StepEnds >= Mono.Now)
+            {
+                Sample r = _scan.Live;
+                return string.Format("Measuring game clocks: {0} · {1} s left{2}", _scan.StepText, Math.Max(0, (int)(_scan.StepEnds - Mono.Now).TotalSeconds),
+                    r != null && r.CoreMhz > 0 ? string.Format(" · GPU runs {0} MHz{1}", r.CoreMhz, r.VoltageMv > 0 ? " @ " + r.VoltageMv + " mV" : "") : "");
+            }
             ScanPoint cur = _scan != null && _scan.Running ? _scan.Current : null;
             if (cur == null || _scan.StepEnds < Mono.Now.AddSeconds(-2)) return null;   // between steps: keep the engine's own message
             int secs = Math.Max(0, (int)(_scan.StepEnds - Mono.Now).TotalSeconds);
@@ -1564,7 +1592,7 @@ namespace GpuLab
                 if (_numStep != null) { _numStep.Enabled = true; _numFrom.Enabled = _numTo.Enabled = _curve != null && _typicalMv > 0; }
                 // "left" also counts finished voltages that a raised ceiling gives room again (StartScan reopens them).
                 bool any = _plan.Any(p => p.State != "planned");
-                bool left = _plan.Any(p => p.Todo || p.ColdDue || Smart.ProofGone(_plan, p) || Smart.HasRoom(p, Ceiling));
+                bool left = _plan.Any(p => p.Todo || p.ColdDue || Smart.ProofGone(_plan, p) || Smart.HasRoom(p, Ceiling)) || GamesDue();
                 _btnScan.Enabled = left; _btnScan.Text = any && left ? "Continue scan" : "Start scan";
             }
             string prog = ScanProgressText();
@@ -1625,6 +1653,14 @@ namespace GpuLab
             // does not fit over the buttons at the window's normal size.
             if (best != null && Usual.HeavyCounts) head = string.Format("At stock: {0} MHz under this heavy load, {1} MHz in light games. An applied result caps both.", _heavyMhz, _typicalMhz);
             else if (best != null && CompareNote(max).Length > 0) head = string.Format("Usual full load: {0} MHz @ {1} mV, maybe with a lighter load than the scan: profile again.", _typicalMhz, _typicalMv);
+            // measured: what the clocks really are, instead of the rough power estimate
+            GameClocks gs = Game(null);
+            if (best != null && gs != null && Game(best) != null && Game(max) != null && (same == null || Game(same) != null))
+            {
+                head = "At stock: " + GameText(gs);
+                reco = "\n" + (same != null ? "Same speed (" + GameName(same) + "): " + GameText(Game(same)) : "Same speed: no voltage passed your " + (Usual.HeavyCounts ? "stock" : "usual") + " clock plus the " + MarginMhz + " MHz margin")
+                    + "\nBest efficiency (" + GameName(best) + "): " + GameText(Game(best)) + "\nMax OC (" + GameName(max) + "): " + GameText(Game(max));
+            }
             _lblReco.Text = head + reco;
             if (_btnUseSame != null) { _btnUseSame.Visible = same != null && !running; _btnUseBest.Visible = best != null && !running; _btnUseMax.Visible = max != null && !running; _chkAuto2.Visible = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible; _chkAuto.Visible = !_chkAuto2.Visible; bool inScan = (same != null || best != null || max != null) && !running; if (inScan != _autoInScan) { _autoInScan = inScan; Relayout(); } }   // one tick box on screen: next to the results when there are any
             if (_btnUseSame != null)

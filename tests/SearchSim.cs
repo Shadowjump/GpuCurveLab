@@ -521,6 +521,28 @@ static class Sim {
               if (got != "0.25 0.00 0.00 -0.40") Fail("journal share: " + got);
           }
           finally { Directory.Delete(sd, true); } }
+        // game clocks: written, read back, outdated by a newer result; a crash with a finished curve on the GPU counts against its row
+        { string gd = Path.Combine(Path.GetTempPath(), "gcl-game-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(gd);
+          try
+          {
+              var j = new Journal(gd, false); var g = new GameClocks { LightMhz = 2707, LightMv = 915, LightW = 120, HeavyMhz = 2647, HeavyMv = 895, HeavyW = 136 };
+              Func<List<ScanPoint>> rows = () => new List<ScanPoint> { new ScanPoint { VoltageMv = 885, StockMhz = 2385 }, new ScanPoint { VoltageMv = 910, StockMhz = 2467 }, new ScanPoint { VoltageMv = 960, StockMhz = 2587 } };
+              foreach (int[] r in new[] { new[] { 885, 2730 }, new[] { 910, 2805 }, new[] { 960, 2925 } })
+              { j.Write("CONFIRM", r[0], r[1], ""); j.Write("PASS", r[0], r[1], "live " + r[0] + " mV " + r[1] + " MHz 99% 118 W light 10%"); j.Write("DONE", r[0], r[1], "confirmed"); j.Write("COLD", r[0], r[1], ""); j.Write("COLDOK", r[0], r[1], "x"); }
+              var u = new UsualLoad { Mv = 1020, Mhz = 2745, HeavyMv = 935, HeavyMhz = 2512 }; var ps = rows(); j.Replay(ps, false); Smart.Pick[] k = Smart.Picks(ps, u, 15);
+              if (k[0] == null || k[0].Mhz != 2745 || k[0].Mv != 910 || k[2].Mhz != 2910) Fail("game: picks");
+              if (Smart.ProofRow(ps, k[0]).VoltageMv != 910 || Smart.ProofRow(ps, k[2]).VoltageMv != 960) Fail("game: the row a pick stands on");
+              if (GameClocks.Missing(k, j.Games(), 15, 2745).Count != 4 || GameClocks.Missing(new Smart.Pick[3], j.Games(), 15, 2745).Count != 0) Fail("game: what is missing at first");
+              j.Write("GAME", 0, 0, g.Note(null, 15, 2745)); j.Write("RUN", 910, 2745, "x"); if (j.OpenStep() == null) Fail("game: an open run is not seen"); j.Write("GAME", 910, 2745, g.Note(k[0], 15, 2745)); if (j.OpenStep() != null) Fail("game: a finished run is still open");
+              Dictionary<string, GameClocks> d = j.Games(); GameClocks b; var miss = GameClocks.Missing(k, d, 15, 2745);
+              if (d.Count != 2 || !d.TryGetValue(GameClocks.Key(k[0], 15, 2745), out b) || b.Note(k[0], 15, 2745) != g.Note(k[0], 15, 2745)) Fail("game: not read back");
+              if (miss.Count != 2 || miss.Contains(null) || GameClocks.Missing(k, d, 30, 2745).Count != 3 || GameClocks.Missing(k, d, 15, 2512).Count != 4) Fail("game: missing after two: " + miss.Count);
+              ps = rows(); if (j.Replay(ps, true) != null || ps.Any(p => p.State != "done" || p.ColdDue)) Fail("game: the lines changed a finished result");
+              j.Write("RUN", 910, 2745, "x"); ps = rows(); string m = j.Replay(ps, true);   // the PC froze here
+              if (m == null || !m.Contains("finished curve") || !ps[1].Todo || ps[1].FailMhz != 2745 || ps[0].State != "done" || Smart.ProvenAt(ps, 910) != 2730) Fail("game: a crash in a run: " + m);
+              if (j.Games().Count != 1) Fail("game: old curves kept after a fail"); j.Write("RESET", 0, 0, ""); if (j.Games().Count != 0) Fail("game: kept after start over");
+          }
+          finally { Directory.Delete(gd, true); } }
         // cool-down goal: coolest seen lately + 2, or profile idle + 1 if cooler; floor 40, cap resume; neither = 50
         foreach (int[] c in new[] { new[] { 46, 0, 65, 47 }, new[] { 46, 40, 65, 42 }, new[] { 0, 40, 65, 42 }, new[] { 46, 50, 65, 47 },
                                     new[] { 55, 40, 65, 42 }, new[] { 0, 0, 65, 50 }, new[] { 36, 0, 65, 40 }, new[] { 70, 0, 65, 65 }, new[] { 0, 0, 45, 45 } })

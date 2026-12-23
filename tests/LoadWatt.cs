@@ -71,7 +71,7 @@ namespace GpuLab
             if (stock == null || stock.Exists(p => p.OffsetMhz != 0)) { Console.WriteLine("the curve is not stock"); return 1; }
             var plan = Smart.PlanScan(stock, u.Mv, LabSettings.LoadRange()); var j = new Journal(dir, false); j.Replay(plan, false);
             foreach (ScanPoint sp in plan) Console.WriteLine("{0} mV: {1}, passed {2}, confirmed {3}", sp.VoltageMv, sp.State, sp.PassMhz, sp.ConfirmedMhz);
-            var e = new ScanEngine(j, plan) { TypicalMv = u.Mv, TypicalMhz = u.Mhz, RangeText = "LoadWatt rescan", IdleTempC = 43 };
+            var e = new ScanEngine(j, plan) { TypicalMv = u.Mv, TypicalMhz = u.Mhz, RangeText = "LoadWatt rescan", IdleTempC = 43, Usual = u, MarginMhz = LabSettings.LoadMarginMhz() };
             e.Status += m => { Console.WriteLine(DateTime.Now.ToString("HH:mm:ss ") + m); Console.Out.Flush(); };
             e.Start(); while (e.Running) Thread.Sleep(500);
             foreach (ScanPoint sp in plan) Console.WriteLine("{0} mV: {1} {2}, share {3:F2}, cold {4} {5}", sp.VoltageMv, sp.State, sp.StableMhz, sp.LoadShare, sp.ColdMhz, sp.ColdReached);

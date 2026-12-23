@@ -26,6 +26,11 @@ namespace GpuLab
     {
         public event Action<string> Status;
         public event Action Changed;
+        /// <summary>A curve's game clocks are measured (GameClocks); all that are known so far, a new dictionary every time.</summary>
+        public event Action<Dictionary<string, GameClocks>> Measured;
+        /// <summary>For the game clocks at the end of the scan: what the picks are worked out from. Mhz 0 = not measured.</summary>
+        public UsualLoad Usual; public int MarginMhz = Search.DefaultMarginMhz;
+        public volatile string StepText = "";   // StepKind GAME: what runs
 
         public bool DryRun;                    // machinery test: never writes the curve, results are simulated
         public int StepSeconds = 30, ConfirmSeconds = 120;
@@ -155,10 +160,11 @@ namespace GpuLab
                         if (sp.State == "done") hint = Math.Max(hint, sp.StableMhz);
                         Changed_();
                     }
-                    if (_stop || !_plan.Any(p => p.ColdDue)) break;
-                    if (!ColdPhase()) break;
-                    if (!_plan.Any(p => p.Todo)) break;
-                    // a voltage failed cold: back to the hot search, on warm loads
+                    if (_stop) break;
+                    if (_plan.Any(p => p.ColdDue) && !ColdPhase()) break;
+                    if (!_plan.Any(p => p.Todo) && !GamePhase()) break;
+                    if (!_plan.Any(p => p.Todo || p.ColdDue)) break;
+                    // a voltage failed cold, or with a finished curve: back to the hot search, on warm loads
                     string e = RestartLoads(); if (e != null) { _abort = e; _stop = true; break; }
                 }
                 // The curve goes back BEFORE the closing line: it used to say "back to stock" first and never looked at
@@ -570,6 +576,121 @@ namespace GpuLab
 
         private void Record(ScanPoint sp, string kind, int mhz, string note) { Record(sp, kind, mhz, note, 0); }
         private int _coldStartC, _coldGoalC, _coldReadC;   // GPU temperature when the current cold burst began, the cool-down goal (journal note only), the last good reading while cooling
+
+        // ----- game clocks: what the finished curves really run at -----
+        /// <summary>Puts stock and each recommended curve on the GPU, as Apply does, and runs a light and a heavy load on it. It is also
+        /// the only time the exact curve the user gets runs in the scan: an error here is that voltage's FAIL and it is searched again
+        /// lower. Anything else that goes wrong (heat, another tool) only leaves the numbers out. False = the scan must end.</summary>
+        private bool GamePhase()
+        {
+            if (Usual.Mhz <= 0) return true;
+            Dictionary<string, GameClocks> have = _journal.Games(); bool first = true;
+            foreach (Smart.Pick p in GameClocks.Missing(Smart.Picks(_plan, Usual, MarginMhz), have, MarginMhz, Usual.Mhz))
+            {
+                ScanPoint row = p == null ? null : Smart.ProofRow(_plan, p);
+                if (p != null && row == null) continue;
+                for (int tries = 0; ; tries++)
+                {
+                    if (_stop) return false;
+                    if (LoadsGone()) { if (!DryRun) NvCurve.ResetToStock(); string e = OpenLoads(true); if (e != null) { _abort = e; _stop = true; return false; } }
+                    GameClocks g; string why;
+                    Outcome o = GameRun(p, row, first, out g, out why);
+                    if (!DryRun) NvCurve.ResetToStock();
+                    if (o == Outcome.Pass)
+                    {
+                        string note = g.Note(p, MarginMhz, Usual.Mhz);
+                        if (row != null) Record(row, "GAME", p.Mhz, note); else _journal.Write("GAME", 0, 0, note);
+                        have = new Dictionary<string, GameClocks>(have); have[GameClocks.Key(p, MarginMhz, Usual.Mhz)] = g;
+                        try { var h = Measured; if (h != null) h(have); } catch { }
+                        first = false; break;
+                    }
+                    if (o == Outcome.Fail || o == Outcome.FailRestart)
+                    {
+                        if (row == null) { _abort = "the GPU made an error on its stock curve (" + why + "). Its results can't be trusted: check the cooling and the driver, then scan again."; _stop = true; return false; }
+                        Record(row, "FAIL", p.Mhz, why + " with the finished curve");
+                        Say(string.Format("{0} MHz @ {1} mV failed as a finished curve ({2}). That voltage is searched again…", p.Mhz, p.Mv, why));
+                        return true;
+                    }
+                    if (row != null) Record(row, o == Outcome.Stopped ? "STOP" : "PAUSE", p.Mhz, why);
+                    if (o == Outcome.Stopped) return false;
+                    if (o == Outcome.Abort || tries >= 1) { Say("Game clocks not measured: " + why + ". The results stand without them."); return true; }
+                    if (o == Outcome.Hot) { if (!CoolDown(ResumeAtC, false)) return false; }
+                    else { string e = RestartLoads(); if (e != null) { _abort = e; _stop = true; return false; } }
+                    first = true;
+                }
+            }
+            return true;
+        }
+
+        private const int GameSettle = 7, GameRead = 10, GameWarm = 15;   // seconds; the first run starts on a GPU still cool from the cold check
+
+        private Outcome GameRun(Smart.Pick p, ScanPoint row, bool warm, out GameClocks g, out string why)
+        {
+            g = new GameClocks(); why = "";
+            Current = null; CurrentMhz = 0; StepKind = "GAME";
+            string name = p == null ? "stock" : p.Mhz + " MHz @ " + p.Mv + " mV";
+            var set = new Dictionary<int, int>();   // as in RunStep
+            if (row != null) Record(row, "RUN", p.Mhz, "the finished curve " + name);   // write-ahead: a crash counts against this clock
+            if (DryRun)
+            {
+                int top = p == null ? Usual.Mhz : p.Mhz, at = p == null ? Usual.Mv : p.Mv; StepText = name; Thread.Sleep(500);
+                g.LightMhz = top - 15; g.LightMv = at; g.LightW = 100; g.HeavyMhz = top - 90; g.HeavyMv = at - 30; g.HeavyW = 120; return Outcome.Pass;
+            }
+            if (p == null) { if (!NvCurve.ResetToStock()) { why = "can't write the curve: " + NvCurve.LastError; return Outcome.Abort; } }
+            else
+            {
+                string problem;
+                if (!CurveApply.Write(new SavedCurve { Mv = p.Mv, Mhz = p.Mhz, Margin = MarginMhz }, _plan, out problem)) { why = problem; return Outcome.Abort; }
+                List<CurvePoint> back = NvCurve.Read();
+                if (back != null) foreach (CurvePoint c in back) set[c.Slot] = c.OffsetMhz;
+            }
+            _cuda.ClearMismatches();
+            if (!_cuda.Running) _cuda.Start();
+            for (int half = 0; half < 2; half++)
+            {
+                bool light = half == 0;
+                _fill.Reset(0, light ? LoadFill.Min : 0); SetLoad(1.0);
+                if (light) _cuda.Duty = 0.05;   // nearly the 3D load alone, as in the profile; the check still looks in twice a second
+                int settle = GameSettle + (light && warm ? GameWarm : 0), tick = 0;
+                var mhz = new List<int>(); var mv = new List<int>(); var w = new List<double>();
+                long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
+                DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
+                StepEnds = start.AddSeconds(settle + GameRead); StepText = name + (light ? ", light load" : ", heavy load");
+                while (Mono.Now < StepEnds)
+                {
+                    if (_stop) { why = "stopped by user"; return Outcome.Stopped; }
+                    Thread.Sleep(500); DateTime now = Mono.Now;
+                    Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
+                    if ((now - start).TotalSeconds > settle) { if (s.CoreMhz > 0) mhz.Add(s.CoreMhz); if (s.VoltageMv > 0) mv.Add(s.VoltageMv); if (s.PowerW > 0) w.Add(s.PowerW); }
+                    if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
+                    if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result (" + s.CoreMhz + " MHz at " + s.VoltageMv + " mV)"; return Outcome.Fail; }
+                    if (_gl.Closed && _gl.ClosedByUser) { _stop = true; why = "load window closed"; return Outcome.Stopped; }
+                    if (_gl.Error != null || _gl.Closed) { why = "3D load stopped"; return Outcome.Stall; }
+                    long l = Interlocked.Read(ref _cuda.Launches); if (l != launches) { launches = l; cudaMoved = now; }
+                    long fr = _gl.Frames; if (fr != glFrames) { glFrames = fr; glMoved = now; }
+                    if ((now - cudaMoved).TotalSeconds > 8) { why = "GPU stopped responding"; return Outcome.FailRestart; }
+                    if ((now - glMoved).TotalSeconds > 8) { why = "3D load froze"; return Outcome.Stall; }
+                    if (s.TempC >= PauseAtC) { why = "too hot (" + s.TempC + " C)"; return Outcome.Hot; }
+                    if (set.Count > 0 && ++tick % 6 == 0)
+                    {
+                        List<CurvePoint> cur = NvCurve.Read();
+                        if (cur != null && cur.All(c => c.OffsetMhz == 0) && set.Values.Any(v => v != 0))
+                        {
+                            Thread.Sleep(1500);   // a driver reset kills the CUDA context too: give that a moment to show
+                            if (_cuda.LastCudaError != null || Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "driver reset (curve dropped)"; return Outcome.FailRestart; }
+                            why = "curve was reset from outside"; return Outcome.Dropped;
+                        }
+                        if (cur != null && (why = OutsideChange(cur, set) ?? "") != "") return Outcome.Dropped;
+                    }
+                    if (tick % 2 == 0) Changed_();
+                }
+                { Outcome late = TailCheck(out why); if (late != Outcome.Pass) return late; }
+                if (mhz.Count < 8 || mv.Count < 8 || w.Count < 8) { why = "the clock, voltage or power could not be read"; return Outcome.Abort; }
+                int m = Profile.Median(mhz), v2 = Profile.Median(mv), watts = (int)Math.Round(Profile.MedianD(w));
+                if (light) { g.LightMhz = m; g.LightMv = v2; g.LightW = watts; } else { g.HeavyMhz = m; g.HeavyMv = v2; g.HeavyW = watts; }
+            }
+            return Outcome.Pass;
+        }
 
         /// <summary>Stock curve, loads paused, until the GPU is about as cool as at idle, or stops cooling for 45 s, or
         /// ColdMaxWaitSeconds pass. False = stopped.</summary>

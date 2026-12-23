@@ -547,6 +547,7 @@ namespace GpuLab
             // the full lab's idle text is its own description: say where the scan stands instead
             string scanText = _blocked ?? (_typicalMv <= 0 ? "Profile your GPU first: the scan is planned around the voltage it really runs at."
                 : scanning || _lblScan.Text != ScanIdleText ? _lblScan.Text
+                : fin && GamesDue() ? "Scan finished. Continue also measures what each setting runs at in light and heavy games (about 2 minutes)."
                 : fin ? "Scan finished: every voltage tested and cold-checked."
                 : tested == total && total > 0 ? "Every voltage is tested; Continue runs the cold checks (about 2 minutes each: the GPU cools down before every one)."
                 : tested > 0 ? "Paused. Continue picks up where it stopped." : "Not started yet.");
@@ -561,6 +562,7 @@ namespace GpuLab
             Smart.Pick[] picks = { Smart.SameSpeed(_plan, Usual.RefMhz, MarginMhz), Smart.BestEfficiency(_plan, MarginMhz), Smart.MaxOc(_plan, MarginMhz) };
             SavedCurve on = AppliedLabCurve();
             string sig = string.Join("|", picks.Select(p => p == null ? "-" : p.Mv + "/" + p.Mhz).ToArray()) + "|" + (on == null ? "" : on.Mv + "/" + on.Mhz + "/" + on.Margin + "/" + on.Lowered.Count) + "|" + Usual.RefMv + "/" + Usual.RefMhz + "|" + MarginMhz + "|" + _chkPoints.Checked + "|" + LabBusy;
+            sig += "|" + string.Join("|", new Smart.Pick[] { null }.Concat(picks).Select(p => { GameClocks g = Game(p); return g == null ? "-" : g.LightMhz + "/" + g.HeavyMhz + "/" + g.LightW; }).ToArray());
             if (sig != _sSig)
             {
                 _sSig = sig; relayout = true;
@@ -581,7 +583,7 @@ namespace GpuLab
             _s3Reset.Enabled = _btnReset.Enabled && !scanning;
             // a raised safety margin is a choice made in Settings: show it where the options are
             string foot = S3FootText + (MarginMhz != Search.DefaultMarginMhz ? " Safety margin: " + MarginMhz + " MHz (Settings)." : "")
-                + (picks.Any(p => p != null) ? CompareNote(picks[2]) : "");
+                + (picks.Any(p => p != null) ? Game(null) != null ? string.Format(" At stock: light games {0} MHz @ {1} mV, heavy games {2} MHz @ {3} mV.", Game(null).LightMhz, Game(null).LightMv, Game(null).HeavyMhz, Game(null).HeavyMv) : CompareNote(picks[2]) : "");
             if (_s3Foot.Text != foot) { _s3Foot.Text = foot; relayout = true; }
             if (_s3Auto.Checked != _chkAuto.Checked) _s3Auto.Checked = _chkAuto.Checked;
             _s3Auto.Enabled = _chkAuto.Enabled;
@@ -591,13 +593,16 @@ namespace GpuLab
         /// <summary>"same clock · about 23 % less power" against the stock GPU (UsualLoad.RefMhz).</summary>
         private string OptionGain(Smart.Pick p)
         {
-            UsualLoad u = Usual;
-            double pw = Smart.PowerVs(p.Mv, p.Mhz, u.RefMv, u.RefMhz);
+            UsualLoad u = Usual; GameClocks g = Game(p), at = Game(null); bool real = g != null && at != null && at.LightW > 0;
+            // measured in the light load where there is a measurement, else the rough estimate
+            double pw = real ? (double)g.LightW / at.LightW : Smart.PowerVs(p.Mv, p.Mhz, u.RefMv, u.RefMhz);
             int dMhz = p.Mhz - u.RefMhz;
             string clock = dMhz == 0 ? (u.HeavyCounts ? "stock clock, heavy load" : "your usual clock") : dMhz.ToString("+0;-0") + " MHz vs " + (u.HeavyCounts ? "stock, heavy load" : "usual");
             if (pw <= 0) return clock;
             int dPw = (int)Math.Round((pw - 1) * 100);
-            return clock + "\n" + (dPw == 0 ? "same power" : "about " + Math.Abs(dPw) + " % " + (dPw < 0 ? "less" : "more") + " power");
+            if (real && Math.Abs(dPw) < 2) dPw = 0;   // the reading's own wobble
+            return clock + "\n" + (dPw == 0 ? "same power" : "about " + Math.Abs(dPw) + " % " + (dPw < 0 ? "less" : "more") + " power")
+                + (g == null ? "" : string.Format("\nLight games: {0} MHz @ {1} mV\nHeavy games: {2} MHz @ {3} mV", g.LightMhz, g.LightMv, g.HeavyMhz, g.HeavyMv));
         }
 
         private static bool Mirror(Label l, string text)

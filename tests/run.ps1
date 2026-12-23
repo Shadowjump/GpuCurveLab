@@ -9,7 +9,7 @@ New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
     $exe = Join-Path $tmp "sim.exe"
     & (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe") /nologo /platform:x64 /warn:4 /warnaserror+ /nowarn:649 /codepage:65001 /out:"$exe" /r:System.Core.dll `
-        (Join-Path $src "Lab.cs") (Join-Path $src "LoadFill.cs") (Join-Path $src "NvCurve.cs") (Join-Path $src "Nvml.cs") (Join-Path $src "MemScan.cs") (Join-Path $src "VramTest.cs") (Join-Path $src "HelperLink.cs") (Join-Path $dir "SearchSim.cs")
+        (Join-Path $src "Lab.cs") (Join-Path $src "GameClocks.cs") (Join-Path $src "LoadFill.cs") (Join-Path $src "NvCurve.cs") (Join-Path $src "Nvml.cs") (Join-Path $src "MemScan.cs") (Join-Path $src "VramTest.cs") (Join-Path $src "HelperLink.cs") (Join-Path $dir "SearchSim.cs")
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
     # The parts don't depend on each other: all at the same time, each in its own folder (about a minute one after another).
     $parts = "core0", "core1", "mem0", "mem1", "mem2", "mem3", "rest"
