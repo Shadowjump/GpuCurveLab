@@ -293,12 +293,12 @@ namespace GpuLab
             bool auto = false;
             if (saved.Auto)
             {
-                bool unsure; string taskExe = StartupTask.InstalledExe(out unsure), err;
+                bool unsure; string taskExe = StartupTask.InstalledExe(out unsure), err = null;
                 // exe was moved: point the task here. Not in a --shot preview (a test build elsewhere must never take the task).
                 bool preview = Array.IndexOf(Environment.GetCommandLineArgs(), "--shot") > 0;
                 // A failed query (schtasks busy or timed out) is not "no task": keep the setting as saved (audit F-07).
                 auto = unsure || (taskExe != null && (preview || StartupTask.IsCurrent() || StartupTask.Install(out err)));
-                if (!auto && !preview) { saved.Auto = false; CurveStore.Save(saved); }   // a preview never writes the owner's file
+                if (!auto && !preview) { saved.Auto = false; if (taskExe != null) saved.Note = "the startup task could not be moved to this exe: " + err; CurveStore.Save(saved); }   // a preview never writes the owner's file
             }
             _chkAuto = new CheckBox { Text = "Reapply at startup / wake", Checked = auto, AutoSize = true, ForeColor = Txt, BackColor = Color.Transparent, Location = new Point(320, 122) };
             _chkAuto.CheckedChanged += delegate

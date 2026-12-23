@@ -36,6 +36,7 @@ Get **`GpuCurveLab.exe`** from [Releases](../../releases/latest), put it in a fo
 - **Reapply at startup / wake** is the one thing that adds a file elsewhere: the startup task runs with full system rights,
   so it starts its own copy of the exe in `C:\Program Files\GpuCurveLab Reapply`, where only administrators can change it.
   The lab keeps that copy up to date when you open it, and deletes it when you untick the box.
+  For the same reason only administrators can change the lab's data in `C:\ProgramData\GpuCurveLab`; other programs can read it.
 - Updates (0.2.1+): at start the lab checks this page's latest release. When there is a newer one, a card in the
   chart (Advanced) or a small window over the lab (Simple) offers **Update and restart**: it downloads the exe, checks its SHA-256 against the release, swaps it in
   place and reopens. Nothing installs without that click, and not while a profile or scan runs. Your profile,

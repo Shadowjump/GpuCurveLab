@@ -25,6 +25,7 @@ namespace GpuLab
                 File.WriteAllText(args[tx + 1], StartupTask.BuildXml(StartupTask.TaskExe), Encoding.Unicode);
                 return 0;
             }
+            if (Array.IndexOf(args, "--shot") < 0) LabPaths.Secure();   // if it can't be: the startup task says so (Install), the lab itself works
             Updater.AfterUpdate(args);   // started by an update: let the old instance close, delete what it left
             // First start from an early build's folder: bring its data over, and keep "Reapply at startup / wake" on
             // (early builds reapplied from their host app, so no task exists yet and the form would switch it off).
@@ -46,6 +47,7 @@ namespace GpuLab
         /// </summary>
         private static int Reapply()
         {
+            if (LabPaths.Secure() != null) return 6;   // nothing is read or written (no log either) where others could have a hand in it
             Action<string> say = s =>
             {
                 try

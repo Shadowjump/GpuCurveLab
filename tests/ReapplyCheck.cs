@@ -52,15 +52,33 @@ namespace GpuLab
             return string.Join(",", l.Where(x => !ok.Contains(x)).Distinct().ToArray());
         }
 
+        private static void Redirect(string top, string copy) { StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = Path.Combine(top, copy); LabPaths.Root = Path.Combine(top, "pd"); }
+        private static void Link(string at, string to) { using (Process p = Process.Start(new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + at + "\" \"" + to + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) p.WaitForExit(); }
+
         private static void Copy()
         {
             using (WindowsIdentity me = WindowsIdentity.GetCurrent()) if (!new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator)) { Console.WriteLine("  SKIPPED: the task's copy (needs administrator rights)"); return; }
             Is("copy: where", StartupTask.TaskExe, Path.Combine(Environment.GetEnvironmentVariable("ProgramW6432") ?? "", @"GpuCurveLab Reapply\GpuCurveLab.exe"));
             string top = Path.Combine(Path.GetTempPath(), "GpuCurveLab-copy-" + Guid.NewGuid().ToString("N")), mine = Process.GetCurrentProcess().MainModule.FileName, err;
-            StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = Path.Combine(top, "x y");
+            Redirect(top, "x y");
             string exe = StartupTask.TaskExe; Directory.CreateDirectory(top); Process run = null;
             try
             {
+                // the data folder as an account without administrator rights could have left it: open rights, own files, links
+                var open0 = new DirectorySecurity(); open0.SetSecurityDescriptorSddlForm("D:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;AU)");
+                string data = Path.Combine(LabPaths.Root, "GpuCurveLab"), sub = Path.Combine(data, "previous-gpu-1"), far = Path.Combine(top, "far"), saved = Path.Combine(data, "gpu-curve.txt");
+                Directory.CreateDirectory(LabPaths.Root); Directory.CreateDirectory(data, open0); Directory.CreateDirectory(sub); Directory.CreateDirectory(far);
+                File.WriteAllText(saved, "mv=910"); File.WriteAllText(Path.Combine(sub, "profile.txt"), "kept"); File.WriteAllText(Path.Combine(far, "theirs.txt"), "untouched");
+                using (WindowsIdentity me = WindowsIdentity.GetCurrent()) { var fs = new FileSecurity(); fs.SetOwner(me.User); File.SetAccessControl(saved, fs); }
+                Link(Path.Combine(data, "link"), far);
+                Is("data folder: secured", LabPaths.Secure(), null); Is("  others who can change it", Others(Directory.GetAccessControl(data)) + Others(File.GetAccessControl(saved)) + Others(Directory.GetAccessControl(sub)) + Others(File.GetAccessControl(Path.Combine(sub, "profile.txt"))), "");
+                Is("  what was in it", File.ReadAllText(saved) + " " + File.ReadAllText(Path.Combine(sub, "profile.txt")), "mv=910 kept");
+                Is("  a link in it is gone, what it pointed to is not", Directory.Exists(Path.Combine(data, "link")) + " " + File.ReadAllText(Path.Combine(far, "theirs.txt")), "False untouched");
+                CurveStore.Save(new SavedCurve { Mv = 885, Mhz = 2715, Auto = true }); CurveStore.Save(new SavedCurve { Mv = 910, Mhz = 2745, Auto = true });
+                Is("  a file written later: an owner gets no more than others", File.GetAccessControl(saved).GetSecurityDescriptorSddlForm(AccessControlSections.Access).Contains(";OW)") + " " + CurveStore.Load().Mv, "True 910");
+                Directory.Move(data, data + "2"); Link(data, far); Is("  the folder is a link itself: no task", StartupTask.Install(out err) + " " + err.EndsWith("is a link to another folder.") + " " + (_task == null) + " " + File.Exists(Path.Combine(far, "gpu-curve.txt")), "False True True False");
+                Directory.Delete(data, false); Directory.Move(data + "2", data);
+
                 Is("copy: no task", StartupTask.IsCurrent() + " " + Directory.Exists(StartupTask.Dir), "False False");
                 Is("copy: ticked", StartupTask.Install(out err) + " " + err, "True "); Is("  the task starts it", StartupTask.InstalledExe(), exe); Is("  same file as this exe", Fresh(), true); Is("  current", StartupTask.IsCurrent(), true);
                 Is("  others who can change the folder", Others(Directory.GetAccessControl(StartupTask.Dir)), ""); Is("  others who can change the file", Others(File.GetAccessControl(exe)), "");
@@ -81,7 +99,7 @@ namespace GpuLab
                 make("0.1.0.0"); Is("copy: older than this exe, refreshed", StartupTask.IsCurrent() + " " + Fresh(), "True True");
                 // the lab running from the copy: it can neither replace nor delete itself, and says nothing is wrong
                 using (WindowsIdentity me = WindowsIdentity.GetCurrent()) owner(me.User); Is("copy: belongs to the user after an update in place", Others(File.GetAccessControl(exe)) != "", true);
-                using (Process own = Process.Start(new ProcessStartInfo(exe, "own \"" + StartupTask.Dir + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+                using (Process own = Process.Start(new ProcessStartInfo(exe, "own \"" + top + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
                 { string said = own.StandardOutput.ReadToEnd().Trim(); own.WaitForExit(); Is("copy: opened itself: tick, current, untick", said, "True True True True"); Is("  belongs to Administrators again", Others(File.GetAccessControl(exe)), ""); }
                 Is("  still there, then tidied by the user's own exe", Fresh(), true); _task = null; StartupTask.Tidy(); Is("  gone", Directory.Exists(StartupTask.Dir), false);
                 // a folder of that name others can write to, with something planted in it
@@ -90,7 +108,15 @@ namespace GpuLab
                 Is("  moved aside, not deleted", Directory.GetDirectories(top, "x y (not used*").Count(x => File.Exists(Path.Combine(x, "GpuCurveLab.exe.config"))), 1);
                 var open = new FileSecurity(); open.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;BA)(A;;FA;;;SY)(A;;0x1301bf;;;AU)"); File.SetAccessControl(exe, open);
                 Is("file others can change: replaced", StartupTask.IsCurrent() + " " + Fresh() + " " + Others(File.GetAccessControl(exe)), "True True ");
-                byte[] same = File.ReadAllBytes(exe); DateTime made = File.GetCreationTimeUtc(exe); StartupTask.IsCurrent(); Is("nothing to do: left alone", File.GetCreationTimeUtc(exe) == made && Directory.GetDirectories(top).Length == 3, true);
+                byte[] same = File.ReadAllBytes(exe); DateTime made = File.GetCreationTimeUtc(exe); StartupTask.IsCurrent(); Is("nothing to do: left alone", File.GetCreationTimeUtc(exe) == made && Directory.GetDirectories(top, "x y*").Length == 3, true);
+                Is("report", StartupTask.Describe(), "for every account, starts the lab's protected copy");
+                File.WriteAllText(exe + ".config", "planted"); Is("a planted .config in the folder: not used", StartupTask.IsCurrent() + " " + File.Exists(exe + ".config") + " " + Fresh(), "True False True");
+                File.WriteAllText(exe + ".new", "left behind"); File.SetAccessControl(exe + ".new", open); File.WriteAllText(exe, "older");
+                Is("a .new left behind with open rights: not used", StartupTask.IsCurrent() + " " + Fresh() + " " + Others(File.GetAccessControl(exe)), "True True ");
+                // the lab's exe is renamed while it runs and another file put in its place
+                string runs = Path.Combine(top, "runs"), lab = Path.Combine(runs, "GpuCurveLab.exe"); Directory.CreateDirectory(runs); File.Copy(mine, lab);
+                using (Process p = Process.Start(new ProcessStartInfo(lab, "swap \"" + top + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }))
+                { string said = p.StandardOutput.ReadToEnd().Trim(); p.WaitForExit(); Is("exe swapped while the lab is open: refused, then fine again", said, "False moved or replaced False / True True"); }
                 // a reapply runs from the copy (its 60 s guard) while an updated lab opens, then the box is unticked
                 File.Copy(Path.Combine(Environment.SystemDirectory, "PING.EXE"), exe, true);
                 run = Process.Start(new ProcessStartInfo(exe, "-n 60 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
@@ -105,9 +131,16 @@ namespace GpuLab
 
         private static int Main(string[] a)
         {
+            if (a.Length == 2 && a[0] == "swap")   // started by Copy() too
+            {
+                string e, me = Process.GetCurrentProcess().MainModule.FileName; Redirect(a[1], "swapped to");
+                File.Move(me, me + ".moved"); File.WriteAllText(me, "other"); bool took = StartupTask.Install(out e);
+                Console.Write(took + " " + (e != null && e.Contains("moved or replaced") ? "moved or replaced" : e) + " " + File.Exists(StartupTask.TaskExe) + " / ");
+                File.Delete(me); File.Move(me + ".moved", me); took = StartupTask.Install(out e); Console.WriteLine(took + " " + Fresh()); return 0;
+            }
             if (a.Length == 2 && a[0] == "own")   // started from the copy by Copy()
             {
-                string e; StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = a[1];
+                string e; Redirect(a[1], "x y");
                 bool tick = StartupTask.Install(out e), cur = StartupTask.IsCurrent(); StartupTask.Remove();
                 Console.WriteLine(tick + " " + cur + " " + (_task == null) + " " + File.Exists(StartupTask.TaskExe)); return 0;
             }

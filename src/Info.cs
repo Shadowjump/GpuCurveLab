@@ -89,7 +89,7 @@ namespace GpuLab
                 string t = OtherTuners.Running(); line("other tuning tools running: " + (t.Length > 0 ? t : "none of the known ones"));
             }
             catch (Exception ex) { line("outside changes: EXCEPTION " + ex.Message); }
-            line("reapply task installed: " + (StartupTask.InstalledExe() != null) + ", scan running elsewhere: " + ScanLock.HeldElsewhere());
+            line("reapply task: " + StartupTask.Describe() + "; scan running elsewhere: " + ScanLock.HeldElsewhere());
             foreach (string f in new[] { "profile.txt", "load-mix.txt", "settings.txt", "view.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt", "mem-journal.txt" })
             {
                 string p = Path.Combine(LabPaths.Dir, f);

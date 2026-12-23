@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Security.AccessControl;
 
 namespace GpuLab
 {
@@ -13,13 +14,57 @@ namespace GpuLab
     {
         public const string AppName = "GPU Curve Lab";
 
+        internal static string Root = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);   // never changed, except by tests\ReapplyCheck.cs
+
         public static string Dir
         {
             get
             {
-                string d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "GpuCurveLab");
+                string d = Path.Combine(Root, "GpuCurveLab");
                 try { Directory.CreateDirectory(d); } catch { }
                 return d;
+            }
+        }
+
+        // Administrators and SYSTEM may change what is in there, users may read it. The owner of a file gets no more than that
+        // (OW): files an elevated program writes can belong to the user, and an owner can otherwise change the rights.
+        private const string Rights = "O:BAD:PAI(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)(A;OICI;RC;;;OW)", Inherit = "O:BAD:AI";
+
+        /// <summary>
+        /// Makes the data folder one that only administrators can change. The startup task reads and writes there as SYSTEM, and
+        /// ProgramData lets every account add files to a folder in it, and whoever made the folder do anything with it: a saved
+        /// clock could be edited, or a link put in place of a file SYSTEM writes. Others (M-Helper) can still read everything.
+        /// Runs at the lab's start, before a task is made, and first thing in every reapply. Null = done, else why not.
+        /// </summary>
+        public static string Secure()
+        {
+            string dir = Dir;
+            try
+            {
+                if (IsLink(dir)) return dir + " is a link to another folder.";
+                var d = new DirectorySecurity(); d.SetSecurityDescriptorSddlForm(Rights); Directory.SetAccessControl(dir, d);
+                Inside(dir);
+                return null;
+            }
+            catch (Exception ex) { return dir + ": " + ex.Message; }
+        }
+
+        private static bool IsLink(string path) { return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0; }
+
+        /// <summary>Everything in it gets the folder's rights and no others. A link is taken away (the link, not what it points to).</summary>
+        private static void Inside(string dir)
+        {
+            foreach (string f in Directory.GetFiles(dir))
+            {
+                if (IsLink(f)) { File.Delete(f); continue; }
+                var s = new FileSecurity(); s.SetSecurityDescriptorSddlForm(Inherit);
+                try { File.SetAccessControl(f, s); } catch (FileNotFoundException) { }   // a temp file of another lab window
+            }
+            foreach (string sub in Directory.GetDirectories(dir))
+            {
+                if (IsLink(sub)) { Directory.Delete(sub, false); continue; }
+                var s = new DirectorySecurity(); s.SetSecurityDescriptorSddlForm(Inherit); Directory.SetAccessControl(sub, s);
+                Inside(sub);
             }
         }
 

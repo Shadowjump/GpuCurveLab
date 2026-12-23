@@ -4,10 +4,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace GpuLab
 {
@@ -145,19 +148,39 @@ namespace GpuLab
             using (var m = new MemoryStream()) { f.CopyTo(m); return m.ToArray(); }
         }
 
+        [DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern uint GetMappedFileNameW(IntPtr process, IntPtr address, StringBuilder name, uint size);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder name, uint size, uint flags);
+
+        /// <summary>The bytes of the exe this process runs. Not simply those at its path: a running exe can be renamed and another
+        /// file put there, by whoever can write to the folder. Windows knows where the running one is now, also after a rename;
+        /// both names are asked for while the file is held open, which keeps it from being renamed. Throws when they differ.</summary>
+        private static byte[] Own()
+        {
+            using (var f = new FileStream(ExePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (Process p = Process.GetCurrentProcess())
+            {
+                const int size = 32768; var here = new StringBuilder(size); var running = new StringBuilder(size);
+                if (GetFinalPathNameByHandleW(f.SafeFileHandle, here, size, 2) == 0 || GetMappedFileNameW(p.Handle, p.MainModule.BaseAddress, running, size) == 0 || !Same(here.ToString(), running.ToString()))   // 2 = as a device path, like the other one
+                    throw new IOException("GpuCurveLab.exe was moved or replaced while it was open. Close the lab and open it again.");
+                using (var m = new MemoryStream()) { f.CopyTo(m); return m.ToArray(); }
+            }
+        }
+
         private static bool CopyIsCurrent()
         {
-            try { return Same(ExePath, TaskExe) || File.Exists(TaskExe) && Bytes(ExePath).SequenceEqual(Bytes(TaskExe)); }
+            try { return Same(ExePath, TaskExe) || File.Exists(TaskExe) && Own().SequenceEqual(Bytes(TaskExe)); }
             catch { return false; }
         }
 
         /// <summary>null = not a .NET program, or not there (null &gt; anything is false).</summary>
         private static Version Version(string exe) { try { return AssemblyName.GetAssemblyName(exe).Version; } catch { return null; } }
 
-        /// <summary>Nobody but administrators and Windows itself can change the folder and the copy in it.</summary>
+        /// <summary>Nobody but administrators and Windows itself can change the folder and the copy in it, and nothing else is in
+        /// there but what an update leaves (Updater): a .config or .dll next to the exe would run with it.</summary>
         private static bool Locked()
         {
-            try { return (new DirectoryInfo(Dir).Attributes & FileAttributes.ReparsePoint) == 0 && Locked(Directory.GetAccessControl(Dir)) && (!File.Exists(TaskExe) || Locked(File.GetAccessControl(TaskExe))); }
+            try { return Directory.GetFileSystemEntries(Dir).All(f => Regex.IsMatch(Path.GetFileName(f), @"^GpuCurveLab\.exe(\.new|\.download|(\.\d+)?\.old)?$", RegexOptions.IgnoreCase))
+                && (new DirectoryInfo(Dir).Attributes & FileAttributes.ReparsePoint) == 0 && Locked(Directory.GetAccessControl(Dir)) && (!File.Exists(TaskExe) || Locked(File.GetAccessControl(TaskExe))); }
             catch { return false; }
         }
 
@@ -173,8 +196,7 @@ namespace GpuLab
 
         /// <summary>Puts a copy of this exe into Dir, which only administrators and SYSTEM may change: set outright, not
         /// inherited, and owned by Administrators (an owner can always change the rights, and that would be this user's
-        /// programs that are not elevated). A folder of that name that others could change is moved aside, whatever is in it: a
-        /// planted .config or .dll next to the exe would run with it. Throws when it can't.</summary>
+        /// programs that are not elevated). A folder of that name that is not Locked is moved aside. Throws when it can't.</summary>
         private static void PutCopy()
         {
             var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -188,11 +210,12 @@ namespace GpuLab
             // The copy itself was opened: it can't replace itself. After an update in there the new exe can belong to the user
             // (Windows decides who owns what an elevated program writes), and is then not trusted until it is put right here.
             if (Same(ExePath, TaskExe)) { Directory.SetAccessControl(Dir, rights); File.SetAccessControl(TaskExe, own); return; }
+            byte[] exe = Own();
             if (Directory.Exists(Dir) && !Locked()) Directory.Move(Dir, Dir + " (not used, " + DateTime.UtcNow.Ticks + ")");
             if (!Directory.Exists(Dir)) Directory.CreateDirectory(Dir, rights);
-            byte[] exe = Bytes(ExePath);
             string tmp = TaskExe + ".new", old = TaskExe + "." + DateTime.UtcNow.Ticks + ".old";
-            using (var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) { f.Write(exe, 0, exe.Length); f.Flush(true); }
+            File.Delete(tmp);   // one left behind would keep its own rights
+            using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { f.Write(exe, 0, exe.Length); f.Flush(true); }
             File.SetAccessControl(tmp, own);
             bool had = File.Exists(TaskExe);
             if (had) File.Move(TaskExe, old);   // allowed while a reapply runs from it (60 s guard); deleting it is not
@@ -222,6 +245,7 @@ namespace GpuLab
             string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
+                error = LabPaths.Secure(); if (error != null) return false;   // the task works with what is in there
                 if (!CopyIsCurrent() || !Locked()) PutCopy();   // first, so the task never points at nothing
                 string xml = BuildXml(TaskExe);
                 File.WriteAllText(tmp, xml, Encoding.Unicode);
@@ -242,6 +266,15 @@ namespace GpuLab
             }
             catch (Exception ex) { error = ex.Message; return false; }
             finally { try { File.Delete(tmp); } catch { } }
+        }
+
+        /// <summary>For the GPU info report. No path: an old task's can hold the user's name.</summary>
+        public static string Describe()
+        {
+            bool unsure; string xml, exe = InstalledExe(out unsure, out xml);
+            if (exe == null) return unsure ? "can't tell" : "none";
+            return (ForEveryone(xml) ? "for every account" : "for one account (0.3.13 or older)") + ", starts " + (Same(exe, TaskExe) ? "the lab's protected copy" + (Locked() ? "" : " (its folder is NOT protected)") : "an exe outside Program Files\\GpuCurveLab Reapply")
+                + (File.Exists(exe) ? "" : ", which is MISSING (antivirus?): open the lab to put it back");
         }
 
         public static void Remove()
