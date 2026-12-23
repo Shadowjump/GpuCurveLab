@@ -38,6 +38,11 @@ namespace GpuLab
         public int ReachToleranceMhz = 30;            // two clock bins: the stock curve itself moves ~20 MHz with temperature
         public int ColdBelowMhz = 400;                // this far under the target is not a power limit, it's the low-power clock
         public int WarmUpSeconds = 90;
+        /// <summary>After a confirm run's own time: the load climbs from the check alone to the heaviest, whatever the clock does. The GPU
+        /// then slides down the curve under test as in a heavy game, and must still calculate right. The confirm itself runs the
+        /// heaviest load that HOLDS the clock, and that can be far from the most the voltage meets: 860 mV / 2640 MHz was proven at
+        /// 98 W, the check alone draws 115 W there at 2580-2595 MHz (140 W RTX 5070 Ti laptop, 2026-12-23).</summary>
+        public const int HeavySeconds = 40;
         // Cold check: cool to about the GPU's idle temperature (from the profile; 0 = unknown), then a short burst
         public int IdleTempC;
         public int ColdBurstSeconds = 24, ColdLightSeconds = 12, ColdMaxWaitSeconds = 360;
@@ -382,7 +387,8 @@ namespace GpuLab
             bool pulse = kind == "CONFIRM" && seconds >= 60;   // confirm run: 7 s full / 3 s light, so load steps are tested too
             long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
             DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
-            StepEnds = start.AddSeconds(seconds);
+            int extra = kind == "CONFIRM" && !DryRun ? HeavySeconds : 0; bool sliding = false;   // HeavySeconds
+            StepEnds = start.AddSeconds(seconds + extra);
             int tick = 0; ulong reasons = 0; int over = 0;
             // more readings than this above the tested voltage and the step's median is sure to be: no need to run it out
             int overMax = (int)(seconds * (pulse ? 0.6 : 1.0)) + 2;
@@ -394,7 +400,14 @@ namespace GpuLab
                 double t = (now - start).TotalSeconds;
                 bool settled = t > 4;
                 bool fullNow = true;
-                if (pulse) { double ph = t % 10; fullNow = ph < 7; SetLoad(fullNow ? 1.0 : 0.35); settled = t > 4 && ph >= 1.5 && ph < 7; }
+                if (extra > 0 && t >= seconds)
+                {
+                    // only for a clock that was reached: anything else is judged below without it
+                    if (!sliding && (clocks.Count < 4 || Profile.Median(clocks) < f - ReachToleranceMhz)) break;
+                    sliding = true; settled = false;   // its readings are not the clock's: they don't count
+                    _fill.Heavier((t - seconds) / (extra * 0.8)); SetLoad(1.0);
+                }
+                else if (pulse) { double ph = t % 10; fullNow = ph < 7; SetLoad(fullNow ? 1.0 : 0.35); settled = t > 4 && ph >= 1.5 && ph < 7; }
 
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s;
                 _stepMaxC = Math.Max(_stepMaxC, s.TempC);
@@ -404,7 +417,7 @@ namespace GpuLab
                     if (s.PowerW > 0) watts.Add(s.PowerW); fills.Add(_fill.Fill);
                 }
                 // as much heavy load as this voltage meets at this clock (the light 3 s of a confirm's pulse don't judge it)
-                if (fullNow && !(pulse && t % 10 < 1.5) && !DryRun && _fill.Tick(s, PauseAtC))
+                if (!sliding && fullNow && !(pulse && t % 10 < 1.5) && !DryRun && _fill.Tick(s, PauseAtC))
                 {
                     SetLoad(1.0);
                     // the load was too heavy to reach this clock at all: the step's full time counts from the lighter one
@@ -412,12 +425,12 @@ namespace GpuLab
                     if (_fill.StartOver)
                     {
                         volts.Clear(); clocks.Clear(); loads.Clear(); watts.Clear(); fills.Clear(); reasons = 0; over = 0;
-                        start = now; StepEnds = start.AddSeconds(seconds);
+                        start = now; StepEnds = start.AddSeconds(seconds + extra);
                     }
                 }
 
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
-                if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
+                if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result" + (sliding ? " under a heavier load (" + s.CoreMhz + " MHz at " + s.VoltageMv + " mV)" : ""); return Outcome.Fail; }
                 if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
                 if (_gl.Closed)
                 {
@@ -443,11 +456,12 @@ namespace GpuLab
                         why = "curve was reset from outside"; return Outcome.Dropped;
                     }
                 }
+                if (sliding && s.TempC >= PauseAtC - LoadFill.HotMarginC) break;   // the clock itself has passed: heat ends the extra, not the step
                 if (s.TempC >= PauseAtC) { why = "too hot (" + s.TempC + " C)"; return Outcome.Hot; }
                 if (settled && !DryRun && s.VoltageMv > sp.VoltageMv + VoltSlackMv && ++over > overMax && Profile.Median(clocks) >= f - ReachToleranceMhz) break;   // judged below, like a full step
                 if (tick % 2 == 0) Changed_();
             }
-            SetLoad(1.0);
+            _fill.Back(); SetLoad(1.0);
             { Outcome late = TailCheck(out why); if (late != Outcome.Pass) return late; }
 
             liveMv = Profile.Median(volts);
@@ -457,6 +471,7 @@ namespace GpuLab
             if (capped && !DryRun && clocks.Count >= 4 && liveMhz > f + ReachToleranceMhz)
             { why = string.Format("the GPU clock cap did not hold (ran {0} MHz, cap {1} MHz)", liveMhz, f); return Outcome.Abort; }
             why = string.Format("live {0} mV {1} MHz {2}%", liveMv, liveMhz, load);
+            if (kind == "CONFIRM" && fills.Count > 0) sp.LoadShare = Profile.MedianD(fills);
             // the load the step ran (after the parts the journal reads): watts and the heavy share, for the reports
             if (watts.Count > 0) why += string.Format(System.Globalization.CultureInfo.InvariantCulture, " {0:F0} W {1} {2:F0}%", Profile.MedianD(watts), Profile.MedianD(fills) < 0 ? "light" : "heavy", 100 * Math.Abs(Profile.MedianD(fills)));
             if (DryRun)
@@ -622,7 +637,7 @@ namespace GpuLab
             }
             _cuda.ClearMismatches();
             if (!_cuda.Running) _cuda.Start();
-            _fill.Reset(need - ReachToleranceMhz);   // light half first, then the load share finds its place as in a test step
+            _fill.Reset(need - ReachToleranceMhz, sp.LoadShare);   // light half first, then the load share finds its place as in a test step
             int seconds = DryRun ? 3 : ColdBurstSeconds;
             long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);
             DateTime start = Mono.Now, glMoved = start, cudaMoved = start;

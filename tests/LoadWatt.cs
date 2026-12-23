@@ -6,6 +6,7 @@
 // LW_START=1 begins at that heavy share, as after an easier step; LW_LOCK - 30 is then the clock it has to reach
 // LoadWatt sweep seconds mv:mhz mv:mhz ...   (the scan's load on a flat curve per point, built as Apply builds it; WRITES THE CURVE,
 // stock again at the end. Admin. A wrong result ends that point.)
+// LoadWatt rescan 0 folder   (the real scan engine on folder\scan-journal.txt instead of the lab's own; the lab's profile and range. Admin.)
 // LoadWatt curves seconds 0:0 mv:mhz ...   (each curve as Apply writes it, 0:0 = stock, under three fixed loads: light shader, check alone, donut;
 // LW_SOAK=1: instead the loads change every 3-9 s, with idle moments, for the whole time. WRITES THE CURVE, stock at the end. Admin.)
 // LoadWatt gl|cuda|both seconds [shells tex math texsize] [shot.png]
@@ -40,6 +41,7 @@ namespace GpuLab
             if (mode == "fill") return Fill(nv, secs);
             if (mode == "sweep") return Sweep(nv, secs, a);
             if (mode == "curves") return Curves(nv, secs, a);
+            if (mode == "rescan") return Rescan(a[2]);
             if (mode != "gl") { c = new CudaWorker(); if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; } if (mode == "both") c.Duty = Environment.GetEnvironmentVariable("LW_DUTY") == null ? LoadFill.CheckShare : double.Parse(Environment.GetEnvironmentVariable("LW_DUTY"), System.Globalization.CultureInfo.InvariantCulture); c.Start(); }
             if (mode != "cuda") { g = new GlLoad("LoadWatt"); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; } g.Intensity = Environment.GetEnvironmentVariable("LW_INT") == null ? 1 : double.Parse(Environment.GetEnvironmentVariable("LW_INT"), System.Globalization.CultureInfo.InvariantCulture); }
             DateTime t0 = DateTime.Now; double w = 0, maxW = 0, load = 0; int n = 0, temp = 0, mhz = 0, mv = 0; long f0 = 0; string why = "";
@@ -60,6 +62,20 @@ namespace GpuLab
             if (g != null) g.Close(); if (c != null) c.Dispose();
             return 0;
             } finally { if (lk != null) Nvml.UnlockClocks(); }
+        }
+
+        private static int Rescan(string dir)
+        {
+            UsualLoad u = UsualLoad.Parse(System.IO.File.ReadAllLines(System.IO.Path.Combine(LabPaths.Dir, "profile.txt")));
+            System.Collections.Generic.List<CurvePoint> stock = NvCurve.Read();
+            if (stock == null || stock.Exists(p => p.OffsetMhz != 0)) { Console.WriteLine("the curve is not stock"); return 1; }
+            var plan = Smart.PlanScan(stock, u.Mv, LabSettings.LoadRange()); var j = new Journal(dir, false); j.Replay(plan, false);
+            foreach (ScanPoint sp in plan) Console.WriteLine("{0} mV: {1}, passed {2}, confirmed {3}", sp.VoltageMv, sp.State, sp.PassMhz, sp.ConfirmedMhz);
+            var e = new ScanEngine(j, plan) { TypicalMv = u.Mv, TypicalMhz = u.Mhz, RangeText = "LoadWatt rescan", IdleTempC = 43 };
+            e.Status += m => { Console.WriteLine(DateTime.Now.ToString("HH:mm:ss ") + m); Console.Out.Flush(); };
+            e.Start(); while (e.Running) Thread.Sleep(500);
+            foreach (ScanPoint sp in plan) Console.WriteLine("{0} mV: {1} {2}, share {3:F2}, cold {4} {5}", sp.VoltageMv, sp.State, sp.StableMhz, sp.LoadShare, sp.ColdMhz, sp.ColdReached);
+            return 0;
         }
 
         private static int Curves(Nvml nv, int secs, string[] a)

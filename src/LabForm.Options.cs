@@ -103,8 +103,8 @@ namespace GpuLab
 
         /// <summary>Minutes one voltage takes: 5 short tests and a confirm when all goes well, 12 and 3 when it doesn't (issue 4's
         /// laptop: 11-13 minutes).</summary>
-        private int MinutesLow { get { return (int)Math.Ceiling((5 * _tune.StepSeconds + _tune.ConfirmSeconds) / 60.0); } }
-        private int MinutesHigh { get { return (int)Math.Ceiling((12 * _tune.StepSeconds + 3 * _tune.ConfirmSeconds) / 60.0); } }
+        private int MinutesLow { get { return (int)Math.Ceiling((5 * _tune.StepSeconds + _tune.ConfirmSeconds + ScanEngine.HeavySeconds) / 60.0); } }
+        private int MinutesHigh { get { return (int)Math.Ceiling((12 * _tune.StepSeconds + 3 * (_tune.ConfirmSeconds + ScanEngine.HeavySeconds)) / 60.0); } }
 
         private void ShowScanOptions(Form owner)
         {

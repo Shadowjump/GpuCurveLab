@@ -504,6 +504,23 @@ static class Sim {
             bool got = Profile.Median(ms) >= 1970;
             if (got != (c[5] > 0) || again > 7 || i > 130 || got && c[0] > 100 && Profile.MedianD(ws) < 120) Fail("loadfill start " + string.Join("/", c) + ": " + Profile.Median(ms) + " MHz, " + Profile.MedianD(ws) + " W, " + again + " restarts, " + i / 2 + " s");
         }
+        // the heavier end of a confirm run: the step's own share is back afterwards; the cold check's burst starts light only
+        { var lf = new LoadFill(); lf.Reset(1970, -0.4); if (Math.Abs(lf.Fill + 0.4) > 0.001 || !lf.Light) Fail("loadfill cold: starts at " + lf.Fill);
+          lf.Heavier(0); if (lf.Fill != 0 || lf.CheckDuty < 0.999) Fail("loadfill heavier: not the check alone"); lf.Heavier(3); if (lf.Fill != 1) Fail("loadfill heavier: " + lf.Fill);
+          lf.Back(); if (Math.Abs(lf.Fill + 0.4) > 0.001) Fail("loadfill back: " + lf.Fill); lf.Back(); if (Math.Abs(lf.Fill + 0.4) > 0.001) Fail("loadfill back twice: " + lf.Fill);
+          lf.Heavier(1); lf.NewStep(1970); if (Math.Abs(lf.Fill + 0.5) > 0.001) Fail("loadfill: a step after a failed heavier end starts at " + lf.Fill);
+          lf.Reset(1970, 0.3); if (lf.Fill != 0) Fail("loadfill cold: a heavy share kept"); lf.Heavier(1); lf.Reset(); lf.Back(); if (lf.Fill != 0) Fail("loadfill: reset kept a share"); }
+        // the confirm run's share comes back from the journal, a short test's doesn't
+        { string sd = Path.Combine(Path.GetTempPath(), "gcl-share-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(sd);
+          try
+          {
+              var j = new Journal(sd, false); j.Write("CONFIRM", 960, 2925, ""); j.Write("PASS", 960, 2925, "live 960 mV 2910 MHz 99% 137 W light 40%"); j.Write("DONE", 960, 2925, "confirmed");
+              j.Write("CONFIRM", 860, 2505, ""); j.Write("PASS", 860, 2505, "live 855 mV 2482 MHz 99% 106 W heavy 25%"); j.Write("CONFIRM", 885, 2505, ""); j.Write("PASS", 885, 2505, "live 880 mV 2482 MHz 99%"); j.Write("TEST", 910, 2505, ""); j.Write("PASS", 910, 2505, "live 905 mV 2482 MHz 99% 106 W light 25%");
+              var ps = new List<ScanPoint> { new ScanPoint { VoltageMv = 860, StockMhz = 2295 }, new ScanPoint { VoltageMv = 885, StockMhz = 2385 }, new ScanPoint { VoltageMv = 910, StockMhz = 2467 }, new ScanPoint { VoltageMv = 960, StockMhz = 2587 } };
+              j.Replay(ps, false); string got = string.Join(" ", ps.Select(p => p.LoadShare.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)).ToArray());
+              if (got != "0.25 0.00 0.00 -0.40") Fail("journal share: " + got);
+          }
+          finally { Directory.Delete(sd, true); } }
         // cool-down goal: coolest seen lately + 2, or profile idle + 1 if cooler; floor 40, cap resume; neither = 50
         foreach (int[] c in new[] { new[] { 46, 0, 65, 47 }, new[] { 46, 40, 65, 42 }, new[] { 0, 40, 65, 42 }, new[] { 46, 50, 65, 47 },
                                     new[] { 55, 40, 65, 42 }, new[] { 0, 0, 65, 50 }, new[] { 36, 0, 65, 40 }, new[] { 70, 0, 65, 65 }, new[] { 0, 0, 45, 45 } })

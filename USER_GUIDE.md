@@ -245,6 +245,8 @@ row.
   under test, a lighter, game-like picture replaces part of it (the check never stops). Up to 0.3.13.1 the scan could not go
   under the check alone, and it kept going back to a load it had just found too heavy: a 140 W RTX 5070 Ti laptop stopped at
   2550 MHz and light games were then held under their stock clock. If most of your rows say *power-limited*, press *Start over*.
+- **Every confirm run ends with 40 seconds of the heaviest load.** The GPU drops to lower clocks and voltages by itself there, as
+  in a heavy game, and it must still calculate without an error on the way down.
 - **Short black screen** (a few seconds): the NVIDIA driver restarted because a clock was too high. The app notices,
   marks that clock unstable and carries on by itself.
 - **Frozen PC:** hold the power button, start Windows, open the app, press **Continue scan**. The step that was

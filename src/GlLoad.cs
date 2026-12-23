@@ -285,7 +285,7 @@ void main() {
             if (mix != null)
             {
                 _newMix = null;
-                try { BuildProgram(mix); } catch (Exception ex) { Error = ex.Message; }
+                try { BuildProgram(mix); _lightOn = false; } catch (Exception ex) { Error = ex.Message; }   // the donut's program is the current one now
             }
             glViewport(0, 0, ClientSize.Width, ClientSize.Height);
             if (_light) { DrawLight(); return; }

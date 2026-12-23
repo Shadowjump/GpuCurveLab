@@ -58,10 +58,18 @@ namespace GpuLab
         /// <summary>A new step starts a little under where the last one settled (it usually asks for more clock); into the light
         /// shader only Tick goes. floorMhz:
         /// the lowest clock that still counts as reaching the clock under test (0 = none).</summary>
-        public void NewStep(int floorMhz) { Fill = Math.Max(Light ? Min : 0, Fill - Up); _wait = 3; _best = _prev = 0; _floor = floorMhz; _cap = 1; _held = 0; }
+        public void NewStep(int floorMhz) { Back(); Fill = Math.Max(Light ? Min : 0, Fill - Up); _wait = 3; _best = _prev = 0; _floor = floorMhz; _cap = 1; _held = 0; }
 
-        /// <summary>Back to the check alone (warm-up, stock reading, cool-down). floorMhz as in NewStep (the cold check's burst).</summary>
-        public void Reset(int floorMhz = 0) { Fill = 0; _wait = _best = _prev = 0; _floor = floorMhz; _cap = 1; _held = 0; }
+        /// <summary>Back to the check alone (warm-up, stock reading, cool-down). The cold check's burst: floorMhz as in NewStep, and the
+        /// share the confirm run settled on when that was a light one. Its full half lasts 12 s: from the check alone the share did not
+        /// come down in time, and every voltage over ~120 W (of 140) ended as "cold: not reached".</summary>
+        public void Reset(int floorMhz = 0, double share = 0) { _kept = double.NaN; Fill = Math.Max(Min, Math.Min(0, share)); _wait = _best = _prev = 0; _floor = floorMhz; _cap = 1; _held = 0; }
+
+        /// <summary>The end of a confirm run: this share whatever the clock does, 0 = the check alone, 1 = the heaviest. The step's own
+        /// share is kept for the next step.</summary>
+        public void Heavier(double share) { if (double.IsNaN(_kept)) _kept = Fill; Fill = Math.Max(0, Math.Min(1, share)); }
+        public void Back() { if (!double.IsNaN(_kept)) Fill = _kept; _kept = double.NaN; }
+        private double _kept = double.NaN;
 
         /// <summary>One reading at full load (every 500 ms). True = Fill changed.</summary>
         public bool Tick(Sample s, int pauseAtC)

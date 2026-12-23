@@ -132,6 +132,7 @@ namespace GpuLab
         public string Pending;                   // "TEST"/"CONFIRM" started, no result yet
         public string State = "planned";        // planned / testing / done / failed / limited
         public int HotMhz;                       // clock the GPU really ran in the confirm run of ConfirmedMhz (0 = unknown)
+        public double LoadShare;                 // LoadFill share that confirm run settled on: the cold check starts from it (0 = the check alone)
         /// <summary>Cold check (end of the scan): the clock that also ran error-free on a cool GPU, at the full curve clock or,
         /// on a GPU that stays under its curve even cool, at least as fast as the confirm run really was (Search.ColdPassed).
         /// 0 = not checked. ColdReached false = it was slower than that even cool: no error, but nothing was shown either.</summary>
@@ -815,6 +816,7 @@ namespace GpuLab
                 if (kind == "TEST" || kind == "CONFIRM" || kind == "COLD") { pendingKind = kind; pmv = mv; pmhz = mhz; } else pendingKind = null;
                 ScanPoint sp = plan.FirstOrDefault(p => p.VoltageMv == mv);
                 if (sp != null) Search.Apply(sp, kind, mhz, live, ran);
+                if (sp != null && kind == "PASS" && sp.ConfirmedMhz == mhz) sp.LoadShare = Share(f);
             }
             if (pendingKind == null || !resolveCrash) return null;
             Write("FAIL", pmv, pmhz, "crash/freeze/driver reset during this step (found on restart)");
@@ -823,6 +825,14 @@ namespace GpuLab
             return string.Format(pendingKind == "COLD"
                 ? "The last scan stopped during the cold check of {0} MHz at {1} mV (crash or freeze). That clock counts as unstable; Continue searches that voltage again below it."
                 : "The last scan stopped while testing {0} MHz at {1} mV (crash or freeze). That step counts as unstable; Continue picks up from there.", pmhz, pmv);
+        }
+
+        /// <summary>A PASS line's "... 98 W light 10%" as a LoadFill share (light = under 0), 0 = not given.</summary>
+        private static double Share(string[] f)
+        {
+            int n = f.Length, pct;
+            if (n < 2 || (f[n - 2] != "light" && f[n - 2] != "heavy") || !Inv.TryInt(f[n - 1].TrimEnd('%'), out pct) || pct < 0 || pct > 100) return 0;
+            return (f[n - 2] == "light" ? -pct : pct) / 100.0;
         }
 
         /// <summary>X of a LIMIT line's "GPU ran at X mV instead of Y mV", 0 = another limit.</summary>
