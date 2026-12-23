@@ -9,18 +9,21 @@ using System.Text;
 namespace GpuLab
 {
     /// <summary>
-    /// The scheduled task behind "Reapply at startup / wake": runs "GpuCurveLab.exe --reapply" elevated at logon and
+    /// The scheduled task behind "Reapply at startup / wake": runs "GpuCurveLab.exe --reapply" when anyone signs in and
     /// when Windows comes back from sleep. It exists only while the tick box is on; nothing is installed otherwise.
+    /// It runs as SYSTEM (issue 5): the curve belongs to the GPU, not to a user, and up to 0.3.13 the task ran only for the
+    /// account that ticked the box. A standard account could not run it itself: the exe needs administrator rights.
     /// Wake triggers (System log): Power-Troubleshooter 1 = resume from S3 sleep / hibernate, Kernel-Power 507 =
     /// leaving Modern Standby. A PC logs one or the other; the reapply itself does nothing if the curve is still there.
     /// </summary>
     internal static class StartupTask
     {
         public const string Name = "GpuCurveLab Reapply";
+        private const string SystemSid = "S-1-5-18";
 
         private static string ExePath { get { return Process.GetCurrentProcess().MainModule.FileName; } }
 
-        public static string BuildXml(string exe, string userSid)
+        public static string BuildXml(string exe)
         {
             Func<string, string> x = s => SecurityElement.Escape(s);
             string wake = "<QueryList><Query Id=\"0\" Path=\"System\">" +
@@ -32,12 +35,15 @@ namespace GpuLab
             sb.Append("<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n");
             sb.Append("  <RegistrationInfo><Description>Puts back the GPU curve last applied in GPU Curve Lab (startup and wake). Untick \"Reapply at startup / wake\" in the app to remove this task.</Description></RegistrationInfo>\r\n");
             sb.Append("  <Triggers>\r\n");
-            sb.Append("    <LogonTrigger><Enabled>true</Enabled><UserId>" + x(userSid) + "</UserId><Delay>PT25S</Delay></LogonTrigger>\r\n");
+            sb.Append("    <LogonTrigger><Enabled>true</Enabled><Delay>PT25S</Delay></LogonTrigger>\r\n");
             sb.Append("    <EventTrigger><Enabled>true</Enabled><Subscription>" + x(wake) + "</Subscription><Delay>PT20S</Delay></EventTrigger>\r\n");
             sb.Append("  </Triggers>\r\n");
-            sb.Append("  <Principals><Principal id=\"Author\"><UserId>" + x(userSid) + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n");
+            // M-Helper only accepts the task with this RunLevel (its CurveLabLink.TaskExe).
+            sb.Append("  <Principals><Principal id=\"Author\"><UserId>" + SystemSid + "</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n");
             sb.Append("  <Settings>\r\n");
-            sb.Append("    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n");
+            // Queue, not IgnoreNew: a logoff no longer ends a run, so one can still be in its 60 s guard at the next sign-in
+            // (with Windows' fast startup even across a shutdown). The new run then follows it instead of being dropped.
+            sb.Append("    <MultipleInstancesPolicy>Queue</MultipleInstancesPolicy>\r\n");
             sb.Append("    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n");
             sb.Append("    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n");
             sb.Append("    <AllowHardTerminate>true</AllowHardTerminate>\r\n");
@@ -80,9 +86,10 @@ namespace GpuLab
 
         /// <summary>As InstalledExe(); unsure = the query failed (timeout, access denied, Task Scheduler busy) while the
         /// task may well exist: null then means "can't tell", not "no task" (audit F-07).</summary>
-        public static string InstalledExe(out bool unsure)
+        public static string InstalledExe(out bool unsure) { string xml; return InstalledExe(out unsure, out xml); }
+
+        private static string InstalledExe(out bool unsure, out string xml)
         {
-            string xml;
             unsure = false;
             int rc = Run("/Query /TN \"" + Name + "\" /XML", out xml);
             if (rc != 0) { unsure = rc == -1 || TaskFileExists(); return null; }
@@ -99,11 +106,19 @@ namespace GpuLab
             catch { return true; }
         }
 
-        /// <summary>True when the task exists and starts THIS exe (a moved / replaced copy needs Install again).</summary>
+        /// <summary>The task runs for every account; false = made by 0.3.13 or older, for one account only.</summary>
+        internal static bool ForEveryone(string xml) { return xml.IndexOf("<UserId>" + SystemSid + "</UserId>", StringComparison.OrdinalIgnoreCase) >= 0; }
+
+        /// <summary>True when the task exists and starts THIS exe (a moved / replaced copy needs Install again). A task from
+        /// 0.3.13 or older is replaced here by one for every account. If that fails the answer is still true: the old task
+        /// keeps working for its own account, and false would make the caller switch reapply off.</summary>
         public static bool IsCurrent()
         {
-            string exe = InstalledExe();
-            return exe != null && string.Equals(exe, ExePath, StringComparison.OrdinalIgnoreCase);
+            bool unsure; string xml, err;
+            string exe = InstalledExe(out unsure, out xml);
+            if (exe == null || !string.Equals(exe, ExePath, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!ForEveryone(xml)) Install(out err);
+            return true;
         }
 
         public static bool Install(out string error)
@@ -112,8 +127,7 @@ namespace GpuLab
             string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
             try
             {
-                string xml;
-                using (WindowsIdentity me = WindowsIdentity.GetCurrent()) xml = BuildXml(ExePath, me.User.Value);
+                string xml = BuildXml(ExePath);
                 File.WriteAllText(tmp, xml, Encoding.Unicode);
                 // %TEMP% can be written by this user's programs that are NOT elevated, and schtasks registers what it reads
                 // there to run with highest privileges. So the file is held open against writing, deleting and renaming

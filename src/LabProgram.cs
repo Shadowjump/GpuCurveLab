@@ -22,7 +22,7 @@ namespace GpuLab
             int tx = Array.IndexOf(args, "--taskxml");   // debug: write the startup task's XML to a file, register nothing
             if (tx >= 0 && tx + 1 < args.Length)
             {
-                File.WriteAllText(args[tx + 1], StartupTask.BuildXml(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName, System.Security.Principal.WindowsIdentity.GetCurrent().User.Value), Encoding.Unicode);
+                File.WriteAllText(args[tx + 1], StartupTask.BuildXml(System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName), Encoding.Unicode);
                 return 0;
             }
             Updater.AfterUpdate(args);   // started by an update: let the old instance close, delete what it left
@@ -40,7 +40,7 @@ namespace GpuLab
         }
 
         /// <summary>
-        /// Started by the scheduled task (StartupTask) at logon and after a wake: puts the saved curve back if the GPU is
+        /// Started by the scheduled task (StartupTask, as SYSTEM) at logon and after a wake: puts the saved curve back if the GPU is
         /// on its stock curve. No window. Then stays for the 60 s guard window; see CurveStore. Log: gpu-reapply.log.
         /// </summary>
         private static int Reapply()
@@ -83,6 +83,11 @@ namespace GpuLab
                         // Read as a crash, this switched reapply off after a wake or logon with nothing wrong (audit FB-02).
                         say("the lab window applied a curve or memory clock less than " + CurveStore.GuardSeconds + " s ago (its own guard): skipped");
                         return 0;
+                    }
+                    if (CurveStore.EndedByShutdown(c))
+                    {
+                        say("the PC was shut down normally within " + CurveStore.GuardSeconds + " s of the last apply: not a crash");
+                        c.Pending = false; CurveStore.Save(c);
                     }
                     if (c.Pending)
                     {

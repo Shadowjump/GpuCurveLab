@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.Eventing.Reader;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -12,6 +14,7 @@ namespace GpuLab
         public int Mv, Mhz;        // what Apply was pressed with; Mv = 0: nothing applied
         public bool Auto;          // reapply at startup / wake (the scheduled task exists only while this is on)
         public bool Pending;       // an apply is inside its 60 s crash-guard window
+        public DateTime PendingAt; // when that window began (UTC); set by Save. MinValue = not known (file of 0.3.13 or older)
         public string Note = "";   // why Auto was switched off, if the guard did it
         public int MemMhz;         // memory clock offset applied from the lab (0 = stock); reapplied with the curve
         public int Margin = Search.DefaultMarginMhz;   // safety margin the curve was applied with (missing = the old fixed 15)
@@ -38,12 +41,18 @@ namespace GpuLab
 
         public static SavedCurve Load()
         {
+            // shared read: the open lab polls this file while a wake reapply may be swapping it in (audit F-17)
+            try { return Parse(LabPaths.ReadLinesShared(FilePath)); }
+            catch { return new SavedCurve(); }
+        }
+
+        /// <summary>null = no file.</summary>
+        internal static SavedCurve Parse(string[] lines)
+        {
             var c = new SavedCurve();
             try
             {
-                if (!File.Exists(FilePath)) return c;
-                // shared read: the open lab polls this file while a wake reapply may be swapping it in (audit F-17)
-                foreach (string l in LabPaths.ReadLinesShared(FilePath) ?? new string[0])
+                foreach (string l in lines ?? new string[0])
                 {
                     int i = l.IndexOf('='); if (i <= 0) continue;
                     string k = l.Substring(0, i).Trim(), v = l.Substring(i + 1).Trim(); bool b;
@@ -51,6 +60,7 @@ namespace GpuLab
                     else if (k == "mhz") Inv.TryInt(v, out c.Mhz);
                     else if (k == "auto") { if (bool.TryParse(v, out b)) c.Auto = b; }
                     else if (k == "pending") { if (bool.TryParse(v, out b)) c.Pending = b; }
+                    else if (k == "pendingat") { DateTime t; if (DateTime.TryParseExact(v, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out t)) c.PendingAt = t.ToUniversalTime(); }
                     else if (k == "note") c.Note = v;
                     else if (k == "memmhz") Inv.TryInt(v, out c.MemMhz);
                     else if (k == "margin") { int m; if (Inv.TryInt(v, out m)) c.Margin = Search.ClampMargin(m); }
@@ -70,13 +80,21 @@ namespace GpuLab
         {
             try
             {
-                Func<int, string> n = v => v.ToString(System.Globalization.CultureInfo.InvariantCulture);   // read back invariant too (audit F-15)
-                string text = "mv=" + n(c.Mv) + "\r\nmhz=" + n(c.Mhz) + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + n(c.MemMhz) +
-                    "\r\nmargin=" + n(c.Margin) + "\r\nlowered=" + string.Join(",", c.Lowered.Select(e => n(e.Key) + ":" + n(e.Value)).ToArray()) + "\r\n";
-                LabPaths.WriteAtomic(FilePath, text);   // flushed to disk before the curve is written; never half-written (N-11)
+                // The first save of a guard window stamps it; a later save inside the window keeps that time.
+                if (!c.Pending) c.PendingAt = DateTime.MinValue;
+                else if (c.PendingAt == DateTime.MinValue) c.PendingAt = DateTime.UtcNow;
+                LabPaths.WriteAtomic(FilePath, Text(c));   // flushed to disk before the curve is written; never half-written (N-11)
                 return true;
             }
             catch { return false; }
+        }
+
+        internal static string Text(SavedCurve c)
+        {
+            Func<int, string> n = v => v.ToString(CultureInfo.InvariantCulture);   // read back invariant too (audit F-15)
+            return "mv=" + n(c.Mv) + "\r\nmhz=" + n(c.Mhz) + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + n(c.MemMhz) +
+                "\r\nmargin=" + n(c.Margin) + "\r\nlowered=" + string.Join(",", c.Lowered.Select(e => n(e.Key) + ":" + n(e.Value)).ToArray()) + "\r\n" +
+                (c.PendingAt != DateTime.MinValue ? "pendingat=" + c.PendingAt.ToString("o", CultureInfo.InvariantCulture) + "\r\n" : "");
         }
 
         /// <summary>Ends the guard window (clean close, shutdown, or 60 s passed).</summary>
@@ -84,6 +102,30 @@ namespace GpuLab
         {
             SavedCurve c = Load();
             if (c.Pending) { c.Pending = false; Save(c); }
+        }
+
+        /// <summary>The guard window that is still open was ended by a normal shutdown or restart, not by a crash. The
+        /// startup task runs as SYSTEM, where Windows does not reliably announce a shutdown (SessionEnding), so a restart
+        /// within 60 s of signing in would look like a crash and switch reapply off.</summary>
+        public static bool EndedByShutdown(SavedCurve c) { return c.Pending && c.PendingAt != DateTime.MinValue && FirstIsShutdown(StartsAndStops(c.PendingAt)); }
+
+        /// <summary>ids: Kernel-General events since the window began, oldest first. Every start of Windows logs 12, a normal
+        /// shutdown 13 before it. After a crash 12 comes first, also when a normal shutdown followed later.</summary>
+        internal static bool FirstIsShutdown(IEnumerable<int> ids) { return ids.FirstOrDefault() == 13; }
+
+        /// <summary>Empty when the log can't be read: that counts as a crash, the safe side.</summary>
+        internal static List<int> StartsAndStops(DateTime sinceUtc)
+        {
+            var ids = new List<int>();
+            try
+            {
+                string q = "*[System[Provider[@Name='Microsoft-Windows-Kernel-General'] and (EventID=12 or EventID=13) and TimeCreated[@SystemTime>='" +
+                    sinceUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture) + "']]]";
+                using (var r = new EventLogReader(new EventLogQuery("System", PathType.LogName, q)))
+                    for (EventRecord e; ids.Count < 2 && (e = r.ReadEvent()) != null; ) using (e) ids.Add(e.Id);
+            }
+            catch { ids.Clear(); }
+            return ids;
         }
     }
 

@@ -109,7 +109,7 @@ GPU simply sits on a lower, also-tested point.
 
 **The app doesn't need to stay open.** Apply writes the curve into the NVIDIA driver; it stays there after you close
 the app, until a reboot, sleep or driver reset. **Reapply at startup / wake** puts it back after those (a Windows
-scheduled task, no window). Minimizing sends the window to the tray, e.g. to keep an eye on a long scan.
+scheduled task, no window), whichever Windows account signs in. Minimizing sends the window to the tray, e.g. to keep an eye on a long scan.
 
 **Crash safety.** Each step is written to disk before it runs. If the PC crashes during a step, that clock counts as
 unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds

@@ -271,7 +271,8 @@ values a step lower. If it keeps happening, raise the **margin** to 30 or 45 MHz
 is the problem, turn on the **Point editor** and lower that point.
 
 When you're happy, tick **Reapply at startup / wake**. It creates a Windows scheduled task named
-`GpuCurveLab Reapply`. If the PC ever crashes within 60 seconds of a reapply, the reapply switches itself off and you
+`GpuCurveLab Reapply`. It works for every Windows account on the PC, also one without administrator rights. (Up to 0.3.13 it
+worked only for the account that ticked the box. Ticked it back then? Open the lab once after the update.) If the PC ever crashes within 60 seconds of a reapply, the reapply switches itself off and you
 start with a stock GPU. If the app was closed by force in the middle of a scan, the next reapply first puts the curve
 the scan left behind back to stock.
 
