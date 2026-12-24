@@ -22,7 +22,7 @@ namespace GpuLab
     /// simple-nvidia-undervolt, nvcurve, vfctl (cross-checked; see CHANGELOG). Raw buffers with byte offsets.
     /// Units: kHz / µV in the driver, MHz / mV here. Writes need admin and are lost on reboot / driver reset.
     /// </summary>
-    internal static class NvCurve
+    internal static partial class NvCurve
     {
         [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr QueryInterface(uint id);
@@ -141,7 +141,7 @@ namespace GpuLab
                         list.Add(new CurvePoint { Slot = i, FreqMhz = fk / 1000, VoltageMv = uv / 1000, OffsetMhz = off / 1000 });
                     }
                     list.Sort(delegate(CurvePoint a, CurvePoint b) { return a.VoltageMv != b.VoltageMv ? a.VoltageMv.CompareTo(b.VoltageMv) : a.Slot.CompareTo(b.Slot); });
-                    LastError = "";
+                    LastError = list.Count > 0 ? "" : "the driver lists no editable points";   // was blank (issue 6)
                     return list;
                 }
                 catch (Exception ex) { LastError = ex.Message; return null; }

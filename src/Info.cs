@@ -66,6 +66,10 @@ namespace GpuLab
             }
             catch (Exception ex) { line("EXCEPTION " + ex.Message); }
             line("");
+            line("[Driver details]");
+            try { line("driver: " + Nvml.DriverVersion()); Nvml.RawOffsets(line); NvCurve.RawReport(line); }
+            catch (Exception ex) { line("EXCEPTION " + ex.Message); }
+            line("");
             line("[Lab files] " + LabPaths.Dir);
             line("scan load: heavy 3D load + checked CUDA load, as much as the clock under test holds");
             line("profile load: " + (GlLoad.UseFlat ? "flat shader (laptop GPU), " + FlatLoadForm.StoredPasses + " pass(es) per frame" : "furry donut"));
@@ -79,7 +83,7 @@ namespace GpuLab
             try
             {
                 int mo, mmin, mmax, mbase, memC = NvCurve.MemoryTempC();   // for memory-OC (beta) reports (audit F-31)
-                line("memory offset: " + (NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) ? mo.ToString("+0;-0;0") + " MHz (range " + mmin + " .. +" + mmax + ")" : "not readable") + ", memory temp: " + (memC > 0 ? memC + " °C" : "not reported"));
+                line("memory offset: " + (NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) ? mo.ToString("+0;-0;0") + " MHz (range " + mmin + " .. +" + mmax + ")" : "not readable (" + NvCurve.LastError + ")") + ", memory temp: " + (memC > 0 ? memC + " °C" : "not reported"));
             }
             catch (Exception ex) { line("memory: EXCEPTION " + ex.Message); }
             try

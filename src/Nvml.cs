@@ -317,6 +317,48 @@ namespace GpuLab
             return true;
         }
 
+        [DllImport("nvml.dll")] private static extern int nvmlSystemGetDriverVersion(byte[] version, uint len);
+        [StructLayout(LayoutKind.Sequential)] private struct ClockOffset { public uint Version, Type, PState; public int NowMhz, MinMhz, MaxMhz; }
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetClockOffsets(IntPtr dev, ref ClockOffset o);
+
+        public static string DriverVersion()
+        {
+            try
+            {
+                if (nvmlInit_v2() != 0) return "unknown";
+                try { byte[] b = new byte[80]; return nvmlSystemGetDriverVersion(b, (uint)b.Length) == 0 ? System.Text.Encoding.ASCII.GetString(b).TrimEnd('\0') : "unknown"; }
+                finally { nvmlShutdown(); }
+            }
+            catch (DllNotFoundException) { return "unknown"; }
+            catch (EntryPointNotFoundException) { return "unknown"; }
+        }
+
+        /// <summary>For the GPU info report: NVML's own whole-curve offsets, the public way in on GPUs whose curve points
+        /// can't be edited (issue 6). Reads only.</summary>
+        public static void RawOffsets(Action<string> line)
+        {
+            try
+            {
+                int r = nvmlInit_v2();
+                if (r != 0) { line("NVML offsets: init " + r); return; }
+                try
+                {
+                    IntPtr d; r = nvmlDeviceGetHandleByIndex_v2(0, out d);
+                    if (r != 0) { line("NVML offsets: no GPU (" + r + ")"); return; }
+                    foreach (uint type in new uint[] { 0, 2 })
+                    {
+                        // The older nvmlDeviceGetGpcClkVfOffset answers "not supported" even on an RTX 5080 (driver 621.24).
+                        var o = new ClockOffset { Version = 24 | (1u << 24), Type = type, PState = 0 };
+                        r = nvmlDeviceGetClockOffsets(d, ref o);
+                        line("NVML " + (type == 0 ? "core" : "memory") + " offset: answer " + r + (r == 0 ? ", now " + o.NowMhz + ", range " + o.MinMhz + " .. " + o.MaxMhz + " MHz" : r == 3 ? " (not supported)" : ""));
+                    }
+                }
+                finally { nvmlShutdown(); }
+            }
+            catch (DllNotFoundException) { line("NVML offsets: NVML not found"); }
+            catch (EntryPointNotFoundException) { line("NVML offsets: this driver has no such call"); }
+        }
+
         public int MaxCoreMhz()
         {
             uint v;
