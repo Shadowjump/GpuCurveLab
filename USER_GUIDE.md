@@ -254,11 +254,13 @@ in the top left or top right corner of the game, only while the game is in front
   sensor (AMD Ryzen or Intel), read through the free [PawnIO](https://pawnio.eu/) driver: install that once, or the number is left out.
 - **FPS** is the average of the last second. Its label is what the game draws with (DX12, Vulkan…), or just *FPS* when that can't be told.
   **Average FPS** counts from the start of the game, only while it is in front; turn the overlay off and on to start again.
-- **Hotkey:** tick *Show / hide with a hotkey* and click the button next to it to choose your own keys (Ctrl+Shift+Alt+G at first).
+- **Shortcut:** tick *Show / hide with a shortcut* and click the button next to it to choose your own keys (Ctrl+Shift+Alt+G at first).
 - **Nothing to see?** Set the game to borderless or windowed mode: exclusive fullscreen can cover the overlay.
 - It is a normal window on top of the game and puts nothing into the game. To name the graphics API it reads which graphics
   DLLs the game has loaded; untick *Graphics API* if you only want the label *FPS*.
-- M-Helper has the same overlay, with the same numbers. Use one of them, or put them in different corners.
+- **With M-Helper**, which has the same overlay, M-Helper's settings win. While its overlay is on, the lab's stays off, and comes back
+  within seconds when you turn M-Helper's off or close M-Helper. If M-Helper's overlay has a shortcut, the lab uses that one instead
+  of its own, also while M-Helper is closed. Change it in M-Helper.
 
 ## 4. During a scan
 
