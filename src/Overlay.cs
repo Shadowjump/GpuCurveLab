@@ -637,8 +637,9 @@ namespace GpuLab
         private OvlConfig _cfg;
         private OvlSampler _sampler;
         private OvlWindow _win;
-        private System.Windows.Forms.Timer _timer, _wait;
+        private System.Windows.Forms.Timer _timer, _wait, _look;
         private OvlHotkeyWindow _hk;
+        private OvlKeyWatch _watch;
         private Mutex _one;
         private bool _visible = true, _running, _disposed;
         private int _tick, _runId;
@@ -650,6 +651,11 @@ namespace GpuLab
             Store = store; _gpu = gpu; _vramGb = vramGb; _preview = preview;
         }
 
+        /// <summary>What M-Helper on this PC says about the overlay; its settings win.</summary>
+        public OvlMHelper MHelper = new OvlMHelper();
+        /// <summary>M-Helper's side changed (for the open settings window).</summary>
+        public Action MHelperChanged;
+
         /// <summary>Text of the last drawn frame ("" = nothing drawn). For tests.</summary>
         internal string LastText = "";
 
@@ -659,6 +665,7 @@ namespace GpuLab
             get
             {
                 if (_error.Length > 0) return _error;
+                if (_cfg != null && _cfg.Enabled && MHelper.OverlayOn) return "M-Helper's overlay is on, so this one stays off.";
                 if (_hkError.Length > 0) return _hkError;
                 if (!_running) return "";
                 if (!_sampler.EtwRunning && _sampler.EtwError.Length > 0) return "No FPS and no game detection: " + _sampler.EtwError;
@@ -670,6 +677,7 @@ namespace GpuLab
         public void SuspendHotkey()
         {
             if (_hk != null) { _hk.Dispose(); _hk = null; }
+            if (_watch != null) { _watch.Dispose(); _watch = null; }
             _hkError = "";
         }
 
@@ -689,6 +697,19 @@ namespace GpuLab
             try
             {
                 _cfg = OvlConfig.Read(Store);
+                MHelper = OvlMHelper.Look();
+                if (!_cfg.Enabled) StopLooking();
+                else if (_look == null)   // M-Helper starts, ends or gets other settings
+                {
+                    _look = new System.Windows.Forms.Timer { Interval = 2000 };
+                    _look.Tick += delegate
+                    {
+                        if (MHelper.Same(OvlMHelper.Look())) return;
+                        ApplySettings();
+                        if (MHelperChanged != null) MHelperChanged();
+                    };
+                    _look.Start();
+                }
                 if (!_cfg.Enabled) { StopRun(); SuspendHotkey(); StopWaiting(); _visible = true; Release(); return; }
                 if (!Own())
                 {
@@ -703,13 +724,20 @@ namespace GpuLab
                     return;
                 }
                 StopWaiting();
-                if (!_cfg.Hotkey) SuspendHotkey();
+                if (MHelper.OverlayOn) { StopRun(); SuspendHotkey(); _visible = true; return; }   // back when M-Helper's is gone
+                if (MHelper.HasHotkey)
+                {
+                    if (_watch == null) { SuspendHotkey(); _watch = new OvlKeyWatch(Toggle); }
+                    _watch.Set(MHelper.Mods, MHelper.Vk);
+                }
+                else if (!_cfg.Hotkey) SuspendHotkey();
                 else
                 {
+                    if (_watch != null) SuspendHotkey();
                     if (_hk == null) _hk = new OvlHotkeyWindow(Toggle);
-                    _hkError = _hk.Register(_cfg.HotkeyMods, _cfg.HotkeyVk) ? "" : "Hotkey " + OvlConfig.HotkeyText(_cfg.HotkeyMods, _cfg.HotkeyVk) + " is in use by another program.";
+                    _hkError = _hk.Register(_cfg.HotkeyMods, _cfg.HotkeyVk) ? "" : "Shortcut " + OvlConfig.HotkeyText(_cfg.HotkeyMods, _cfg.HotkeyVk) + " is in use by another program.";
                 }
-                if (!_cfg.Hotkey || _hkError.Length > 0) _visible = true;   // no working hotkey to bring it back: never stay hidden
+                if (!MHelper.HasHotkey && (!_cfg.Hotkey || _hkError.Length > 0)) _visible = true;   // no working hotkey to bring it back: never stay hidden
                 if (!_visible) { StopRun(); return; }
                 StartRun();
                 _timer.Interval = _cfg.IntervalMs;
@@ -743,6 +771,7 @@ namespace GpuLab
             _one.Dispose(); _one = null;
         }
 
+        private void StopLooking() { if (_look != null) { _look.Dispose(); _look = null; } }
         private void StopWaiting() { if (_wait != null) { _wait.Stop(); _wait.Dispose(); _wait = null; } }
 
         private void StartRun()
@@ -894,7 +923,7 @@ namespace GpuLab
             if (_disposed) return;
             _disposed = true;
             try { StopRun(); } catch { }   // waits for a reading under way
-            SuspendHotkey(); StopWaiting(); Release();
+            StopLooking(); SuspendHotkey(); StopWaiting(); Release();
         }
     }
 }

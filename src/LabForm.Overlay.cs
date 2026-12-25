@@ -58,7 +58,9 @@ namespace GpuLab
                 _loading = true;
                 Build();
                 Controls.Add(_body);
+                ShowHotkey();
                 _loading = false;
+                _svc.MHelperChanged = delegate { if (_recording) StopRecording(); ShowHotkey(); Say("", false); };
                 Say("", false);
             }
 
@@ -76,8 +78,8 @@ namespace GpuLab
                 _body.Controls.Add(note);
                 y += Fit(note, _inner, 1) + S(6);
 
-                _hotkey = Check("Show / hide with a hotkey", _left0, y + S(4), c.Hotkey);
-                _hotkey.CheckedChanged += delegate { Change("hotkey", _hotkey.Checked, _hotkey.Checked ? "Hotkey on." : "Hotkey off."); };
+                _hotkey = Check("Show / hide with a shortcut", _left0, y + S(4), c.Hotkey);
+                _hotkey.CheckedChanged += delegate { Change("hotkey", _hotkey.Checked, _hotkey.Checked ? "Shortcut on." : "Shortcut off."); };
                 _key = Seg(OvlConfig.HotkeyText(c.HotkeyMods, c.HotkeyVk), _left0 + S(230), y, S(230));
                 _key.Click += delegate { StartRecording(); };
                 y += S(36);
@@ -230,6 +232,19 @@ namespace GpuLab
                 _preview.Invalidate();
             }
 
+            /// <summary>The shortcut in use: M-Helper's when it has one, and then it is changed there.</summary>
+            private void ShowHotkey()
+            {
+                OvlConfig c = OvlConfig.Read(_st); OvlMHelper m = _svc.MHelper;
+                bool was = _loading; _loading = true;
+                _hotkey.Checked = m.HasHotkey || c.Hotkey; _hotkey.AutoCheck = !m.HasHotkey;
+                _loading = was;
+                _key.Text = m.HasHotkey ? OvlConfig.HotkeyText(m.Mods, m.Vk) + "  (M-Helper)" : OvlConfig.HotkeyText(c.HotkeyMods, c.HotkeyVk);
+                _key.ForeColor = m.HasHotkey ? Dim : Txt;
+                string tip = m.HasHotkey ? "M-Helper's overlay shortcut is used here too. Change it in M-Helper." : "Click, then press the keys you want.";
+                _tip.SetToolTip(_key, tip); _tip.SetToolTip(_hotkey, tip);
+            }
+
             // ---------------- changes ----------------
 
             private void Change(string key, bool on, string said) { Change(key, on ? 1 : 0, said); }
@@ -267,6 +282,7 @@ namespace GpuLab
 
             protected override void OnFormClosed(FormClosedEventArgs e)
             {
+                _svc.MHelperChanged = null;
                 EndDrag(true);
                 if (_recording) { StopRecording(); _svc.ApplySettings(); }
                 if (_dirty) _st.Save();
@@ -284,6 +300,7 @@ namespace GpuLab
             private void StartRecording()
             {
                 if (_recording) return;
+                if (_svc.MHelper.HasHotkey) { Say("The shortcut comes from M-Helper: change it there.", true); return; }
                 _recording = true;
                 _svc.SuspendHotkey();   // so that pressing the present combination reaches this window
                 _key.Text = "Press keys…  (Esc = cancel)"; _key.ForeColor = Warn;
@@ -293,8 +310,7 @@ namespace GpuLab
             private void StopRecording()
             {
                 _recording = false;
-                OvlConfig c = OvlConfig.Read(_st);
-                _key.Text = OvlConfig.HotkeyText(c.HotkeyMods, c.HotkeyVk); _key.ForeColor = Txt;
+                ShowHotkey();
             }
 
             protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -313,7 +329,7 @@ namespace GpuLab
                 int m = ((mods & Keys.Alt) != 0 ? 1 : 0) | ((mods & Keys.Control) != 0 ? 2 : 0) | ((mods & Keys.Shift) != 0 ? 4 : 0);
                 _st.Set("hotkeymods", m); _st.Set("hotkeyvk", (int)key); _st.Set("hotkey", true);
                 _loading = true; _hotkey.Checked = true; _loading = false;
-                Apply("Hotkey: " + OvlConfig.HotkeyText(m, (int)key) + ".");
+                Apply("Shortcut: " + OvlConfig.HotkeyText(m, (int)key) + ".");
                 return true;
             }
 

@@ -1,6 +1,7 @@
 // The game overlay. Without arguments: its settings, item order and rows (reads and writes only a temp folder).
 // --live <empty data folder> <picture> --dryscan --noupdate: opens the lab, minimizes it to the tray, and a second process draws
 // 3D frames in front for 20 s; what does the overlay show? Presses the overlay's hotkey. Reads the GPU, changes nothing on it. Needs administrator rights and an NVIDIA GPU.
+// --rules: M-Helper's overlay and shortcut win over the lab's (15 s; presses Ctrl+Shift+Alt+F11 / F12, needs administrator rights).
 // --sensor: the CPU temperature and watts from every source, for 10 s (needs administrator rights and a build with the PawnIO modules).
 using System;
 using System.Collections.Generic;
@@ -55,6 +56,11 @@ namespace GpuLab
                 Is("Intel sensor", OvlCpuSensor.IntelTemp(0x88410000, 0x640000), 35.0);
                 Is("Intel sensor, not valid", OvlCpuSensor.IntelTemp(0x08410000, 0x640000), null);
                 Is("first Ryzens", OvlCpuSensor.TctlOffset("AMD Ryzen 7 1800X Eight-Core Processor") + OvlCpuSensor.TctlOffset("AMD Ryzen 9 9955HX 16-Core Processor"), 20.0);
+                Func<bool, string, string> mh = (run, ini) => { OvlMHelper m = OvlMHelper.Parse(ini == null ? null : ini.Split('|'), run); return m.OverlayOn + " " + (m.HasHotkey ? OvlConfig.HotkeyText(m.Mods, m.Vk) : "-"); };
+                Is("M-Helper: overlay on, own shortcut", mh(true, "Ovl.Enabled=True|Ovl.Hotkey=True|Ovl.HotkeyMods=7|Ovl.HotkeyVk=84"), "True Ctrl+Shift+Alt+T");
+                Is("M-Helper: closed", mh(false, "Ovl.Enabled=True|Ovl.Hotkey=True"), "False Ctrl+Shift+Alt+O");
+                Is("M-Helper: overlay part switched off", mh(true, "Cat.Overlay=False|Ovl.Enabled=True"), "False -");
+                Is("M-Helper: none", mh(false, null), "False -");
                 Func<string, string> api = m => OvlApiDetector.Decide(m.Split(' '), true);
                 Is("api", api("d3d12core.dll") + "|" + api("d3d11.dll d3d12.dll") + "|" + api("vulkan-1.dll d3d11.dll") + "|" + api("d3d12core.dll d3d11.dll") + "|" + api("d3d9.dll") + "|" + api("opengl32.dll"), "DX12|DX11|Vulkan||DX9|OpenGL");
             }
@@ -106,7 +112,7 @@ namespace GpuLab
 
         private static void Live(string data, string picture)
         {
-            LabPaths.Root = data;
+            LabPaths.Root = data; OvlMHelper.Look = () => new OvlMHelper();   // this PC's M-Helper must not decide
             var st = new OvlStore(); st.Set("enabled", true); st.Set("position", "right"); st.Set("interval", 500); st.Set("hotkey", true);
             for (int i = 0; i < OvlConfig.ItemCount; i++) st.Set(OvlConfig.OnKey(i), true);
             st.Save();   // read again when the other lab window has closed
@@ -161,6 +167,35 @@ namespace GpuLab
             }
         }
 
+        /// <summary>The running overlay against every state of M-Helper, without a game: is it running?</summary>
+        private static void Rules()
+        {
+            LabPaths.Root = Path.Combine(Path.GetTempPath(), "GpuCurveLab-ovl-rules");
+            OvlMHelper real = OvlMHelper.Look(), mh = new OvlMHelper(); OvlMHelper.Look = () => mh;
+            Console.WriteLine("  --  this PC: M-Helper's overlay on: " + real.OverlayOn + ", its shortcut: " + (real.HasHotkey ? OvlConfig.HotkeyText(real.Mods, real.Vk) : "none"));
+            var st = new OvlStore(); st.Set("enabled", true); st.Set("hotkey", true); st.Set("hotkeyvk", 0x7B);
+            var o = new OverlayService(st, () => null, () => 0, false);
+            var f = typeof(OverlayService).GetField("_running", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Func<bool> on = () => (bool)f.GetValue(o);
+            Action<int> wait = ms => { var w = Stopwatch.StartNew(); while (w.ElapsedMilliseconds < ms) { Application.DoEvents(); System.Threading.Thread.Sleep(10); } };
+            Action<byte> press = vk => { byte[] k = { 0x11, 0x10, 0x12, vk }; foreach (byte b in k) keybd_event(b, 0, 0, UIntPtr.Zero); wait(120); foreach (byte b in k.Reverse()) keybd_event(b, 0, 2, UIntPtr.Zero); wait(300); };
+            using (new Control()) { }   // the message loop's context
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            o.ApplySettings();
+            Is("no M-Helper: runs", on(), true);
+            press(0x7B); Is("own shortcut hides", on(), false); press(0x7B); Is("own shortcut shows", on(), true);
+            mh = new OvlMHelper { HasHotkey = true, Mods = 7, Vk = 0x7A }; wait(2300);
+            press(0x7B); Is("M-Helper has a shortcut: the own one does nothing", on(), true);
+            press(0x7A); Is("M-Helper's shortcut hides", on(), false); press(0x7A); Is("M-Helper's shortcut shows", on(), true);
+            using (var other = new OvlHotkeyWindow(null)) Is("M-Helper can still register it", other.Register(7, 0x7A), true);
+            press(0x7A); mh = new OvlMHelper { OverlayOn = true, HasHotkey = true, Mods = 7, Vk = 0x7A }; wait(2300);
+            Is("M-Helper's overlay on: this one stays off", on(), false); Is("status", o.Status, "M-Helper's overlay is on, so this one stays off.");
+            press(0x7A); Is("and its shortcut does not bring it back", on(), false);
+            mh = new OvlMHelper { HasHotkey = true, Mods = 7, Vk = 0x7A }; wait(2300);
+            Is("M-Helper closed: runs again", on(), true); Is("no status", o.Status, "");
+            o.Dispose();
+        }
+
         private static int Sensor()
         {
             var pick = new OvlCpuSensor(); var own = new OvlCpuSensor(); var win = new OvlCpuMeter();
@@ -182,7 +217,7 @@ namespace GpuLab
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 2 && args[0] == "--game") return Game(int.Parse(args[1]));
             if (args.Length == 1 && args[0] == "--sensor") return Sensor();
-            if (args.Length >= 3 && args[0] == "--live") Live(args[1], args[2]); else Pure();
+            if (args.Length >= 3 && args[0] == "--live") Live(args[1], args[2]); else if (args.Length == 1 && args[0] == "--rules") Rules(); else Pure();
             Console.WriteLine(_bad == 0 ? "OVERLAY OK" : "OVERLAY FAILED");
             return _bad == 0 ? 0 : 1;
         }
