@@ -19,6 +19,7 @@ namespace GpuLab
     {
         private static int Main(string[] a)
         {
+            if (a.Length >= 2 && a[0] == HelperLink.Arg) return CudaHelper.Run(a[1]);
             string mode = a[0]; int secs = int.Parse(a[1]);
             var nv = new Nvml(); CudaWorker c = null; GlLoad g = null;
             if (Environment.GetEnvironmentVariable("LW_DONUT") == "1") typeof(GlLoad).GetField("_flat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).SetValue(null, 0);

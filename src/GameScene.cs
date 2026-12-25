@@ -52,8 +52,29 @@ namespace GpuLab
         [DllImport("opengl32.dll")] public static extern uint glGetError();
         [DllImport("opengl32.dll")] public static extern IntPtr glGetString(uint name);
 
+        private delegate IntPtr DCtx(IntPtr dc, IntPtr share, int[] attribs);
+        private static DR _status;
+        internal const string LostText = "the GPU crashed and the NVIDIA driver restarted";
+        /// <summary>
+        /// A context that outlives a driver reset (lose on reset), made current. With a plain one the NVIDIA driver ends the whole program when a clock
+        /// under test crashes the GPU (nvoglv64.dll, 0xc0000409; seen on an RTX 5070 at 3225 MHz), and the clocks stay on the GPU.
+        /// </summary>
+        internal static IntPtr Context(IntPtr dc)
+        {
+            IntPtr plain = wglCreateContext(dc); wglMakeCurrent(dc, plain); IntPtr f = wglGetProcAddress("wglCreateContextAttribsARB"); if (f == IntPtr.Zero) return plain;
+            // version 4.3, robust access, compatibility profile, reset strategy: lose the context
+            IntPtr rc = ((DCtx)Marshal.GetDelegateForFunctionPointer(f, typeof(DCtx)))(dc, IntPtr.Zero, new[] { 0x2091, 4, 0x2092, 3, 0x2094, 4, 0x9126, 2, 0x8256, 0x8252, 0 }); if (rc == IntPtr.Zero) return plain;
+            wglMakeCurrent(dc, rc); wglDeleteContext(plain); return rc;
+        }
+        /// <summary>The driver restarted since the last call: this context draws nothing any more.</summary>
+        internal static bool Lost() { if (_status != null && _status() != 0) Dead = true; return Dead; }
+        /// <summary>A driver restart hit this process while it was drawing: a new OpenGL window would hang in the driver.</summary>
+        internal static bool Dead;
+
         public static void Load()
         {
+            IntPtr st = wglGetProcAddress("glGetGraphicsResetStatusARB"); if (st == IntPtr.Zero) st = wglGetProcAddress("glGetGraphicsResetStatus");
+            _status = st == IntPtr.Zero ? null : (DR)Marshal.GetDelegateForFunctionPointer(st, typeof(DR));
             foreach (FieldInfo f in typeof(Gl).GetFields(BindingFlags.Static | BindingFlags.Public))
             {
                 IntPtr p = wglGetProcAddress(f.Name); if (p == IntPtr.Zero) throw new InvalidOperationException("this graphics driver has no " + f.Name);
@@ -111,6 +132,8 @@ namespace GpuLab
         /// <summary>The next picture has nothing to do with the last one (the film jumps): blend and streak nothing.</summary>
         public void Cut() { _cut = true; _fans = null; _vpWas = null; }
 
+        /// <summary>An error was found: every light on the card pulses red. Never in the fixed picture of the check, which must stay the same.</summary>
+        public bool Alarm;
         private bool _checking; private int[] _good, _odd;
         /// <summary>
         /// Draws one fixed picture out of sight and compares it with the first one: a stable GPU repeats it to the last pixel. Returns the number of
@@ -165,11 +188,11 @@ namespace GpuLab
             return Differs(_good, _px) == 0 ? 0 : Judge((int[])_px.Clone());
         }
 
-        private uint _hud; private Size _hudSize; private bool _hudCentre;
+        private uint _hud; private Size _hudSize; private bool _hudCentre, _hudAsIs;   // asIs: pixel for pixel
         /// <summary>The numbers drawn over the picture (32bppPArgb, top row first), or none.</summary>
-        public void SetHud(Bitmap b, bool centre)
+        public void SetHud(Bitmap b, bool centre, bool asIs = false)
         {
-            _hudCentre = centre;
+            _hudCentre = centre; _hudAsIs = asIs;
             if (b.Size != _hudSize) { _hud = Tex(b.Width, b.Height, 0x8058, true); _hudSize = b.Size; }
             b.RotateFlip(RotateFlipType.RotateNoneFlipY); Gl.glActiveTexture(0x84C0); Gl.glBindTexture(T2, _hud); Fill(b);
         }
@@ -263,6 +286,7 @@ namespace GpuLab
             _fansWas = _fans ?? fans; _fans = fans;
             double a = 2 * Math.PI * t / Lap, c = a - 1.9, R = 22 + 4 * Math.Sin(2 * a + .4); var eye = new V3(R * Math.Cos(c), .82 * R * Math.Sin(c), 12 + 5 * Math.Sin(3 * a + .5)); var aim = new V3(3 * Math.Sin(a), 0, 1.6);
             for (int i = 0; i < 9; i++) { double k = i == 0 ? 0 : .5 + .5 * Math.Sin(a * 4 + i * 1.7); _led[i * 3] = (float)(.10 + .38 * k); _led[i * 3 + 1] = (float)(.62 - .44 * k); _led[i * 3 + 2] = 1; }
+            if (Alarm && !_checking) for (int i = 0; i < 9; i++) { _led[i * 3] = (float)(1.15 + .45 * Math.Sin(t * 5)); _led[i * 3 + 1] = .03f; _led[i * 3 + 2] = .02f; }
             float[] view = M4.Look(eye, aim), lens = M4.Lens(.64, (double)W / H, .5, 700), nvp = M4.Mul(lens, view), pvp = _vpWas ?? nvp; _vpWas = nvp;
             var jl = (float[])lens.Clone(); int hi = _n % 16 + 1; jl[8] += (float)((Halton(hi, 2) - .5) * 2 / W); jl[9] += (float)((Halton(hi, 3) - .5) * 2 / H); float[] vp = M4.Mul(jl, view), ivp = M4.Inverse(vp), e = { (float)eye.X, (float)eye.Y, (float)eye.Z };
 
@@ -305,8 +329,8 @@ namespace GpuLab
         {
             Gl.glBindFramebuffer(FB, 0); Gl.glViewport(0, 0, w, h); Gl.glClearColor(0, 0, 0, 1); Gl.glClear(0x4000); double k = Math.Min((double)w / W, (double)h / H); int a = (int)(W * k), b = (int)(H * k);
             Gl.glViewport((w - a) / 2, (h - b) / 2, a, b); _show.Use().T("col", 0, _out); Screen(); if (_hud == 0) return;
-            double z = Math.Max(.62, h / 1440.0); if (!_hudCentre) z *= .62; else z = Math.Min(z * 1.15, Math.Min(w * .96 / _hudSize.Width, h * .96 / _hudSize.Height)); int hw = (int)(_hudSize.Width * z), hh = (int)(_hudSize.Height * z);
-            if (_hudCentre) Gl.glViewport((w - hw) / 2, (h - hh) / 2, hw, hh); else Gl.glViewport((int)(40 * z), (int)(40 * z), hw, hh); Gl.glEnable(0x0BE2); Gl.glBlendFunc(1, 0x0303); _show.Use().T("col", 0, _hud); Screen(); Gl.glDisable(0x0BE2);
+            double z = Math.Max(.62, h / 1440.0); if (!_hudCentre) z *= .62; else z = Math.Min(z * 1.15, Math.Min(w * .96 / _hudSize.Width, h * .96 / _hudSize.Height)); if (_hudAsIs) z = 1; int hw = (int)(_hudSize.Width * z), hh = (int)(_hudSize.Height * z);
+            if (_hudCentre) Gl.glViewport((w - hw) / 2, (h - hh) / 2, hw, hh); else Gl.glViewport(_hudAsIs ? 14 : (int)(40 * z), _hudAsIs ? 14 : (int)(40 * z), hw, hh); Gl.glEnable(0x0BE2); Gl.glBlendFunc(1, 0x0303); _show.Use().T("col", 0, _hud); Screen(); Gl.glDisable(0x0BE2);
         }
         /// <summary>A picture nobody sees, for extra work (SceneLoadForm).</summary>
         internal static uint Hidden(int w, int h) { return Target(0, Tex(w, h, 0x8058, false)); }
@@ -361,14 +385,19 @@ namespace GpuLab
         }
         public void Start(int w, int h, GameQuality q)
         {
+            if (Gl.Dead) throw new InvalidOperationException("the GPU crashed in an earlier load test. Close GPU Curve Lab, open it again and try once more");
             _dc = GetDC(Handle); var p = new PFD { nSize = (ushort)Marshal.SizeOf(typeof(PFD)), nVersion = 1, dwFlags = 0x4 | 0x20 | 0x1, cColorBits = 32 }; SetPixelFormat(_dc, ChoosePixelFormat(_dc, ref p), ref p);
-            _rc = Gl.wglCreateContext(_dc); Gl.wglMakeCurrent(_dc, _rc); Renderer = Marshal.PtrToStringAnsi(Gl.glGetString(0x1F01)) ?? "";
+            _rc = Gl.Context(_dc); Renderer = Marshal.PtrToStringAnsi(Gl.glGetString(0x1F01)) ?? "";
             if (!GlLoad.IsNvidia(Renderer)) throw new InvalidOperationException("it would run on \"" + Renderer + "\", not the NVIDIA GPU. Desktop: plug the monitor into the NVIDIA card. Laptop: switch to discrete GPU mode, or set this app to the NVIDIA GPU in Windows graphics settings. Then try again");
             Gl.Load(); Gl.wglSwapIntervalEXT(0); Scene = new GameScene(w, h, q);
         }
         /// <summary>The last picture again, without drawing a new one.</summary>
         public void ShowLast() { Scene.Present(ClientSize.Width, ClientSize.Height); SwapBuffers(_dc); }
-        public void Frame(double t) { Scene.Render(t); Scene.Present(ClientSize.Width, ClientSize.Height); SwapBuffers(_dc); }
+        public void Frame(double t)
+        {
+            Scene.Render(t); Scene.Present(ClientSize.Width, ClientSize.Height); SwapBuffers(_dc);
+            if (Gl.Lost()) throw new InvalidOperationException(Gl.LostText + ". This setting is probably not stable on this GPU: choose a lower clock or more voltage");
+        }
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
             if (_rc != IntPtr.Zero) { Gl.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero); Gl.wglDeleteContext(_rc); _rc = IntPtr.Zero; }

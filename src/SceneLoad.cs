@@ -49,6 +49,8 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
         private uint _target, _flat, _heavy; private int _flatT, _flatIters, _heavyT; private double _filmMs = 20, _flatMs = 2, _heavyMs = 2;
 
         public string Error { get; private set; }
+        /// <summary>The clock on the GPU crashed it: the driver restarted.</summary>
+        public volatile bool Crashed;
         string ILoadForm.Renderer { get { return Renderer; } }
         public long Frames { get { return Interlocked.Read(ref _frames); } }
         /// <summary>0 = draw nothing (the cold check's cool-down); any other value is at least 0.05.</summary>
@@ -63,6 +65,9 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
         public long Pictures { get { return Interlocked.Read(ref _pictures); } }
         public long WrongPictures { get { return Interlocked.Read(ref _wrong); } }
         public void CheckNow() { _checkNow = true; }
+        /// <summary>The text on the picture; the picture check reads the film without it.</summary>
+        public volatile LoadNote Note;
+        private LoadNote _noted; private GameScene _notedOn;
         /// <summary>Only the scan needs the check; the profile runs on the stock curve.</summary>
         public volatile bool Checks;
 
@@ -91,14 +96,23 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
             catch (Exception ex) { Error = ex.Message; }
         }
 
+        /// <summary>The 3D picture is gone for good. Until the scan opens a new window this one says so in red, drawn without the GPU's 3D part.</summary>
+        private void Gone(string why)
+        {
+            Crashed = why == Gl.LostText; Error = why; LoadNote was = _noted;
+            var n = new LoadNote { Bad = true, Now = was == null ? null : was.Now, Title = was == null ? "" : was.Title, Check = Crashed ? "ERROR: the GPU crashed" : "ERROR: " + why, Last = Crashed ? "The NVIDIA driver restarted. The scan opens a new window and goes on lower." : null };
+            Bitmap b = n.Draw(Math.Max(1, Math.Min(1.5f, UiScale.K))); var p = new PictureBox { Dock = DockStyle.Fill, BackColor = Color.FromArgb(62, 6, 12), Image = b, SizeMode = PictureBoxSizeMode.CenterImage };
+            p.Disposed += delegate { b.Dispose(); }; Controls.Add(p); p.BringToFront(); p.Refresh();
+        }
+
         private static bool Free() { Message m; return !PeekMessage(out m, IntPtr.Zero, 0, 0, 0); }
         private void OnIdle(object sender, EventArgs e)
         {
             // Part load: one picture, then a rest in proportion to what it took. Not two or three pictures and a longer rest: that stutters.
-            while (Free() && !IsDisposed)
+            while (Free() && !IsDisposed && Error == null)
             {
                 double want = _intensity; if (want <= 0) { Thread.Sleep(50); continue; }
-                var t = Stopwatch.StartNew(); Draw(want >= .999); if (want >= .999) continue; double took = t.Elapsed.TotalMilliseconds;
+                var t = Stopwatch.StartNew(); try { Draw(want >= .999); if (Gl.Lost()) throw new InvalidOperationException(Gl.LostText); } catch (Exception ex) { Gone(ex.Message); return; } if (want >= .999) continue; double took = t.Elapsed.TotalMilliseconds;
                 // The small film keeps a fixed pace (Draw adds work for its share): next to the check a picture takes several times as long, and a rest
                 // in proportion to that left 4 pictures a second. The big one rests in proportion, but never so long that it stands still.
                 double rest = !_light && want < .5 ? SmallPace - took : Math.Min(40, took * (1 - want) / want); if (rest >= 1) Thread.Sleep((int)rest);
@@ -123,7 +137,7 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
         private void Draw(bool full)
         {
             bool drewCheck = false;
-            if (_reading) { int? w = _big.EndCheck(); if (w != null) { _reading = false; if (w > 0) Interlocked.Increment(ref _wrong); Interlocked.Increment(ref _pictures); } }
+            if (_reading) { int? w = _big.EndCheck(); if (Gl.Lost()) throw new InvalidOperationException(Gl.LostText); if (w != null) { _reading = false; if (w > 0) Interlocked.Increment(ref _wrong); Interlocked.Increment(ref _pictures); } }
             else if (Checks && (_checkNow || _sinceCheck.ElapsedMilliseconds >= CheckEvery)) { _checkNow = false; _big.StartCheck(); _reading = drewCheck = true; _sinceCheck.Restart(); }
             bool light = _light, small = light || _intensity < .5;
             double extra = light ? 0 : small ? Math.Max(0, (_intensity * SmallPace - _filmMs) / _filmMs / ExtraShare) : full ? _extra : 0;   // the big film at part load gets none: it only made pictures rarer
@@ -142,6 +156,7 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
                 Scene.Behind(_target, light ? _flat : _heavy, n, i => { if (light) { Gl.glUniform1f(_flatT, (float)(_film + i * .37)); Gl.glUniform1f(_flatIters, 400); } else Gl.glUniform1f(_heavyT, i * .013f); }, !light);
                 if (time) { Gl.glEndQuery(0x88BF); _timing = true; _timedN = n; _timedLight = light; _timedSmall = small; }
             }
+            LoadNote note = Note; Scene.Alarm = note != null && note.Bad; if (note != null && (note != _noted || Scene != _notedOn)) { _noted = note; _notedOn = Scene; using (Bitmap b = note.Draw(Math.Max(1, Math.Min(1.5f, UiScale.K)))) Scene.SetHud(b, false, true); }
             ShowLast();
             if (!full) glFinish();   // part load rests after each picture anyway, and has to know how long it took
             else

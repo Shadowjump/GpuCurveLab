@@ -607,7 +607,25 @@ namespace GpuLab
             }
             int spare = Math.Max(0, lv.ClientSize.Width - sum - last) / (n + 1);
             for (int i = 0; i < n; i++) if (lv.Columns[i].Width != w[i] + spare) lv.Columns[i].Width = w[i] + spare;
-            lv.Columns[n].Width = -2;   // fills the rest: no blank header strip
+            // -2 fills the rest: no blank header strip. Only when it does not already: every write repaints the whole list.
+            if (lv.Columns.Cast<ColumnHeader>().Sum(c => c.Width) != lv.ClientSize.Width) lv.Columns[n].Width = -2;
+        }
+
+        /// <summary>Writes only the cells that changed. Clearing and filling the list at every step made it flash and jump back to the top.</summary>
+        private static void FillRows(ListView lv, List<ListViewItem> rows)
+        {
+            for (int i = 0; i < Math.Min(rows.Count, lv.Items.Count); i++)
+            {
+                ListViewItem now = lv.Items[i], it = rows[i];
+                for (int c = 0; c < it.SubItems.Count; c++) if (now.SubItems[c].Text != it.SubItems[c].Text) now.SubItems[c].Text = it.SubItems[c].Text;
+                if (now.ForeColor != it.ForeColor) now.ForeColor = it.ForeColor;
+                if (now.ToolTipText != it.ToolTipText) now.ToolTipText = it.ToolTipText;
+            }
+            if (rows.Count == lv.Items.Count) return;
+            lv.BeginUpdate();
+            while (lv.Items.Count > rows.Count) lv.Items.RemoveAt(lv.Items.Count - 1);
+            for (int i = lv.Items.Count; i < rows.Count; i++) lv.Items.Add(rows[i]);
+            lv.EndUpdate();
         }
 
         /// <summary>No scroll bar while every row of the scan list (and the profile table) fits; one as soon as they
@@ -935,6 +953,9 @@ namespace GpuLab
             if (_phaseIdx >= 0) ProfileTick(s);
             string prog = ScanProgressText(); if (prog != null) _lblScan.Text = prog;
             bool scanning = _scan != null && _scan.Running;
+            if (scanning) _scan.ShowNote();
+            else if (_phaseIdx >= 0 && _phaseIdx < _phases.Count && _load != null)
+                _load.Note = new LoadNote { Now = s, Title = "PROFILE · " + _lblProfile.Text, Why = "Learns what your GPU runs at by itself. Nothing on the GPU is changed." };
             // While a scan runs its status line (what is being tested / warming up) is the thing to watch: white and bold.
             if (scanning != (_lblScan.ForeColor == Txt))
             {
@@ -1609,8 +1630,7 @@ namespace GpuLab
             string prog = ScanProgressText();
             if (prog != null) _lblScan.Text = prog;
             ScanPoint cur = running ? _scan.Current : null;
-            _lvScan.BeginUpdate();
-            _lvScan.Items.Clear();
+            var rows = new List<ListViewItem>();
             foreach (ScanPoint p in _plan)
             {
                 bool ceiling = p.LimitMhz > 0 && (p.FailMhz == 0 || p.LimitMhz < p.FailMhz);   // stopped by power / heat, not by a crash
@@ -1646,11 +1666,11 @@ namespace GpuLab
                     p.Finished && proven > 0 && (proven >= p.StockMhz || Smart.StockFailed(_plan, p)) ? (proven - p.StockMhz).ToString("+0;-0;0") : "—", p.Finished && proven > 0 ? ((double)proven / p.VoltageMv).ToString("F2") : "—", state });
                 it.ToolTipText = state;   // a long one is cut off in the column
                 it.ForeColor = p.State == "done" ? Good : p.State == "failed" ? Accent : p.State == "limited" ? Dim : p.State == "testing" ? Warn : Txt;
-                _lvScan.Items.Add(it);
+                rows.Add(it);
             }
+            FillRows(_lvScan, rows);
             // No scroll bar while every row fits; a wide scan range (many voltages) gets one instead of hidden rows.
             UpdateScanScroll();
-            _lvScan.EndUpdate();
             Smart.Pick same = Smart.SameSpeed(_plan, Usual.RefMhz, MarginMhz), best = Smart.BestEfficiency(_plan, MarginMhz), max = Smart.MaxOc(_plan, MarginMhz);
             string head = _typicalMv > 0
                 ? string.Format("Your usual full load: {0} MHz @ {1} mV. The scan tests {2} voltages from {3} to {4} mV.", _typicalMhz, _typicalMv, _plan.Count(p => p.Scheduled),

@@ -10,6 +10,7 @@ namespace GpuLab
     {
         private static int Main(string[] a)
         {
+            if (a.Length >= 2 && a[0] == HelperLink.Arg) return CudaHelper.Run(a[1]);
             const BindingFlags P = BindingFlags.NonPublic | BindingFlags.Instance;
             var nv = new Nvml();
             int fails = 0;

@@ -160,7 +160,7 @@ namespace GpuLab
                     // one picture that must always come out the same: in the stress test, and in the parts of a comparison that are not measured
                     if (now >= check && !jump && MayCheck(plan, at, switching))
                     {
-                        check = now + CheckEvery; int wrong = f.Scene.CheckPicture(); Swaps = f.Scene.Swaps; if (wrong >= 0) { Checks++; if (wrong > 0) { BadChecks++; WrongPixels += wrong; } } last = clock.Elapsed.TotalSeconds;
+                        check = now + CheckEvery; int wrong = f.Scene.CheckPicture(); Swaps = f.Scene.Swaps; if (wrong >= 0) { Checks++; if (wrong > 0) { BadChecks++; WrongPixels += wrong; f.Scene.Alarm = true; } } last = clock.Elapsed.TotalSeconds;
                     }
                     if (now - hud > .5)
                     {

@@ -111,6 +111,9 @@ namespace GpuLab
         /// result every step of the scan failed at once (issue 5).</summary>
         public void ClearMismatches() { _link.Call("clear", QuickMs); }
 
+        /// <summary>From now on the helper puts the curve back to stock if the lab dies (the scan: a clock under test must not stay on the GPU).</summary>
+        public void Guard() { _link.Send("guard"); }
+
         public void ResetReference() { _link.Call("reset", QuickMs); }
 
         /// <summary>Ends the helper: whatever state its CUDA is in goes with it.</summary>

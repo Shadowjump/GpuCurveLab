@@ -252,8 +252,8 @@ result cards; **Advanced** has **Load test…** in the Curve card. It fills the 
 
 - **Stress test**: runs until you press Esc. The strip in the corner shows FPS, power, clock, voltage and temperature, with a
   graph of temperature and clock, and says when the temperature holds. Every 5 seconds the GPU draws one hidden picture that
-  must come out the same to the last pixel: **UNSTABLE** means it did not, or that the driver restarted and dropped your
-  setting, so use a less aggressive one. For the last 6 seconds of every 40 the load switches on and off, because some curves
+  must come out the same to the last pixel. If it does not, the lights of the card stay red. **UNSTABLE** means that, or that the
+  driver restarted and dropped your setting, so use a less aggressive one. For the last 6 seconds of every 40 the load switches on and off, because some curves
   only fail when the clock jumps.
 - **Benchmark** (about 2 minutes): warms up until the temperature stops rising, then measures. Score = average FPS x 100.
 - **Compare with stock** (about 5 minutes): measures stock and the setting you have applied, each twice, and shows FPS, power,
@@ -291,6 +291,10 @@ in the top left or top right corner of the game, only while the game is in front
 
 - A window with a 3D graphics card opens: that's the test load, the same scene as in the load test. **Closing it stops the scan.**
   It shares the GPU with the error check, so it can get choppy: that's a full GPU, not a fault.
+- **The text in that window** says what is being tested and why, the time left, the clock, voltage, power and temperature right now,
+  whether this test has found an error, and how the step before ended. When a clock fails, the line turns red and the
+  lights of the 3D card glow red for about 15 seconds while the scan carries on. "The GPU does not get there" is
+  not an error: a limit (often power) kept the clock lower. The profile's window shows its step and the numbers.
 - **Two checks run at once.** The error check compares calculations bit for bit all the time. Every two seconds the scene also draws
   one fixed picture out of sight, and it must match the one drawn on the stock curve to the pixel. That tests the graphics parts of the
   GPU, which calculations never touch. The log then says "wrong pixels in the 3D scene".
@@ -308,8 +312,9 @@ in the top left or top right corner of the game, only while the game is in front
   2550 MHz and light games were then held under their stock clock. If most of your rows say *power-limited*, press *Start over*.
 - **Every confirm run ends with 40 seconds of the heaviest load.** The GPU drops to lower clocks and voltages by itself there, as
   in a heavy game, and it must still calculate without an error on the way down.
-- **Short black screen** (a few seconds): the NVIDIA driver restarted because a clock was too high. The app notices,
-  marks that clock unstable and carries on by itself.
+- **Short black screen** (a few seconds): the NVIDIA driver restarted because a clock was too high. The 3D window
+  turns red and says "the GPU crashed"; the lab goes back to stock, marks that clock unstable, opens a new window and goes on lower by
+  itself. If the lab itself is ever ended during a scan, its helper process puts the curve back to stock.
 - **Frozen PC:** hold the power button, start Windows, open the app, press **Continue scan**. The step that was
   running counts as unstable.
 - **Cold check** at the end: the load stops while the GPU cools to about today's idle temperature (the coolest it

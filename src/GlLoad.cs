@@ -202,8 +202,7 @@ void main() {
                 PFD pfd = new PFD { nSize = (ushort)Marshal.SizeOf(typeof(PFD)), nVersion = 1, dwFlags = 0x4 | 0x20 | 0x1, cColorBits = 32, cDepthBits = 24 };
                 int fmt = ChoosePixelFormat(_dc, ref pfd);
                 SetPixelFormat(_dc, fmt, ref pfd);
-                _rc = wglCreateContext(_dc);
-                wglMakeCurrent(_dc, _rc);
+                _rc = Gl.Context(_dc);
                 Renderer = Marshal.PtrToStringAnsi(glGetString(0x1F01));
                 try { Proc<D_Swap>("wglSwapIntervalEXT")(0); } catch { }
 
@@ -367,9 +366,9 @@ void main() {
     /// <summary>
     /// The 3D load on a thread and message loop of its own. The main UI thread is busy with other things
     /// (a dialog, a window being dragged all stop Application.Idle): rendering there would both
-    /// stutter the app and make the load look frozen, which the scan would read as a GPU hang.
+    /// stutter the app and make the load look frozen, which the scan would read as a GPU hang. Runs in the helper process only (GlLoad starts it).
     /// </summary>
-    internal sealed class GlLoad
+    internal sealed class GlWindow
     {
         private readonly System.Threading.Thread _thread;
         private readonly System.Threading.ManualResetEvent _ready = new System.Threading.ManualResetEvent(false);
@@ -380,15 +379,15 @@ void main() {
 
         /// <summary>heavy: the scan's test load (the film even on a laptop, run at a LoadFill share), else the profile's
         /// load (the light one on laptops, see UseFlat).</summary>
-        public GlLoad(string title, bool heavy = false)
+        public GlWindow(string title, bool heavy, bool flat)
         {
             _thread = new System.Threading.Thread(delegate()
             {
                 try
                 {
                     Form f = new SceneLoadForm(); IntPtr start = f.Handle; string no = ((ILoadForm)f).Error;   // asking for the handle starts it, still unseen
-                    SceneError = no; if (no != null) { f.Dispose(); f = new GlLoadForm(); }
-                    ((ILoadForm)f).Light = UseFlat && !heavy; ((ILoadForm)f).Extra = heavy ? 0 : SceneLoadForm.AsGame; if (no == null) ((SceneLoadForm)f).Checks = heavy;
+                    GlLoad.SceneError = no; if (no != null) { f.Dispose(); f = new GlLoadForm(); }
+                    ((ILoadForm)f).Light = flat && !heavy; ((ILoadForm)f).Extra = heavy ? 0 : SceneLoadForm.AsGame; if (no == null) ((SceneLoadForm)f).Checks = heavy;
                     f.Text = title;
                     // Close() before the window was up (the wait ran out) finds no handle to post to: close it here, or
                     // a forgotten load window keeps the GPU at full load next to the new one (audit F-13).
@@ -417,10 +416,71 @@ void main() {
         public long Pictures { get { ILoadForm f = Lf; return f == null ? 0 : f.Pictures; } }
         public long WrongPictures { get { ILoadForm f = Lf; return f == null ? 0 : f.WrongPictures; } }
         public void CheckNow() { ILoadForm f = Lf; if (f != null) f.CheckNow(); }
+        /// <summary>The window lost its picture because the GPU crashed: the clock under test failed.</summary>
+        public bool Crashed { get { var f = _form as SceneLoadForm; return f != null && f.Crashed; } }
+        /// <summary>The text on the picture (the old donut has none).</summary>
+        public LoadNote Note { set { var f = _form as SceneLoadForm; if (f != null) f.Note = value; } }
         /// <summary>The 3D film could not start: the old donut runs instead.</summary>
         public bool Fallback { get { return _form is GlLoadForm; } }
-        /// <summary>Why, for the info report. Null = the film runs or was never tried.</summary>
+
+        public void Close()
+        {
+            _closing = true;
+            Form f = _form;
+            if (f != null && !_closed)
+            {
+                try { f.BeginInvoke((MethodInvoker)delegate { if (!f.IsDisposed) f.Close(); }); }
+                catch (InvalidOperationException) { }
+            }
+            if (System.Threading.Thread.CurrentThread != _thread && _thread.Join(3000)) { try { _ready.Dispose(); } catch { } }   // thread gone: nothing sets it any more (audit F-16)
+        }
+    }
+
+    /// <summary>
+    /// The lab's end of the 3D load: its window (GlWindow) runs in a helper process, like the CUDA check. A clock that is too high can crash the GPU: the
+    /// driver restarts, and a program that was drawing then can never open an OpenGL window again (it hangs in the driver; measured on an RTX 5070,
+    /// 610.88), or is ended by the driver. So that process is thrown away, a new one opens and the scan goes on lower.
+    /// </summary>
+    internal sealed class GlLoad
+    {
+        private readonly HelperLink _link = new HelperLink();
+        private volatile string[] _s;   // the helper's last status line: CudaHelper.Window3D
+        private volatile bool _closing; private double _intensity = 1, _extra; private bool _light;
+
+        /// <summary>heavy: the scan's test load (the film even on a laptop, run at a LoadFill share), else the profile's
+        /// load (the light one on laptops, see UseFlat).</summary>
+        public GlLoad(string title, bool heavy = false)
+        {
+            _light = UseFlat && !heavy; _extra = heavy ? 0 : SceneLoadForm.AsGame; _link.OnLine = line => { string[] f = line.Split(' '); if (f[0] == "w" && f.Length == 10) _s = f; };
+            if (_link.Start("gl") == null) _link.Call("open " + (heavy ? "1 " : "0 ") + (UseFlat ? "1 " : "0 ") + CudaHelper.Pack(title), 60000);
+            if (_s != null && _s[9] != "-") SceneError = CudaHelper.Unpack(_s[9]);
+        }
+        private long Num(int i) { string[] s = _s; long v; return s != null && long.TryParse(s[i], out v) ? v : 0; }
+        private bool Died { get { return !_closing && _link.Gone != null && Num(4) == 0; } }
+
+        public bool Closed { get { return _closing || Num(4) != 0 || _link.Gone != null; } }
+        /// <summary>Closed with its X (or Alt+F4), not by us and not by a failure.</summary>
+        public bool ClosedByUser { get { return !_closing && Num(4) != 0 && Error == null; } }
+        public string Error { get { string[] s = _s; if (s != null && s[8] != "-") return CudaHelper.Unpack(s[8]); return Died ? "the 3D window's process ended or stopped answering" : null; } }
+        /// <summary>The window lost its picture because the GPU crashed (or took the whole process along): the clock under test failed.</summary>
+        public bool Crashed { get { return Num(5) != 0 || (Died && Num(1) > 0); } }
+        public string Renderer { get { string[] s = _s; return s == null || s[7] == "-" ? "" : CudaHelper.Unpack(s[7]); } }
+        public long Frames { get { return Num(1); } }
+        public long Pictures { get { return Num(2); } }
+        public long WrongPictures { get { return Num(3); } }
+        /// <summary>The 3D film could not start: the old donut runs instead.</summary>
+        public bool Fallback { get { return Num(6) != 0; } }
+        private void Send() { _link.Send(string.Format(System.Globalization.CultureInfo.InvariantCulture, "set {0:R} {1:R} {2}", _intensity, _extra, _light ? 1 : 0)); }
+        public double Intensity { set { if (_intensity == value) return; _intensity = value; Send(); } }
+        public bool Light { set { if (_light == value) return; _light = value; Send(); } }
+        public double Extra { set { if (_extra == value) return; _extra = value; Send(); } }
+        public void CheckNow() { _link.Send("check"); }
+        /// <summary>The text on the picture (the old donut has none).</summary>
+        public LoadNote Note { set { _link.Send("note " + value.Pack()); } }
+        /// <summary>Why the film could not start, for the info report. Null = it runs or was never tried.</summary>
         public static volatile string SceneError;
+        /// <summary>After a crash the process may hang in the driver: no long wait for it.</summary>
+        public void Close() { bool lost = Crashed; _closing = true; _link.Close(lost ? 700 : 4000); }
 
         private static int _flat = -1;
         /// <summary>
@@ -474,17 +534,5 @@ void main() {
             }
         }
         internal static bool IsNvidia(string renderer) { string r = (renderer ?? "").ToUpperInvariant(); return r.Contains("NVIDIA") || r.Contains("GEFORCE") || r.Contains("RTX"); }
-
-        public void Close()
-        {
-            _closing = true;
-            Form f = _form;
-            if (f != null && !_closed)
-            {
-                try { f.BeginInvoke((MethodInvoker)delegate { if (!f.IsDisposed) f.Close(); }); }
-                catch (InvalidOperationException) { }
-            }
-            if (System.Threading.Thread.CurrentThread != _thread && _thread.Join(3000)) { try { _ready.Dispose(); } catch { } }   // thread gone: nothing sets it any more (audit F-16)
-        }
     }
 }

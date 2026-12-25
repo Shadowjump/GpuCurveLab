@@ -87,6 +87,28 @@ namespace GpuLab
 
         // The window may already be gone (closed mid-scan): a listener must never take the scan thread, and with it
         // the whole host process, down.
+        private volatile string _last, _failText; private DateTime _failAt; private int _failed;   // for the load window: how the step before ended, clocks that failed in this run
+        /// <summary>Puts what runs now on the picture of the load window (LabForm, twice a second).</summary>
+        public void ShowNote()
+        {
+            GlLoad g = _gl; CudaLoad c = _cuda; if (g == null || c == null || g.Closed) return;
+            ScanPoint sp = Current; string kind = StepKind; DateTime ends = StepEnds; int secs = (int)(ends - Mono.Now).TotalSeconds; var n = new LoadNote { Now = Live, Last = _last == null ? null : "Before: " + _last };
+            string load = _fill.Light ? "a light load" : _fill.Fill < 0.995 ? "a " + (int)Math.Round(100 * Math.Max(0, _fill.Fill)) + " % heavy load" : "the heaviest load";
+            if (kind == "GAME" && secs >= 0) { n.Title = "SCAN · finished setting: " + StepText; n.Why = "Measures what this setting really runs at in games."; }
+            else if (sp != null && secs >= -2)
+            {
+                n.Title = "SCAN · " + (kind == "CONFIRM" ? "confirming " : kind == "COLD" ? "cold check " : "testing ") + CurrentMhz + " MHz @ " + sp.VoltageMv + " mV";
+                n.Why = kind == "CONFIRM" ? "2-minute proof: the load jumps up and down on purpose, as in games." : kind == "COLD" ? "Does this clock also start clean on a cool GPU?"
+                    : "Is this clock stable? Now with " + load + ", the heaviest at which the clock holds.";
+            }
+            else { n.Title = kind == "COLDWAIT" ? "SCAN · cooling down for the cold check" : "SCAN · getting ready for the next test"; n.Why = kind == "COLDWAIT" ? "The cold check starts by itself once the GPU is cool enough." : "The load warms the GPU up or settles before the next step."; secs = -1; }
+            if (secs >= 0) n.Left = secs + " s left";
+            long wrong = Interlocked.Read(ref c.Mismatches) + g.WrongPictures; bool just = _failText != null && (Mono.Now - _failAt).TotalSeconds < 15; n.Bad = wrong > 0 || just;   // the step ends at the first error: keep it on screen for a while
+            n.Check = wrong > 0 ? "ERROR: " + (g.WrongPictures > 0 ? "wrong pixels in the 3D scene" : "wrong calculation result") : just ? _failText
+                : "No errors in this test · " + Interlocked.Read(ref c.Launches).ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " calculations and " + g.Pictures + " pictures checked";
+            if (_failed > 0) n.Last += " · " + _failed + " failed so far";
+            g.Note = n;
+        }
         private void Say(string s) { try { var h = Status; if (h != null) h(s); } catch { } }
         private void Changed_() { try { var h = Changed; if (h != null) h(); } catch { } }
 
@@ -226,6 +248,7 @@ namespace GpuLab
         private void Record(ScanPoint sp, string kind, int mhz, string note, int liveMv)
         {
             _journal.Write(kind, sp.VoltageMv, mhz, note);
+            if (kind == "FAIL") { _failed++; _failAt = Mono.Now; string what = note.Replace(Gl.LostText, "the GPU crashed"); _failText = "ERROR at " + mhz + " MHz: " + what; _last = mhz + " MHz @ " + sp.VoltageMv + " mV FAILED: " + what; StepEnds = DateTime.MinValue; }   // this step is over
             Search.Apply(sp, kind, mhz, liveMv, kind == "PASS" ? _liveMhz : 0);
         }
 
@@ -247,9 +270,9 @@ namespace GpuLab
                 switch (o)
                 {
                     case Outcome.Pass:
-                        Record(sp, "PASS", f, why, liveMv); return StepResult.Pass;
+                        _last = f + " MHz @ " + sp.VoltageMv + " mV " + (kind == "CONFIRM" ? "confirmed" : "passed"); Record(sp, "PASS", f, why, liveMv); return StepResult.Pass;
                     case Outcome.Limit:
-                        Record(sp, "LIMIT", f, why, ranAt);
+                        _last = f + " MHz @ " + sp.VoltageMv + " mV: the GPU does not get there (a limit, no error)"; Record(sp, "LIMIT", f, why, ranAt);
                         Say(string.Format("{0} MHz @ {1} mV: {2}. That's a limit, not a crash.", f, sp.VoltageMv, why));
                         return StepResult.Limit;
                     case Outcome.Stopped:
@@ -438,6 +461,7 @@ namespace GpuLab
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result" + (sliding ? " under a heavier load (" + s.CoreMhz + " MHz at " + s.VoltageMv + " mV)" : ""); return Outcome.Fail; }
                 if (BadPicture(ref why)) return Outcome.Fail;
+                if (_gl.Crashed) { why = Gl.LostText; return Outcome.FailRestart; }
                 if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
                 if (_gl.Closed)
                 {
@@ -678,6 +702,7 @@ namespace GpuLab
                     if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result (" + s.CoreMhz + " MHz at " + s.VoltageMv + " mV)"; return Outcome.Fail; }
                     if (BadPicture(ref why)) return Outcome.Fail;
                     if (_gl.Closed && _gl.ClosedByUser) { _stop = true; why = "load window closed"; return Outcome.Stopped; }
+                    if (_gl.Crashed) { why = Gl.LostText; return Outcome.FailRestart; }
                     if (_gl.Error != null || _gl.Closed) { why = "3D load stopped"; return Outcome.Stall; }
                     long l = Interlocked.Read(ref _cuda.Launches); if (l != launches) { launches = l; cudaMoved = now; }
                     long fr = _gl.Frames; if (fr != glFrames) { glFrames = fr; glMoved = now; }
@@ -796,6 +821,7 @@ namespace GpuLab
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
                 if (BadPicture(ref why)) return Outcome.Fail;
+                if (_gl.Crashed) { why = Gl.LostText; return Outcome.FailRestart; }
                 if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
                 if (_gl.Closed)
                 {
@@ -906,7 +932,8 @@ namespace GpuLab
             }
             if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
             if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
-            while (!_gl.Fallback && _gl.Pictures == pics && !_gl.Closed && !_stop && (Mono.Now - start).TotalSeconds < 8) Thread.Sleep(20);   // the picture of the last seconds too
+            while (!_gl.Fallback && _gl.Pictures == pics && !_gl.Closed && !_gl.Crashed && !_stop && (Mono.Now - start).TotalSeconds < 8) Thread.Sleep(20);   // the picture of the last seconds too
+            if (_gl.Crashed) { why = Gl.LostText; return Outcome.FailRestart; }
             return BadPicture(ref why) ? Outcome.Fail : Outcome.Pass;
         }
 
@@ -943,7 +970,7 @@ namespace GpuLab
                 CloseLoads();
                 var c = new CudaLoad();
                 if (!c.Open() || !c.Prepare()) { err = "the CUDA load would not start (" + (c.Error ?? c.LastCudaError) + ")."; c.Dispose(); continue; }
-                c.Duty = 1.0; _cuda = c;
+                c.Duty = 1.0; _cuda = c; if (!DryRun) c.Guard();
                 var g = new GlLoad("Auto-tuner load · closing this window stops the scan", true); _gl = g;   // the heavy load, laptops too
                 if (g.Error != null || g.Closed) { err = "the 3D load would not start (" + (g.Error ?? "window closed") + ")."; CloseLoads(); continue; }
                 if (!g.OnNvidia)
@@ -951,6 +978,7 @@ namespace GpuLab
                     err = "the 3D load is running on \"" + g.Renderer + "\", not the NVIDIA GPU. Desktop: plug the monitor into the NVIDIA card. Laptop: switch to discrete GPU mode, or set this app to the NVIDIA GPU in Windows graphics settings. Then try again.";
                     CloseLoads(); return err;
                 }
+                if (_failText != null && (Mono.Now - _failAt).TotalSeconds < 90) _failAt = Mono.Now;   // the new window shows the error too
                 err = WarmUp();
                 if (err != null) CloseLoads(); else StockUnderLoad();
                 return err;
