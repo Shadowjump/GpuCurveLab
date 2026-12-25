@@ -68,7 +68,7 @@ namespace GpuLab
             line("");
             line("[Lab files] " + LabPaths.Dir);
             line("scan load: heavy 3D load + checked CUDA load, as much as the clock under test holds");
-            line("profile load: " + (GlLoad.UseFlat ? "flat shader (laptop GPU), " + FlatLoadForm.StoredPasses + " pass(es) per frame" : "furry donut"));
+            line("profile load: the 3D film" + (GlLoad.UseFlat ? ", light (laptop GPU)" : "") + (GlLoad.SceneError != null ? "; it could not start (" + GlLoad.SceneError + "), the old donut ran instead" : ""));
             line("scan tries up to: stock +" + LabSettings.LoadMaxAboveStockMhz() + " MHz");
             // what a scan started now would use; what earlier runs used is in their journals' OPTIONS lines
             ScanRange r = LabSettings.LoadRange();
@@ -90,7 +90,7 @@ namespace GpuLab
             }
             catch (Exception ex) { line("outside changes: EXCEPTION " + ex.Message); }
             line("reapply task: " + StartupTask.Describe() + "; scan running elsewhere: " + ScanLock.HeldElsewhere());
-            foreach (string f in new[] { "profile.txt", "load-mix.txt", "settings.txt", "view.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt", "mem-journal.txt" })
+            foreach (string f in new[] { "profile.txt", "settings.txt", "view.txt", "gpu-curve.txt", "gpu-reapply.log", "scan-journal.txt", "mem-journal.txt" })
             {
                 string p = Path.Combine(LabPaths.Dir, f);
                 line("");

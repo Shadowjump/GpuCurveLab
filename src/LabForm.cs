@@ -34,7 +34,6 @@ namespace GpuLab
 
         // profile run
         private List<Phase> _phases; private int _phaseIdx = -1; private DateTime _phaseStart; private GlLoad _load;
-        private LoadTuner _tuner;   // set while the first profile looks for the heaviest load for this GPU
 
         private readonly Dictionary<string, Label> _tile = new Dictionary<string, Label>(), _tileHead = new Dictionary<string, Label>();
         private void TileHead(string tile, string text) { if (_tileHead[tile].Text != text) _tileHead[tile].Text = text; }
@@ -1125,7 +1124,6 @@ namespace GpuLab
         }
 
         // ---------------- profile ----------------
-        private const string TunePhase = "Tune";
 
         private int _profMem;   // memory offset that was on before the profile: goes back when it ends (0 = nothing to put back)
 
@@ -1196,9 +1194,8 @@ namespace GpuLab
                 if (!StockForProfile(edited, mem)) return;
             }
             _profMem = mem;
-            _phases = Profile.Plan(); _phaseIdx = -1; _tuner = null; _loaded = null; _heavySkipped = null;
+            _phases = Profile.Plan(); _phaseIdx = -1; _loaded = null; _heavySkipped = null;
             KeepAwake.On();
-            if (LoadMix.Load() == null && !GlLoad.UseFlat) _phases.Insert(0, new Phase { Name = TunePhase, Intensity = 1.0, Seconds = LoadTuner.Seconds });
             _btnProfile.Enabled = false; _btnStopProfile.Enabled = true; _btnPoints.Enabled = false; _btnApply.Enabled = false; _btnReset.Enabled = false; _lvPhases.Items.Clear();
             NextPhase();
         }
@@ -1227,7 +1224,6 @@ namespace GpuLab
                     if (!_load.OnNvidia) { string r = _load.Renderer; StopProfile("Stopped: the load ran on \"" + r + "\", not the NVIDIA GPU. Desktop: monitor on the NVIDIA card. Laptop: discrete GPU mode."); return; }
                 }
                 _load.Intensity = p.Intensity;
-                if (p.Name == TunePhase) _tuner = new LoadTuner(_load, _pauseC);
             }
         }
 
@@ -1268,7 +1264,7 @@ namespace GpuLab
                     if (err != null) { SkipHeavy(err); return; }
                     var share = new LoadFill();
                     _load = g; _heavyCuda = c;
-                    c.Duty = share.CheckDuty; g.Intensity = share.Donut;
+                    c.Duty = share.CheckDuty; g.Intensity = share.Film;
                     c.Start();
                     _phaseStart = Mono.Now;
                 });
@@ -1325,27 +1321,16 @@ namespace GpuLab
             if (p.Name == Profile.Heavy && HeavyTick(p, s)) return;
             int left = p.Seconds - (int)(Mono.Now - _phaseStart).TotalSeconds;
             int total = _phases.Skip(_phaseIdx + 1).Sum(x => x.Seconds) + Math.Max(0, left);
-            if (_tuner == null) { s.Phase = p.Name; p.Samples.Add(s); }
-            _lblProfile.Text = _tuner != null ? string.Format("Finding the heaviest load for this GPU (once) · {0} of {1} · {2}:{3:00} left", _tuner.Index, _tuner.Count, total / 60, total % 60)
-                : string.Format("{0} load · {1}:{2:00} left", p.Name, total / 60, total % 60);
+            s.Phase = p.Name; p.Samples.Add(s);
+            _lblProfile.Text = string.Format("{0} load · {1}:{2:00} left", p.Name, total / 60, total % 60);
             if (_load != null && _load.Error != null) { StopProfile("3D load failed: " + _load.Error); return; }
             if (_load != null && _load.Closed) { StopProfile("Stopped (load window closed)."); return; }
-            if (_tuner != null)
-            {
-                if (!_tuner.Step(s)) return;
-                LoadMix best = _tuner.Best;
-                if (best != null) best.Save();
-                _tuner = null;
-                _phases.RemoveAt(0); _phaseIdx = -1;     // not part of the profile: its phases start now
-                NextPhase();
-                return;
-            }
             if (left <= 0) NextPhase();
         }
 
         private void StopProfile(string why)
         {
-            int idx = _phaseIdx; _phaseIdx = -1; _tuner = null;
+            int idx = _phaseIdx; _phaseIdx = -1;
             KeepAwake.Off();
             if (_load != null) { var l = _load; _load = null; l.Close(); }
             CloseHeavy();
@@ -1381,7 +1366,6 @@ namespace GpuLab
                 int oldMv = _typicalMv, oldMhz = _typicalMhz; UsualLoad saved = new UsualLoad();
                 try { saved = UsualLoad.Parse(LabPaths.ReadLinesShared(ProfilePath)); } catch { }
                 TakeUsual(saved);
-                FlatLoadForm.ForgetPasses();
                 string msg = string.Format("Profile not saved: {0} ({1} MHz @ {2} mV, {3:F0} W), so that is not its real full-load clock.", problem, oldMhz, oldMv, full.MedW);
                 _lblProfile.Text = msg;
                 MessageBox.Show(this, msg + "\n\nOn a laptop: switch to discrete GPU / dGPU-only mode (MUX, in the maker's app or BIOS), plug in the charger, and close games, video and other GPU apps. Check that no frame-rate cap is set in the NVIDIA app or Control Panel. Then profile again.\n\nIf it still happens, please add the GPU info report to a GitHub issue.", "Profile");

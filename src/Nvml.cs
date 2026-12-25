@@ -200,6 +200,20 @@ namespace GpuLab
             return Ok && nvmlDeviceGetMemoryInfo(_dev, out m) == 0 ? m.Used / 1073741824.0 : 0;
         }
 
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetNumGpuCores(IntPtr dev, out uint cores);
+        /// <summary>CUDA cores; 0 = no reading (old driver).</summary>
+        public int Cores() { uint v; try { return Ok && nvmlDeviceGetNumGpuCores(_dev, out v) == 0 ? (int)v : 0; } catch (EntryPointNotFoundException) { return 0; } }
+
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetMemoryBusWidth(IntPtr dev, out uint bits);
+        /// <summary>Bus width in bits, size in GB, highest memory clock in MHz; 0 = no reading.</summary>
+        public void MemoryFacts(out int bits, out int gb, out int mhz)
+        {
+            bits = gb = mhz = 0; if (!Ok) return; uint v; MemInfo m;
+            if (nvmlDeviceGetMemoryInfo(_dev, out m) == 0) gb = (int)Math.Round(m.Total / 1073741824.0);
+            if (nvmlDeviceGetMaxClockInfo(_dev, 2, out v) == 0) mhz = Clock(v);
+            try { if (nvmlDeviceGetMemoryBusWidth(_dev, out v) == 0) bits = (int)v; } catch (EntryPointNotFoundException) { }
+        }
+
         private IntPtr _dev;
         public bool Ok { get; private set; }
         public string Name { get; private set; }

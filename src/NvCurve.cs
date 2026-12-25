@@ -36,7 +36,7 @@ namespace GpuLab
         private const uint ID_Initialize = 0x0150E828, ID_Enum = 0xE5AC921F,
             ID_VfInfo = 0x507B4B59, ID_VfGetControl = 0x23F1B133, ID_VfSetControl = 0x0733E009, ID_VfStatus = 0x21537AD4,
             ID_VoltStatus = 0x465F9BCF, ID_PerfDecrease = 0x7F7F4600, ID_ClkRanges = 0x64B43A6A,
-            ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B, ID_ThermalSensors = 0x65FE3AAD, ID_FullName = 0xCEEE8E9F;
+            ID_GetPstates20 = 0x6FF81213, ID_SetPstates20 = 0x0F4DAE6B, ID_ThermalSensors = 0x65FE3AAD, ID_FullName = 0xCEEE8E9F, ID_RamType = 0x57F7CAAC;
         // Private thermal sensor list: version, mask, 8 reserved ints, 32 temperatures in 1/256 °C (absent = 255 °C).
         private const int ThermSize = 168, ThermVer = 0x000200A8, ThermTemps = 40, MemSlot = 9, Rtx50MemSlot = 2;
         private static int _thermBits = -1;
@@ -87,6 +87,11 @@ namespace GpuLab
                 catch (Exception ex) { LastError = ex.Message; return false; }
             }
         }
+
+        /// <summary>The driver's own number for the kind of video memory, -1 = no answer (tests print it).</summary>
+        internal static int MemoryTypeNumber() { if (!Init()) return -1; lock (Gate) try { uint v; return Fn<D_UInt>(ID_RamType)(_gpu, out v) == 0 ? (int)v : -1; } catch { return -1; } }
+        /// <summary>"GDDR6" and so on, null = the driver does not say or says something new.</summary>
+        public static string MemoryType() { switch (MemoryTypeNumber()) { case 8: return "GDDR5"; case 10: return "GDDR5X"; case 14: return "GDDR6"; case 15: return "GDDR6X"; default: return null; } }
 
         private static IntPtr Alloc(int size, int ver)
         {

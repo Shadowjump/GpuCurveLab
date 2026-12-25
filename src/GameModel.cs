@@ -75,6 +75,38 @@ namespace GpuLab
             for (int i = 0; i < n; i++) { V3 e = u * Math.Cos(2 * Math.PI * i / n) + w * Math.Sin(2 * Math.PI * i / n); s[0, i] = p + e * r; s[1, i] = q + e * r2; a[n - 1 - i] = s[0, i]; b[i] = s[1, i]; }
             Sheet(s, m, true); Flat(m, a); Flat(m, b);
         }
+        /// <summary>A flat bar with round ends from (x0, y0) to (x1, y1); it can get narrower on the way.</summary>
+        private void Bar(double x0, double y0, double x1, double y1, double r0, double r1, double z0, double z1, Mat m)
+        {
+            const int K = 12; double a = Math.Atan2(y1 - y0, x1 - x0); var low = new V3[2 * K + 2]; var top = new V3[2 * K + 2]; var side = new V3[2, 2 * K + 2]; int n = 2 * K + 2;
+            for (int i = 0; i < n; i++) { bool far = i <= K; double q = a - Math.PI / 2 + Math.PI * (far ? i : i - 1) / K, r = far ? r1 : r0, x = (far ? x1 : x0) + r * Math.Cos(q), y = (far ? y1 : y0) + r * Math.Sin(q); top[i] = side[1, i] = new V3(x, y, z1); low[n - 1 - i] = side[0, i] = new V3(x, y, z0); }
+            Sheet(side, m, true); Flat(m, top); Flat(m, low);
+        }
+        /// <summary>A screw head with a cross in it.</summary>
+        private void Screw(double x, double y, double z, double r)
+        {
+            Rod(new V3(x, y, z), new V3(x, y, z + .05), r * 1.25, Mat.Alu, 28); Rod(new V3(x, y, z + .05), new V3(x, y, z + .16), r, Mat.Steel, 28, r * .8);
+            Box(x, y, z + .157, r * 1.05, r * .26, .02, Mat.Black); Box(x, y, z + .157, r * .26, r * 1.05, .02, Mat.Black);
+        }
+        /// <summary>What really holds a fan: its motor plate, an arm to each side under the blades, and there a tab that lies flat on the heatsink, two screws straight down into it.
+        /// dir = which way the arms go.</summary>
+        private void Mount(double x, double dir)
+        {
+            Rod(new V3(x, 0, 3.2), new V3(x, 0, 3.6), 1.25, Mat.Black, 48);
+            for (int s = 0; s < 2; s++)
+            {
+                double a = dir + s * Math.PI, u = Math.Cos(a), v = Math.Sin(a), R = FanR + 1.06, cx = x + R * u, cy = R * v, h = .92;
+                Bar(x + .9 * u, .9 * v, cx, cy, .62, .40, 3.22, 3.42, Mat.Black);                                     // arm, wide at the motor, under the ring
+                Bar(cx + h * v, cy - h * u, cx - h * v, cy + h * u, .40, .40, 3.12, 3.24, Mat.Alu);                   // the strip on the fins that takes the screws
+                Bar(cx + h * v, cy - h * u, cx - h * v, cy + h * u, .33, .33, 3.24, 3.46, Mat.Black);                 // the tab
+                for (int e = -1; e <= 1; e += 2) Screw(cx - e * h * v, cy + e * h * u, 3.46, .19);
+            }
+            for (int w = -1; w <= 1; w++)                                       // the fan's wires, laid along the arm and down between the fins
+            {
+                double u = Math.Cos(dir), v = Math.Sin(dir), o = w * .13; Func<double, double, V3> P = (r, z) => new V3(x + r * u - o * v, r * v + o * u, z);
+                Pipe(new List<V3> { P(1.1, 3.47), P(2, 3.47), P(3, 3.47), P(4, 3.47), P(FanR + .3, 3.46) }, .055, w == 0 ? Mat.Copper : Mat.Shroud, 10, new V3(-v, u, 0));
+            }
+        }
         public void Pipe(IList<V3> c, double r, Mat m, int n, V3 side)
         {
             var s = new V3[c.Count, n];
@@ -90,8 +122,10 @@ namespace GpuLab
         public static readonly double[] Fans = { -9.6, 0, 9.6 };
         public const double FanR = 4.35;
 
-        /// <summary>Where the memory chips sit around the GPU: x, y, and 1 = turned a quarter. GameBoard prints their names at the same places.</summary>
-        public static readonly double[,] Memory = { { -4.1, 1.75, 1 }, { -4.1, 0, 1 }, { -4.1, -1.75, 1 }, { 4.1, 1.75, 1 }, { 4.1, 0, 1 }, { 4.1, -1.75, 1 }, { -1.75, 4.1, 0 }, { 0, 4.1, 0 }, { 1.75, 4.1, 0 }, { -1.75, -4.1, 0 }, { 0, -4.1, 0 }, { 1.75, -4.1, 0 } };
+        /// <summary>The GPU this card copies (GameScene sets it before it builds anything).</summary>
+        public static GameCard Card = new GameCard();
+        /// <summary>Where its memory chips sit. GameBoard prints their names at the same places.</summary>
+        public static double[,] Memory { get { return GameCard.Places(Card.Chips); } }
         private static readonly double[] Plugs = { 8.2, 10.6 };
 
         /// <summary>One 8-pin power connector: a black block with eight square holes in its outer face, a gold pin deep in each, and the clip on top.</summary>
@@ -123,9 +157,10 @@ namespace GpuLab
             p.Box(0, 0, .14, 5, 5, .12, Mat.Chip); for (int s = -1; s <= 1; s += 2) { p.Box(s * 2.36, 0, .23, .28, 5, .1, Mat.Steel); p.Box(0, s * 2.36, .23, 4.44, .28, .1, Mat.Steel); }
             p.Box(0, 0, .28, 2.9, 2.5, .16, Mat.Steel);                         // the GPU itself: a bare mirror in its frame
             var taken = new List<RectangleF> { new RectangleF(-2.7f, -2.7f, 5.4f, 5.4f), new RectangleF(-11.2f, -4.7f, 4.4f, 9), new RectangleF(5.9f, -4.7f, 4.4f, 9), new RectangleF(7, 4.4f, 4.8f, 1.8f) };
-            for (int i = 0; i < Memory.GetLength(0); i++)
+            double[,] ram = Memory;
+            for (int i = 0; i < ram.GetLength(0); i++)
             {
-                bool turn = Memory[i, 2] > 0; double x = Memory[i, 0], y = Memory[i, 1], l = turn ? 1.2 : 1.4, w = turn ? 1.4 : 1.2; taken.Add(new RectangleF((float)(x - l / 2 - .1), (float)(y - w / 2 - .1), (float)l + .2f, (float)w + .2f));
+                bool turn = ram[i, 2] > 0; double x = ram[i, 0], y = ram[i, 1], l = turn ? 1.2 : 1.4, w = turn ? 1.4 : 1.2; taken.Add(new RectangleF((float)(x - l / 2 - .1), (float)(y - w / 2 - .1), (float)l + .2f, (float)w + .2f));
                 p.Box(x, y, .11, l - .08, w - .08, .06, Mat.Pcb); p.Box(x, y, .2, l, w, .13, Mat.Chip, .97, .97);
             }
             foreach (double x in Plugs) p.Plug(x);
@@ -163,7 +198,7 @@ namespace GpuLab
                 for (int i = 0; i <= 16; i++) { double q = Math.PI * i / 16; c.Add(new V3(e + .55 * Math.Sin(q), y, 2 + .6 * Math.Cos(q))); }
                 c.Add(new V3(14, y, 1.4)); c.Add(new V3(10, y, 1.3)); c.Add(new V3(6, y * .8, 1)); c.Add(new V3(2.8, y * .6, .8)); p.Pipe(c, .27, Mat.Copper, 24, new V3(0, 1, 0));
             }
-            foreach (double x in Fans)                                          // rings, light, struts, hub
+            foreach (double x in Fans)                                          // rings, light, what holds the fan
             {
                 const int N = 160; double[] rr = { FanR + .12, FanR + .12, FanR + .28, FanR + .5, FanR + .5 }, zz = { 3.45, 4.55, 4.72, 4.72, 3.45 };
                 for (int e = 0; e < 4; e++)
@@ -173,13 +208,13 @@ namespace GpuLab
                 }
                 var c = new List<V3>(); for (int q = 0; q <= N; q++) c.Add(new V3(x + (FanR + .39) * Math.Cos(2 * Math.PI * q / N), (FanR + .39) * Math.Sin(2 * Math.PI * q / N), 4.74));
                 p.Pipe(c, .05, Mat.Led, 10, new V3(0, 0, 1));
-                for (int q = 0; q < 4; q++) { double a = Math.PI / 4 + q * Math.PI / 2, u = Math.Cos(a), v = Math.Sin(a); p.Rod(new V3(x + .9 * u, .9 * v, 3.4), new V3(x + FanR * 1.04 * u, FanR * 1.04 * v, 3.4), .1, Mat.Black); }
-                p.Rod(new V3(x, 0, 3.25), new V3(x, 0, 3.65), 1.05, Mat.Black, 48);
+                p.Mount(x, Math.PI / 4);
             }
             for (int s = -1; s <= 1; s += 2)                                    // side rails, corner blocks, light strips
             {
                 p.Box(0, s * 5.55, 3.95, 30.4, 1.1, 1.3, Mat.Shroud, .99, .55); p.Box(0, s * 5.98, 3.2, 30, .16, .1, Mat.Led);
-                foreach (double x in new[] { -14.6, -4.8, 4.8, 14.6 }) { p.Box(x, s * 4.5, 4.05, 1.6, 1.9, 1.15, Mat.Plate, .6, .8); p.Rod(new V3(x, s * 5.3, 4.5), new V3(x, s * 5.3, 4.72), .16, Mat.Steel, 24); }
+                foreach (double x in new[] { -14.9, 14.9 }) { p.Box(x, s * 4.6, 3.85, .9, 1.3, 1.4, Mat.Plate); p.Screw(x, s * 4.6, 4.55, .16); }
+                foreach (double x in new[] { -4.8, 4.8 }) { p.Box(x, s * 4.75, 3.3, .62, 1.3, .2, Mat.Plate); p.Screw(x, s * 4.42, 3.4, .16); }   // the rail's feet, flat on the fins too
                 p.Box(0, s * 6.13, 3.9, 7, .12, .8, Mat.Lit);
                 for (int i = 0; i < 60; i++) if (Math.Abs(-14 + i * .475) > 3.8) p.Box(-14 + i * .475, s * 6.06, 3.9, .2, .12, .8, Mat.Black);
             }
@@ -259,17 +294,18 @@ namespace GpuLab
                 // names of the chips: they stand on the board, so what is printed here shows on their tops (the shader's Chip surface)
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias; Func<double, float> X = x => (float)((x / 30.4 + .5) * W), Y = y => (float)(H - (y + 7) / 13.4 * H);
                 g.FillRectangle(Brushes.Black, X(-2.5), Y(2.5), X(2.5) - X(-2.5), Y(-2.5) - Y(2.5));
-                for (int i = 0; i < MeshBuilder.Memory.GetLength(0); i++)
+                double[,] ram = MeshBuilder.Memory; GameCard card = MeshBuilder.Card; string size = card.ChipGbit + "Gb" + (card.Gbps > 0 ? "  " + card.Gbps + " Gbps" : "");
+                for (int i = 0; i < ram.GetLength(0); i++)
                 {
-                    g.ResetTransform(); g.TranslateTransform(X(MeshBuilder.Memory[i, 0]), Y(MeshBuilder.Memory[i, 1])); if (MeshBuilder.Memory[i, 2] > 0) g.RotateTransform(90);
-                    g.FillRectangle(Brushes.Black, -98, -84, 196, 168); g.DrawString("GDDR7", f, b, -80, -58); g.DrawString("16Gb  28 Gbps", f2, b, -78, -14); g.DrawString("CL" + (2600 + i * 7) + " KR", f2, b, -78, 14); g.FillEllipse(b, 58, 46, 14, 14);
+                    g.ResetTransform(); g.TranslateTransform(X(ram[i, 0]), Y(ram[i, 1])); if (ram[i, 2] > 0) g.RotateTransform(90);
+                    g.FillRectangle(Brushes.Black, -98, -84, 196, 168); g.DrawString(card.Memory, f, b, -80, -58); g.DrawString(size, f2, b, -78, -14); g.DrawString("CL" + (2600 + i * 7) + " KR", f2, b, -78, 14); g.FillEllipse(b, 58, 46, 14, 14);
                 }
             }
             bmp.RotateFlip(RotateFlipType.RotateNoneFlipY); return bmp;
         }
     }
 
-    /// <summary>The prints on the fan hubs and the side: red = silver paint, blue = lit. Name strip on top, hub bottom left.</summary>
+    /// <summary>The prints on the fan hubs and the side: red = silver paint, blue = lit. The lab's name on top (lit side), the GPU's model under it (PCI-E side), hub bottom left.</summary>
     internal static class GameDecal
     {
         public static Bitmap Draw()
@@ -278,7 +314,7 @@ namespace GpuLab
             using (Graphics g = Graphics.FromImage(bmp)) using (var mid = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias; g.Clear(Color.Black);
-                using (var f = new Font("Segoe UI", 150, FontStyle.Bold, GraphicsUnit.Pixel)) using (var b = new SolidBrush(lit)) g.DrawString("G P U   C U R V E   L A B", f, b, new RectangleF(0, 0, 2048, 256), mid);
+                using (var f = new Font("Segoe UI", 150, FontStyle.Bold, GraphicsUnit.Pixel)) using (var b = new SolidBrush(lit)) { g.DrawString("G P U   C U R V E   L A B", f, b, new RectangleF(0, 0, 2048, 256), mid); g.DrawString(string.Join(" ", MeshBuilder.Card.Model.ToCharArray()), f, b, new RectangleF(0, 256, 2048, 256), mid); }
                 using (var a = new Pen(paint, 10)) using (var c = new Pen(lit, 26) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) using (var t = new Pen(paint, 5))
                 {
                     g.DrawEllipse(a, 60, 1084, 904, 904); g.DrawEllipse(t, 100, 1124, 824, 824);

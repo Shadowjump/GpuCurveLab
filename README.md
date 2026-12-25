@@ -71,7 +71,7 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
    power and temperature your GPU really settles at, and what holds it back (power limit, temperature, voltage).
    Everything after is planned around these measured numbers, not guesses.
 2. **Auto-tuner.** For every voltage from 200 mV below your full-load voltage up to it (or the range you set), it raises the clock one step
-   at a time and runs a CUDA load whose results are checked bit for bit, plus a 3D load. One wrong bit is a failure,
+   at a time and runs a CUDA load whose results are checked bit for bit, plus the 3D scene of the load test, so the GPU works as in a game. One wrong bit or one wrong pixel is a failure,
    so it catches instability before it turns into a game crash. The load is turned up at every step until just before
    the power limit, the temperature or the clock gives way, so a voltage is proven at the current a heavy game draws there. The best clock at each voltage is then confirmed
    with a 2-minute run, plus 40 seconds in which the load climbs to its heaviest and the GPU slides down that curve as in a heavy game.
@@ -164,8 +164,8 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 ## Data and privacy
 
 Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `mem-journal.txt`, `gpu-curve.txt`,
-`power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `load-mix.txt`,
-`flat-load.txt` (laptops), `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`,
+`power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`,
+`profile.prev.txt` (the profile before the last one), `reapply-seen.txt`,
 `gpu-live.txt` (what the lab last set on the GPU, to notice changes from outside), `overlay.txt` (the game overlay's settings),
 `load-test.txt` (results of the load test).
 Nothing about you or your GPU is sent anywhere. The lab goes online for two things only. The update check: at start the lab asks

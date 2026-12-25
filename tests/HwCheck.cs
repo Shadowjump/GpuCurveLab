@@ -1,5 +1,5 @@
 // Stock-only hardware check of the CudaLoad / VramTest / load-pause changes (2026-12-16). Never touches the curve or
-// offsets; flat-load.txt (the flat load's tuned passes) is saved first and put back. Compile with src, /main:GpuLab.HwCheck.
+// offsets. Compile with src, /main:GpuLab.HwCheck.
 using System;
 using System.Reflection;
 using System.Threading;
@@ -60,32 +60,13 @@ namespace GpuLab
             object[] pa = { IntPtr.Zero }; ext("cuCtxPopCurrent").Invoke(null, pa);
             v.Dispose();
 
-            // --- 3D load: intensity 0 must stop drawing; full -> 0 -> full must not upset the flat load's tuned passes
-            string pf = System.IO.Path.Combine(LabPaths.Dir, "flat-load.txt");
-            byte[] saved = System.IO.File.Exists(pf) ? System.IO.File.ReadAllBytes(pf) : null;
-            try
+            // --- 3D load: intensity 0 must stop drawing, and it must come back; every kind of load must draw
             {
-                var gl = new GlLoad("HwCheck"); gl.Intensity = 1.0; Thread.Sleep(5000);
-                var form = typeof(GlLoad).GetProperty("Lf", P).GetValue(gl, null);
-                PropertyInfo pp = form.GetType().GetProperty("Passes");
-                Func<string> tuned = () => pp == null ? "n/a" : pp.GetValue(form, null).ToString();
-                long f0 = gl.Frames; double w1 = nv.Read().PowerW; string p0 = tuned();
-                gl.Intensity = 0; Thread.Sleep(1500); long f1 = gl.Frames; Thread.Sleep(5000); long f2 = gl.Frames; double w0 = nv.Read().PowerW;
-                Console.WriteLine(string.Format("3D ({0}): frames full {1}, frames during 5 s at 0: {2}; {3:F0} W full -> {4:F0} W paused; err {5}",
-                    GlLoad.UseFlat ? "flat" : "donut", f0, f2 - f1, w1, w0, gl.Error));
-                if (f2 != f1) fails++;
-                gl.Intensity = 1.0; Thread.Sleep(5000); long f3 = gl.Frames; double w2 = nv.Read().PowerW;
-                Console.WriteLine(string.Format("back to full: frames moving {0}, {1:F0} W, passes {2} -> {3}", f3 > f2, w2, p0, tuned()));
-                if (f3 <= f2) fails++;
-                gl.Intensity = 0.35; Thread.Sleep(2000); long f4 = gl.Frames;
-                Console.WriteLine("0.35: frames moving " + (f4 > f3));
-                if (f4 <= f3) fails++;
-                gl.Close();
-            }
-            finally
-            {
-                if (saved != null) System.IO.File.WriteAllBytes(pf, saved);
-                else if (System.IO.File.Exists(pf)) System.IO.File.Delete(pf);
+                var gl = new GlLoad("HwCheck", true); if (gl.Error != null || gl.Fallback) { Console.WriteLine("BAD: the film did not start: " + gl.Error + GlLoad.SceneError); fails++; }
+                Func<string, bool> moves = n => { Thread.Sleep(500); long f = gl.Frames; Thread.Sleep(4000); bool ok = gl.Frames > f; Console.WriteLine(string.Format("{0}: {1:F0} frames a second, {2:F0} W {3}", n, (gl.Frames - f) / 4.0, nv.Read().PowerW, gl.Error)); return ok; };
+                gl.Intensity = 1; if (!moves("film")) fails++; gl.Extra = 1; if (!moves("film + extra")) fails++; gl.Light = true; if (!moves("light")) fails++; gl.Light = false; gl.Extra = 0;
+                gl.Intensity = 0; Thread.Sleep(1500); if (moves("paused (must be 0)")) fails++; gl.Intensity = 0.15; if (!moves("0.15")) fails++; gl.Intensity = 1; if (!moves("back to full")) fails++;
+                gl.Close(); if (!gl.Closed || gl.ClosedByUser) { Console.WriteLine("BAD: close"); fails++; }
             }
             Console.WriteLine(fails == 0 ? "ALL OK" : fails + " FAILED");
             return fails;

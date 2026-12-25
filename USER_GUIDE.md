@@ -95,8 +95,11 @@ or older has no heavy row. If the heavy load can't start, the profile is saved w
 The profile measures the stock GPU. If a curve is applied it asks first and resets it: apply a curve again afterwards. A
 memory overclock is only taken off while the profile runs and goes back when it ends or is stopped.
 
-**Busy** is how much of the time the GPU was working. The full step has to keep it busy: on laptops the load raises
-its own work per frame until the GPU is at least 95 % busy. If the full step still ends with the GPU half idle (under
+**Desktop cards: profile again after 0.3.15.** Until then the full step used a load heavier than any game: an RTX 5070 ran 2557 MHz at
+935 mV under it, but 2856 MHz at 1045 mV in a real game. The new 3D scene draws about what that game draws, so the scan now covers the
+voltages your games use.
+
+**Busy** is how much of the time the GPU was working. The full step has to keep it busy. If the full step still ends with the GPU half idle (under
 90 % busy, or far below its own curve, with no power or heat limit), the profile is **not saved**, because that clock
 is not your real one. Then switch the laptop to discrete GPU / dGPU-only mode, plug in the charger, remove any
 frame-rate cap and profile again.
@@ -285,7 +288,11 @@ in the top left or top right corner of the game, only while the game is in front
 
 ## 4. During a scan
 
-- A window with a moving pattern opens: that's the test load. **Closing it stops the scan.**
+- A window with a 3D graphics card opens: that's the test load, the same scene as in the load test. **Closing it stops the scan.**
+  It shares the GPU with the error check, so it can get choppy: that's a full GPU, not a fault.
+- **Two checks run at once.** The error check compares calculations bit for bit all the time. Every two seconds the scene also draws
+  one fixed picture out of sight, and it must match the one drawn on the stock curve to the pixel. That tests the graphics parts of the
+  GPU, which calculations never touch. The log then says "wrong pixels in the 3D scene".
 - Fans get loud. That's expected.
 - **The load adjusts itself.** At each step the 3D load is turned up as long as the GPU still runs the clock under test, and
   turned down when the power limit, the temperature or the clock says stop. So every voltage is tested about as hard as it can
@@ -295,7 +302,7 @@ in the top left or top right corner of the game, only while the game is in front
   said *power-limited* and max OC could end up under your usual clock. In 0.3.11.1 to 0.3.12.2, one wrong result could also make
   every later step fail within a second, so the scan ended early with low clocks. If yours did either, press *Start over* too.
 - **Near the power limit the load gets lighter, not the clock lower.** When even the error check alone is too much for the clock
-  under test, a lighter, game-like picture replaces part of it (the check never stops). Up to 0.3.13.1 the scan could not go
+  under test, a lighter load replaces part of it (the check never stops). Up to 0.3.13.1 the scan could not go
   under the check alone, and it kept going back to a load it had just found too heavy: a 140 W RTX 5070 Ti laptop stopped at
   2550 MHz and light games were then held under their stock clock. If most of your rows say *power-limited*, press *Start over*.
 - **Every confirm run ends with 40 seconds of the heaviest load.** The GPU drops to lower clocks and voltages by itself there, as

@@ -1,15 +1,14 @@
 // Runs the loads and prints watts, so the load's strength is measured, not guessed. Never touches the curve.
-// LoadWatt tune 0   (runs the auto-tune, saves nothing)
-// LW_DUTY=0.5 sets the CUDA share in "both"; LW_INT the 3D intensity; LW_DONUT=1 the donut on a laptop too;
+// LW_DUTY=0.5 sets the CUDA share in "both"; LW_INT the 3D intensity; LW_DONUT=1 the heavy film on a laptop too;
 // LW_LOCK=2000 caps the clock (needs Administrator; unlocked at the end). The curve itself is never touched.
 // LoadWatt fill seconds   (the scan's test load with its LoadFill controller; use with LW_LOCK as the clock under test)
 // LW_START=1 begins at that heavy share, as after an easier step; LW_LOCK - 30 is then the clock it has to reach
 // LoadWatt sweep seconds mv:mhz mv:mhz ...   (the scan's load on a flat curve per point, built as Apply builds it; WRITES THE CURVE,
 // stock again at the end. Admin. A wrong result ends that point.)
 // LoadWatt rescan 0 folder   (the real scan engine on folder\scan-journal.txt instead of the lab's own; the lab's profile and range. Admin.)
-// LoadWatt curves seconds 0:0 mv:mhz ...   (each curve as Apply writes it, 0:0 = stock, under three fixed loads: light shader, check alone, donut;
+// LoadWatt curves seconds 0:0 mv:mhz ...   (each curve as Apply writes it, 0:0 = stock, under three fixed loads: light load, check alone, heaviest;
 // LW_SOAK=1: instead the loads change every 3-9 s, with idle moments, for the whole time. WRITES THE CURVE, stock at the end. Admin.)
-// LoadWatt gl|cuda|both seconds [shells tex math texsize] [shot.png]
+// LoadWatt gl|cuda|both seconds [shot.png]
 using System;
 using System.Drawing;
 using System.Threading;
@@ -21,23 +20,11 @@ namespace GpuLab
         private static int Main(string[] a)
         {
             string mode = a[0]; int secs = int.Parse(a[1]);
-            if (a.Length > 5 && mode != "sweep" && mode != "curves") { GlLoadForm.Shells = int.Parse(a[2]); GlLoadForm.FixedMix = new LoadMix { Tex = int.Parse(a[3]), Math = int.Parse(a[4]) }; GlLoadForm.TexSize = int.Parse(a[5]); }
             var nv = new Nvml(); CudaWorker c = null; GlLoad g = null;
             if (Environment.GetEnvironmentVariable("LW_DONUT") == "1") typeof(GlLoad).GetField("_flat", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).SetValue(null, 0);
             string lockErr; string lk = Environment.GetEnvironmentVariable("LW_LOCK");
             if (lk != null && !Nvml.LockMaxClock(int.Parse(lk), out lockErr)) { Console.WriteLine("lock: " + lockErr); return 1; }
             try {
-            if (mode == "tune" && GlLoad.UseFlat) { Console.WriteLine("tune: this is a laptop GPU, the flat load has no mixes to tune"); return 1; }
-            if (a.Length > 5 && mode != "sweep" && mode != "curves" && GlLoad.UseFlat) Console.WriteLine("note: laptop GPU, the flat load ignores the mix arguments");
-            if (mode == "tune")
-            {
-                g = new GlLoad("LoadWatt"); g.Intensity = 1;
-                var t = new LoadTuner(g, nv.PauseAtC());
-                while (!g.Closed && g.Error == null) { Thread.Sleep(1000); if (t.Step(nv.Read())) break; }
-                LoadMix m = t.Best;
-                Console.WriteLine(t.Log + "\nbest: " + (m == null ? "none" : m.Tex + "/" + m.Math + " " + m.Watts.ToString("F0") + " W") + " " + g.Error);
-                g.Close(); return 0;
-            }
             if (mode == "fill") return Fill(nv, secs);
             if (mode == "sweep") return Sweep(nv, secs, a);
             if (mode == "curves") return Curves(nv, secs, a);
@@ -55,8 +42,8 @@ namespace GpuLab
                 if ((DateTime.Now - t0).TotalSeconds < 5) { if (g != null) f0 = g.Frames; continue; }
                 w += s.PowerW; maxW = Math.Max(maxW, s.PowerW); load += s.LoadPct; n++; temp = s.TempC; mhz = s.CoreMhz; mv = s.VoltageMv; why = Nvml.ReasonText(s.Reasons);
             }
-            if (a.Length > 6)
-                using (var b = new Bitmap(1300, 770)) { using (var gr = Graphics.FromImage(b)) gr.CopyFromScreen(System.Windows.Forms.Screen.PrimaryScreen.WorkingArea.Location, Point.Empty, b.Size); b.Save(a[6]); }
+            if (a.Length > 2)
+                using (var b = new Bitmap(1300, 770)) { using (var gr = Graphics.FromImage(b)) gr.CopyFromScreen(System.Windows.Forms.Screen.PrimaryScreen.WorkingArea.Location, Point.Empty, b.Size); b.Save(a[2]); }
             Console.WriteLine("{0}: avg {1:F0} W max {2:F0} W load {3:F0}% {4} MHz {9} mV {5} C fps {6:F0} mismatches {7} [{8}]", string.Join(" ", a), w / Math.Max(1, n), maxW, load / Math.Max(1, n), mhz, temp,
                 g == null ? 0 : (g.Frames - f0) / Math.Max(1.0, secs - 5), c == null ? 0 : c.Mismatches, why, mv);
             if (g != null) g.Close(); if (c != null) c.Dispose();
@@ -88,8 +75,8 @@ namespace GpuLab
                 if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; }
                 g = new GlLoad("LoadWatt curves", true); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; }
                 // name, light shader, 3D share, check share
-                var loads = new[] { new object[] { "light shader", true, 1.0, 0.2 }, new object[] { "check alone", false, 0.05, 1.0 }, new object[] { "donut", false, 1.0, 0.2 }, new object[] { "idle", true, 0.05, 0.05 }, new object[] { "half", true, 0.4, 0.2 } };
-                Action<int> set = i => { g.Light = (bool)loads[i][1]; g.Intensity = (double)loads[i][2]; c.Duty = (double)loads[i][3]; };
+                var loads = new[] { new object[] { "light load", true, 1.0, 0.2 }, new object[] { "check alone", false, 0.05, 1.0 }, new object[] { "heaviest", false, 1.0, 0.2 }, new object[] { "idle", true, 0.05, 0.05 }, new object[] { "half", true, 0.4, 0.2 } };
+                Action<int> set = i => { g.Light = (bool)loads[i][1]; g.Extra = i == 2 ? 1 : 0; g.Intensity = (double)loads[i][2]; c.Duty = (double)loads[i][3]; };
                 set(1); c.Start(); Thread.Sleep(20000);
                 for (int k = 2; k < a.Length; k++)
                 {
@@ -130,7 +117,7 @@ namespace GpuLab
                 if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; }
                 g = new GlLoad("LoadWatt sweep", true); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; }
                 var fill = new LoadFill(); int pause = nv.PauseAtC();
-                Action set = delegate { c.Duty = fill.CheckDuty; g.Light = fill.Light; g.Intensity = fill.Draw; };
+                Action set = delegate { c.Duty = fill.CheckDuty; g.Light = fill.Light; g.Extra = fill.Extra; g.Intensity = fill.Draw; };
                 set(); c.Start(); Thread.Sleep(25000);   // out of the driver's low start-up clock
                 for (int k = 2; k < a.Length; k++)
                 {
@@ -169,13 +156,13 @@ namespace GpuLab
             finally { NvCurve.ResetToStock(); Nvml.UnlockClocks(); if (g != null) g.Close(); c.Dispose(); }
         }
 
-        /// <summary>The scan's load: heavy donut at the LoadFill share, the CUDA check filling the rest (as ScanEngine.SetLoad).</summary>
+        /// <summary>The scan's load: the film at the LoadFill share, the CUDA check filling the rest (as ScanEngine.SetLoad).</summary>
         private static int Fill(Nvml nv, int secs)
         {
             var c = new CudaWorker(); if (!c.Open() || !c.Prepare()) { Console.WriteLine("cuda: " + (c.Error ?? c.LastCudaError)); return 1; }
             var g = new GlLoad("LoadWatt fill", true); if (g.Error != null) { Console.WriteLine("gl: " + g.Error); return 1; }
             var fill = new LoadFill(); int pause = nv.PauseAtC();
-            Action set = delegate { c.Duty = fill.CheckDuty; g.Light = fill.Light; g.Intensity = fill.Draw; };
+            Action set = delegate { c.Duty = fill.CheckDuty; g.Light = fill.Light; g.Extra = fill.Extra; g.Intensity = fill.Draw; };
             c.Start(); string ls = Environment.GetEnvironmentVariable("LW_START"), lk = Environment.GetEnvironmentVariable("LW_LOCK");
             if (ls != null) typeof(LoadFill).GetProperty("Fill").SetValue(fill, double.Parse(ls, System.Globalization.CultureInfo.InvariantCulture), null);
             fill.NewStep(ls != null && lk != null ? int.Parse(lk) - 30 : 0); set();

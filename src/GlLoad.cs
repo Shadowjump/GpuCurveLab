@@ -7,23 +7,29 @@ using System.Windows.Forms;
 
 namespace GpuLab
 {
-    /// <summary>
-    /// Game-like 3D load: an OpenGL window drawing a furry donut (many blended fur shells), no vsync.
-    /// In Discrete / MUX mode it runs on the NVIDIA GPU. Intensity 0..1 = fraction of each frame window spent drawing
-    /// (lower = like a lighter game / frame cap). Renders from Application.Idle of whatever thread owns the window:
-    /// always create it through GlLoad, which gives it a thread of its own.
-    /// </summary>
-    /// <summary>What GlLoad needs from a load window (the donut, or the flat load on laptops).</summary>
+    /// <summary>What GlLoad needs from a load window.</summary>
     internal interface ILoadForm
     {
         string Error { get; }
         string Renderer { get; }
         long Frames { get; }
         double Intensity { get; set; }
-        LoadMix NewMix { set; }
+        /// <summary>The light load (LoadFill under 0, the profile on laptops): little power per MHz.</summary>
         bool Light { set; }
+        /// <summary>0..1: heavier than a game.</summary>
+        double Extra { set; }
+        /// <summary>Pictures compared with the one drawn at the start (GameScene.CheckPicture), and how many had wrong pixels.</summary>
+        long Pictures { get; }
+        long WrongPictures { get; }
+        /// <summary>Compare one now instead of at the next turn.</summary>
+        void CheckNow();
     }
 
+    /// <summary>
+    /// The scan's load up to 0.3.15: a furry donut (many blended fur shells), no vsync. Only used where the 3D film (SceneLoadForm) can't start.
+    /// Intensity 0..1 = fraction of each frame window spent drawing (lower = like a lighter game / frame cap). Renders from Application.Idle of
+    /// whatever thread owns the window: always create it through GlLoad, which gives it a thread of its own.
+    /// </summary>
     internal sealed class GlLoadForm : Form, ILoadForm
     {
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
@@ -84,17 +90,32 @@ namespace GpuLab
         [DllImport("opengl32.dll")] private static extern void glNormal3f(float x, float y, float z);
         [DllImport("opengl32.dll")] private static extern void glVertex3f(float x, float y, float z);
 
-        // The work per pixel comes from LoadMix (measured per GPU by LoadTuner).
-        internal static LoadMix FixedMix = null;     // tests only: overrides the saved mix
-        private volatile LoadMix _newMix;
-        /// <summary>Another thread asks for a different mix: the render thread switches before its next frame.</summary>
-        public LoadMix NewMix { set { _newMix = value; } }
-        /// <summary>Draw the flat load's shader instead of the donut (LoadFill under 0): far less power per MHz.</summary>
+        public long Pictures { get { return 0; } }
+        public long WrongPictures { get { return 0; } }
+        public void CheckNow() { }
+        public double Extra { set { } }   // the donut is heavier than a game by itself
+        /// <summary>Draw the flat pattern instead of the donut (LoadFill under 0): far less power per MHz.</summary>
         public bool Light { set { _light = value; } }
         private volatile bool _light;
         private bool _lightOn; private int _lightPasses = 1, _lightT, _lightIters; private uint _lightProg;
         internal static int Shells = 40, TexSize = 1024;
         private const double FrameMs = 16;    // one screen update ~16 ms on any GPU: the donut is redrawn as often as that takes
+
+        /// <summary>The flat pattern: hundreds of rounds of slow math per pixel, little power per MHz.</summary>
+        internal const string LightFrag = @"#version 120
+uniform float t;
+uniform float iters;
+void main() {
+  vec2 uv = gl_FragCoord.xy * 0.003;
+  vec3 c = vec3(0.0);
+  vec2 z = uv;
+  for (float i = 0.0; i < 400.0; i += 1.0) {
+    if (i >= iters) break;
+    z = vec2(z.x*z.x - z.y*z.y, 2.0*z.x*z.y) * 0.5 + vec2(sin(t + i*0.01), cos(t*0.7 + uv.x));
+    c += abs(vec3(sin(z.x*3.0), cos(z.y*2.0), sin(z.x*z.y))) * 0.003;
+  }
+  gl_FragColor = vec4(fract(c), 1.0);
+}";
 
         private const string Vert = @"#version 120
 uniform float t; uniform float h;
@@ -186,7 +207,7 @@ void main() {
                 Renderer = Marshal.PtrToStringAnsi(glGetString(0x1F01));
                 try { Proc<D_Swap>("wglSwapIntervalEXT")(0); } catch { }
 
-                BuildProgram(FixedMix ?? LoadMix.Load() ?? LoadMix.Default);
+                BuildProgram();
                 MakeFur(); MakeDonut();
                 timeBeginPeriod(1); _timerRes = true;
                 Application.Idle += OnIdle;
@@ -194,10 +215,10 @@ void main() {
             catch (Exception ex) { Error = ex.Message; }
         }
 
-        private void BuildProgram(LoadMix m)
+        private void BuildProgram()
         {
             uint vs = Compile(0x8B31, Vert);
-            uint fs = Compile(0x8B30, Frag.Replace("TEXN", m.Tex.ToString()).Replace("MATHN", m.Math.ToString()));
+            uint fs = Compile(0x8B30, Frag.Replace("TEXN", "2").Replace("MATHN", "32"));
             uint prog = Proc<D_R>("glCreateProgram")();
             Proc<D_UU>("glAttachShader")(prog, vs); Proc<D_UU>("glAttachShader")(prog, fs);
             Proc<D_U>("glLinkProgram")(prog);
@@ -281,12 +302,6 @@ void main() {
         private void DrawFrame()
         {
             if (_rc == IntPtr.Zero) return;
-            LoadMix mix = _newMix;
-            if (mix != null)
-            {
-                _newMix = null;
-                try { BuildProgram(mix); _lightOn = false; } catch (Exception ex) { Error = ex.Message; }   // the donut's program is the current one now
-            }
             glViewport(0, 0, ClientSize.Width, ClientSize.Height);
             if (_light) { DrawLight(); return; }
             if (_lightOn) { _lightOn = false; Proc<D_U>("glUseProgram")(_prog); glEnable(0x0B71); glEnable(0x0BE2); }
@@ -317,7 +332,7 @@ void main() {
             {
                 if (_lightProg == 0)
                 {
-                    uint fs = Compile(0x8B30, FlatLoadForm.Frag), prog = Proc<D_R>("glCreateProgram")();
+                    uint fs = Compile(0x8B30, LightFrag), prog = Proc<D_R>("glCreateProgram")();
                     Proc<D_UU>("glAttachShader")(prog, fs); Proc<D_U>("glLinkProgram")(prog);
                     int linked; Proc<D_GetIv>("glGetProgramiv")(prog, 0x8B82, out linked);
                     if (linked == 0) { Error = "the light shader did not link"; return; }
@@ -363,17 +378,19 @@ void main() {
         private volatile bool _closed, _closing;
         private volatile string _startError;
 
-        /// <summary>heavy: the donut even on a laptop (the scan's test load, run at a LoadFill share), else the profile's
-        /// load (flat on laptops, see UseFlat).</summary>
+        /// <summary>heavy: the scan's test load (the film even on a laptop, run at a LoadFill share), else the profile's
+        /// load (the light one on laptops, see UseFlat).</summary>
         public GlLoad(string title, bool heavy = false)
         {
             _thread = new System.Threading.Thread(delegate()
             {
                 try
                 {
-                    Form f = UseFlat && !heavy ? (Form)new FlatLoadForm() : new GlLoadForm();
+                    Form f = new SceneLoadForm(); IntPtr start = f.Handle; string no = ((ILoadForm)f).Error;   // asking for the handle starts it, still unseen
+                    SceneError = no; if (no != null) { f.Dispose(); f = new GlLoadForm(); }
+                    ((ILoadForm)f).Light = UseFlat && !heavy; ((ILoadForm)f).Extra = heavy ? 0 : SceneLoadForm.AsGame;
                     f.Text = title;
-                    // Close() before the window was up (the 15 s wait ran out) finds no handle to post to: close it here, or
+                    // Close() before the window was up (the wait ran out) finds no handle to post to: close it here, or
                     // a forgotten load window keeps the GPU at full load next to the new one (audit F-13).
                     f.Shown += delegate { _ready.Set(); if (_closing && !f.IsDisposed) f.Close(); };
                     f.FormClosed += delegate { _closed = true; };
@@ -385,7 +402,7 @@ void main() {
             }) { IsBackground = true, Name = "GlLoad" };
             _thread.SetApartmentState(System.Threading.ApartmentState.STA);
             _thread.Start();
-            if (!_ready.WaitOne(15000)) _startError = "the load window did not open";
+            if (!_ready.WaitOne(45000)) _startError = "the load window did not open";
         }
 
         public bool Closed { get { return _closed; } }
@@ -396,13 +413,20 @@ void main() {
         public long Frames { get { ILoadForm f = Lf; return f == null ? 0 : f.Frames; } }
         public double Intensity { set { ILoadForm f = Lf; if (f != null) f.Intensity = value; } }
         public bool Light { set { ILoadForm f = Lf; if (f != null) f.Light = value; } }
-        public void SetMix(LoadMix m) { ILoadForm f = Lf; if (f != null) f.NewMix = m; }
+        public double Extra { set { ILoadForm f = Lf; if (f != null) f.Extra = value; } }
+        public long Pictures { get { ILoadForm f = Lf; return f == null ? 0 : f.Pictures; } }
+        public long WrongPictures { get { ILoadForm f = Lf; return f == null ? 0 : f.WrongPictures; } }
+        public void CheckNow() { ILoadForm f = Lf; if (f != null) f.CheckNow(); }
+        /// <summary>The 3D film could not start: the old donut runs instead.</summary>
+        public bool Fallback { get { return _form is GlLoadForm; } }
+        /// <summary>Why, for the info report. Null = the film runs or was never tried.</summary>
+        public static volatile string SceneError;
 
         private static int _flat = -1;
         /// <summary>
-        /// The PROFILE's load (scans: always the donut, see LoadFill): laptop GPUs ("... Laptop GPU") get the flat load, desktop cards the donut. The donut draws so much power per MHz
+        /// The PROFILE's load: laptop GPUs ("... Laptop GPU") get the light one, desktop cards the film alone. A heavy load draws so much power per MHz
         /// that a laptop GPU sits at its power limit far down the curve (5070 Ti laptop: 2070 MHz @ 795 mV vs 2737 MHz
-        /// @ 1015 mV with the flat load, both 140 W), so profile and scan would miss the clocks games actually run.
+        /// @ 1015 mV with the light load, both 140 W; first number = the old donut), so profile and scan would miss the clocks games actually run.
         /// </summary>
         public static bool UseFlat
         {
@@ -429,7 +453,7 @@ void main() {
             return false;
         }
 
-        /// <summary>A system battery = a laptop. (A desktop on a USB UPS can report one too: it then gets the flat load,
+        /// <summary>A system battery = a laptop. (A desktop on a USB UPS can report one too: it then gets the light load,
         /// which only means its profile settles a little higher; nothing unsafe.)</summary>
         private static bool HasBattery()
         {

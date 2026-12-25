@@ -437,6 +437,7 @@ namespace GpuLab
 
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result" + (sliding ? " under a heavier load (" + s.CoreMhz + " MHz at " + s.VoltageMv + " mV)" : ""); return Outcome.Fail; }
+                if (BadPicture(ref why)) return Outcome.Fail;
                 if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
                 if (_gl.Closed)
                 {
@@ -664,6 +665,7 @@ namespace GpuLab
                     if ((now - start).TotalSeconds > settle) { if (s.CoreMhz > 0) mhz.Add(s.CoreMhz); if (s.VoltageMv > 0) mv.Add(s.VoltageMv); if (s.PowerW > 0) w.Add(s.PowerW); }
                     if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                     if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result (" + s.CoreMhz + " MHz at " + s.VoltageMv + " mV)"; return Outcome.Fail; }
+                    if (BadPicture(ref why)) return Outcome.Fail;
                     if (_gl.Closed && _gl.ClosedByUser) { _stop = true; why = "load window closed"; return Outcome.Stopped; }
                     if (_gl.Error != null || _gl.Closed) { why = "3D load stopped"; return Outcome.Stall; }
                     long l = Interlocked.Read(ref _cuda.Launches); if (l != launches) { launches = l; cudaMoved = now; }
@@ -782,6 +784,7 @@ namespace GpuLab
                 if (t >= ColdLightSeconds + 1 && !DryRun && _fill.Tick(s, PauseAtC)) SetLoad(1.0);
                 if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
                 if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
+                if (BadPicture(ref why)) return Outcome.Fail;
                 if (_gl.Error != null) { why = "the 3D load failed: " + _gl.Error + "."; return Outcome.Abort; }
                 if (_gl.Closed)
                 {
@@ -862,7 +865,15 @@ namespace GpuLab
         }
 
         // ----- loads -----
-        private bool LoadsGone() { return _cuda == null || _gl == null || _gl.Closed || _gl.Error != null || _cuda.LastCudaError != null; }
+        private bool _pictures = true;   // off once a picture came out wrong on the stock curve too
+        /// <summary>The 3D scene drew its fixed picture with wrong pixels. LoadsGone then opens a new window for the next step: the old one's
+        /// textures may have lost bits for good and would blame every clock after this one.</summary>
+        private bool BadPicture(ref string why)
+        {
+            if (!_pictures || _gl == null || _gl.WrongPictures == 0) return false;
+            why = "wrong pixels in the 3D scene"; return true;
+        }
+        private bool LoadsGone() { return _cuda == null || _gl == null || _gl.Closed || _gl.Error != null || _cuda.LastCudaError != null || (_pictures && _gl.WrongPictures > 0); }
 
         /// <summary>
         /// A step's time is up and the clock under test is still on the GPU. The hang checks inside the step need 8 s
@@ -873,8 +884,9 @@ namespace GpuLab
         private Outcome TailCheck(out string why)
         {
             why = "";
-            long from = Interlocked.Read(ref _cuda.Launches);
+            long from = Interlocked.Read(ref _cuda.Launches), pics = _gl.Pictures;
             DateTime start = Mono.Now;
+            _gl.CheckNow();
             while (Interlocked.Read(ref _cuda.Launches) < from + 2 && _cuda.LastCudaError == null)
             {
                 if (_stop) { why = "stopped by user"; return Outcome.Stopped; }
@@ -883,7 +895,8 @@ namespace GpuLab
             }
             if (_cuda.LastCudaError != null) { why = "driver/CUDA error: " + _cuda.LastCudaError; return Outcome.FailRestart; }
             if (Interlocked.Read(ref _cuda.Mismatches) > 0) { why = "wrong calculation result"; return Outcome.Fail; }
-            return Outcome.Pass;
+            while (!_gl.Fallback && _gl.Pictures == pics && !_gl.Closed && !_stop && (Mono.Now - start).TotalSeconds < 8) Thread.Sleep(20);   // the picture of the last seconds too
+            return BadPicture(ref why) ? Outcome.Fail : Outcome.Pass;
         }
 
         /// <summary>After a wrong result, back on the stock curve: do the loads still run? False = restart them now.</summary>
@@ -906,7 +919,7 @@ namespace GpuLab
         private void SetLoad(double level)
         {
             if (_cuda != null) { _cuda.Duty = level * _fill.CheckDuty; _cuda.Paused = level <= 0; }
-            if (_gl != null) { _gl.Light = _fill.Light; _gl.Intensity = level * _fill.Draw; }
+            if (_gl != null) { _gl.Light = _fill.Light; _gl.Extra = _fill.Extra; _gl.Intensity = level * _fill.Draw; }
         }
 
         /// <summary>Starts CUDA (reference taken now: the curve must be stock) and the 3D window. Null = ok, else why not.</summary>
@@ -956,6 +969,7 @@ namespace GpuLab
                 Sample s = _nvml.Read(); s.VoltageMv = NvCurve.VoltageMv(); Live = s; last = s.CoreMhz;
                 if (_cuda.LastCudaError != null) return "the CUDA load stopped (" + _cuda.LastCudaError + ").";
                 if (_gl.Error != null || _gl.Closed) return "the 3D load stopped.";
+                if (_pictures && _gl.WrongPictures > 0) { _pictures = false; _journal.Write("WARMUP", 0, 0, "the 3D scene does not repeat its picture on the stock curve: that check is off in this scan"); }
                 Say(string.Format("Warming up the GPU before the next test: {0} of about {1} MHz…", s.CoreMhz, need));
                 good = s.CoreMhz >= need ? good + 1 : 0;
                 if (good >= 3) { _journal.Write("WARMUP", 0, last, "took " + (int)(Mono.Now - start).TotalSeconds + " s"); return null; }

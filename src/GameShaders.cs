@@ -41,7 +41,7 @@ void main() {
   float groove = 0, line = 0; vec3 lamp = vec3(0);
   if (mat == 11) { vec2 c = op.xy / 14 + .5, f = abs(fract(c) - .5) * 14; float e = 7 - max(f.x, f.y), px = length(fwidth(op.xy)); groove = 1 - smoothstep(.09, .14 + px, e); vec2 id = floor(c); r += .10 * (fract(sin(dot(id, vec2(12.99, 78.23))) * 43758.5) - .5); a *= 1 - .85 * groove;
     vec2 m = abs(mod(op.xy + 21, 42) - 21); line = (1 - smoothstep(.05, .07 + px, m.y)) * smoothstep(160., 60., length(op.xy)); lamp = LED[0] * 2.2 * line; }
-  if (mat == 5) { bool hub = op.z < 2; vec4 t = vec4(0); if (hub && on.z > .5) t = texture(tx[4], (op.xy / 1.9 + .5) * .5); else if (!hub && abs(on.y) > .5) t = texture(tx[4], vec2((on.y < 0 ? op.x : -op.x) / 7 + .5, .875 + .125 * clamp((op.z - 3.5) / .8, 0., 1.))); a = mix(vec3(.018,.019,.022), vec3(.42,.44,.48), t.r); metal = t.r; r = .30; lamp = LED[hub ? inst / 3 : inst] * 4 * t.b; }
+  if (mat == 5) { bool hub = op.z < 2; vec4 t = vec4(0); if (hub && on.z > .5) t = texture(tx[4], (op.xy / 1.9 + .5) * .5); else if (!hub && abs(on.y) > .5) t = texture(tx[4], vec2((on.y < 0 ? op.x : -op.x) / 7 + .5, (on.y < 0 ? .75 : .875) + .125 * clamp((op.z - 3.5) / .8, 0., 1.))); a = mix(vec3(.018,.019,.022), vec3(.42,.44,.48), t.r); metal = t.r; r = .30; lamp = LED[hub ? inst / 3 : inst] * 4 * t.b; }
   if (mat == 7) { a = T[7].rgb * (.92 + .1 * smudge.x); r = .11 + .06 * smudge.y; }
   vec3 n = normalize(wn), v = normalize(eye - vec3(0)); float hgt = (mat == 11 ? .02 : .006) * (smudge.w + .7 * grain.x + 1.2 * scr.x) - .05 * groove;
   vec4 q = IVP * vec4(now.xy / now.w, now.z / now.w, 1.); vec3 P = q.xyz / q.w; if (dot(n, eye - P) < 0) n = -n;
@@ -114,6 +114,20 @@ void main() { float d = texture(dep, uv).r; vec3 base = texture(col, uv).rgb; if
   vec3 F = f0 + (max(vec3(1. - r), f0) - f0) * pow(1. - nv, 5); sum /= float(SSRRAYS); sum /= max(.05, 1 - max(sum.r, max(sum.g, sum.b))); o = vec4(base + max(a, .05) * (1 - .8 * A.a) * 2.6 * bounced(n, lin(d)) + sum * F, 1.); }";
 
         /// <summary>Blends with the frames before: smooth edges, quiet noise.</summary>
+        /// <summary>Drifting smoke (the first "smoke" ones: big, soft, many layers over each other) and dust (small bright specks), all placed by the
+        /// time alone, so the fixed picture of the check comes out the same. Lit by the fans' rings and the lamps, added onto the picture.</summary>
+        public const string Air = Head + @"uniform mat4 VP; uniform vec3 eye, side, up, rings[27], LED[9], LP[4], LC[4]; uniform float t, smoke; out vec2 q; flat out vec3 c; out float z; flat out float kind, seed;
+vec3 h(float n) { return fract(sin(vec3(n, n + 31.7, n + 71.3) * 12.9898) * 43758.5453); }
+void main() { float i = float(gl_VertexID / 6); int k = gl_VertexID % 6; q = vec2(k == 1 || k == 2 || k == 4 ? 1 : -1, k == 2 || k == 4 || k == 5 ? 1 : -1); vec3 a = h(i), b = h(i + 911.); kind = i < smoke ? 1 : 0; seed = b.x;
+  vec3 p = vec3(a.x * 60 - 30, a.y * 50 - 25, kind > .5 ? 2 + a.z * 11 : a.z * 20); p += vec3(sin(t * (.10 + .15 * b.x) + b.y * 6.28), cos(t * (.12 + .1 * b.y) + b.z * 6.28), 0) * (1.5 + 2 * b.z); p.z = mod(p.z + t * (.15 + .35 * b.z), kind > .5 ? 13. : 20.);
+  float fade = kind > .5 ? smoothstep(0., 3., p.z) * smoothstep(13., 9., p.z) : 1.; c = vec3(0);
+  for (int r = 0; r < 27; r++) { vec3 d = rings[r] - p; c += LED[r / 3] * (kind > .5 ? 9. : 16.) / (3. + dot(d, d)); } for (int l = 0; l < 4; l++) { vec3 d = LP[l] - p; c += LC[l] * vec3(1, .95, .9) * .35 / (20. + dot(d, d)); }
+  float s = kind > .5 ? 4. + 5. * b.y : .018 + .035 * b.y * b.y; c *= fade * (kind > .5 ? .0075 : .32); vec3 w = p + (side * q.x + up * q.y) * s; gl_Position = VP * vec4(w, 1); z = gl_Position.w; }";
+        public const string AirPix = Head + @"in vec2 q; flat in vec3 c; in float z; flat in float kind, seed; uniform sampler2D dep, tx; uniform float t; out vec4 o;
+void main() { float r = dot(q, q); if (r >= 1.) discard; float d = 350. / (700. - texelFetch(dep, ivec2(gl_FragCoord.xy), 0).r * 699.5), a = (1. - r) * (1. - r) * clamp((d - z) / (kind > .5 ? 2.5 : .1), 0., 1.) * clamp((z - 1.5) * .3, 0., 1.);
+  if (a <= 0.) discard; if (kind > .5) { vec2 u = q * .11 + vec2(seed * 7.3, seed * 3.1); vec2 w = texture(tx, u + t * .004).xy - .5; float n = texture(tx, u * 1.7 + w * .10 - t * .006).x * texture(tx, u * 3.9 - w * .07).y; a *= smoothstep(.10, .55, n) * 1.6; }
+  o = vec4(c * a, 1); }";
+
         public const string Smooth = Head + @"in vec2 uv; out vec4 o; uniform sampler2D col, hist, vel; uniform float fresh;
 vec3 y(vec3 c) { return c / (1 + max(c.r, max(c.g, c.b))); } vec3 iy(vec3 c) { return c / max(.001, 1 - max(c.r, max(c.g, c.b))); }
 void main() { ivec2 q = ivec2(gl_FragCoord.xy); vec3 c = y(texelFetch(col, q, 0).rgb), m = vec3(0), s = vec3(0); for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++) { vec3 e = y(texelFetch(col, clamp(q + ivec2(i, j), ivec2(0), textureSize(col, 0) - 1), 0).rgb); m += e; s += e * e; } m /= 9; s = sqrt(max(vec3(0), s / 9 - m * m));

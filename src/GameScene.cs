@@ -63,7 +63,7 @@ namespace GpuLab
     /// <summary>How much work the game scene does per pixel.</summary>
     internal sealed class GameQuality
     {
-        public int TexLayers = 3, AoSamples = 20, ShadowTaps = 6, FogSteps = 6, SsrRays = 2, SsrSteps = 40, ShadowSize = 2048, GiRays = 2, GiSteps = 12;
+        public int TexLayers = 3, AoSamples = 20, ShadowTaps = 6, FogSteps = 6, SsrRays = 2, SsrSteps = 40, ShadowSize = 2048, GiRays = 2, GiSteps = 12, Smoke = 120, Dust = 1500;
         public string Fill(string src)
         {
             return src.Replace("TEXLAYERS", TexLayers.ToString()).Replace("AOSAMPLES", AoSamples.ToString()).Replace("SHADOWTAPS", ShadowTaps.ToString()).Replace("FOGSTEPS", FogSteps.ToString()).Replace("SSRRAYS", SsrRays.ToString()).Replace("SSRSTEPS", SsrSteps.ToString()).Replace("GIRAYS", GiRays.ToString()).Replace("GISTEPS", GiSteps.ToString());
@@ -92,7 +92,7 @@ namespace GpuLab
         }
         private struct Buf { public uint Vao; public int Count; }
 
-        private readonly Prog _mesh, _shadow, _ao, _light, _reflect, _smooth, _down, _up, _final, _show, _lens;
+        private readonly Prog _mesh, _shadow, _ao, _light, _reflect, _smooth, _down, _up, _final, _show, _lens, _air;
         private readonly Prog _gi; private readonly uint _giT, _giFb, _plain;   // _plain: reads the shadow pictures as numbers
         private readonly Buf _board, _card, _rotor, _table; private readonly uint _empty;
         private readonly uint[] _tx = new uint[5], _shadowFb = new uint[4], _hist = new uint[4], _histFb = new uint[4], _glow = new uint[Bloom], _glowFb = new uint[Bloom];
@@ -190,10 +190,10 @@ namespace GpuLab
         private const int Cooled = 7;   // how many of the nine cards wear their cooler
         public GameScene(int w, int h, GameQuality q)
         {
-            W = w; H = h; _q = q;
+            W = w; H = h; _q = q; MeshBuilder.Card = GameCard.Read();
             _mesh = Make(GameShaders.Mesh, GameShaders.Material); _shadow = Make(GameShaders.Shadow, GameShaders.Nothing); _ao = Make(GameShaders.Full, GameShaders.Occlusion); _light = Make(GameShaders.Full, GameShaders.Light); _reflect = Make(GameShaders.Full, GameShaders.Reflect);
             _smooth = Make(GameShaders.Full, GameShaders.Smooth); _down = Make(GameShaders.Full, GameShaders.Down); _up = Make(GameShaders.Full, GameShaders.Up); _final = Make(GameShaders.Full, GameShaders.Final); _show = Make(GameShaders.Full, GameShaders.Show);
-            _gi = Make(GameShaders.Full, GameShaders.Bounce); _lens = Make(GameShaders.Full, GameShaders.Lens);
+            _air = Make(GameShaders.Air, GameShaders.AirPix); _gi = Make(GameShaders.Full, GameShaders.Bounce); _lens = Make(GameShaders.Full, GameShaders.Lens);
             _board = Upload(MeshBuilder.Board(), 9); _card = Upload(MeshBuilder.Cooler(), Cooled); _rotor = Upload(MeshBuilder.Rotor(), Cooled * 3); _table = Upload(MeshBuilder.Table(), 1); Gl.glGenVertexArrays(1, out _empty);
 
             _alb = Tex(w, h, 0x8058, false); _nrm = Tex(w, h, 0x881A, false); _emi = Tex(w, h, 0x8C3A, false); _vel = Tex(w, h, 0x822F, false); _dep = Tex(w, h, 0x8CAC, false); _gFb = Target(_dep, _alb, _nrm, _emi, _vel);
@@ -230,6 +230,9 @@ namespace GpuLab
         private static void Draw(Buf b, int n) { Gl.glBindVertexArray(b.Vao); Gl.glDrawElementsInstanced(4, b.Count, 0x1405, IntPtr.Zero, n); }
         private static double Halton(int i, int b) { double f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i /= b; } return r; }
 
+        /// <summary>Each picture renews the shadows of one lamp instead of all four: only the fans move, so it does not show (SceneLoadForm's light load).</summary>
+        public bool OneShadow;
+
         /// <summary>Draws the film's picture at t seconds into the scene's own buffer (Present shows it).</summary>
         public void Render(double t)
         {
@@ -245,6 +248,7 @@ namespace GpuLab
             Gl.glEnable(0x8037); Gl.glPolygonOffset(1.5f, 2); Gl.glViewport(0, 0, _q.ShadowSize, _q.ShadowSize);
             for (int i = 0; i < 4; i++)
             {
+                if (OneShadow && _n >= 4 && i != (_n & 3)) continue;
                 Gl.glBindFramebuffer(FB, _shadowFb[i]); Gl.glClear(0x100); var l = new float[16]; Array.Copy(_lvp, i * 16, l, 0, 16);
                 _shadow.Use().M("VP", l).M("M", _cards); Draw(_board, 9); Draw(_card, Cooled); _shadow.M("M", fans); Draw(_rotor, Cooled * 3);
             }
@@ -256,6 +260,12 @@ namespace GpuLab
             Common(_light, _colFb, vp, ivp, e).T("ao", 3, _aoT).T("emi", 4, _emi).T("shw", 5, _shadowT, TA).M("LVP", _lvp).T("shd", 6, _shadowT, TA).V("rings", _rings).V("LED", _led); Gl.glBindSampler(6, _plain); Screen(); Gl.glBindSampler(6, 0);
             Common(_gi, _giFb, vp, ivp, e).T("col", 3, _col); Screen();
             Common(_reflect, _refFb, vp, ivp, e).T("col", 3, _col).T("ao", 4, _aoT).T("gi", 5, _giT); Screen();
+            if (_q.Smoke + _q.Dust > 0)
+            {
+                V3 z = (aim - eye).Unit(), side = V3.Cross(z, new V3(0, 0, 1)).Unit(), up = V3.Cross(side, z); Gl.glEnable(0x0BE2); Gl.glBlendFunc(1, 1);
+                _air.Use().M("VP", vp).V("eye", e).V("side", new[] { (float)side.X, (float)side.Y, (float)side.Z }).V("up", new[] { (float)up.X, (float)up.Y, (float)up.Z }).V("rings", _rings).V("LED", _led).V("LP", _lp).V("LC", _lc).F("t", (float)t).F("smoke", _q.Smoke).T("dep", 0, _dep).T("tx", 1, _tx[0]);
+                Gl.glBindVertexArray(_empty); Gl.glDrawArrays(4, 0, (_q.Smoke + _q.Dust) * 6); Gl.glDisable(0x0BE2);
+            }
             int now = _checking ? 2 : _n & 1, was = _checking ? 3 : 1 - now; Gl.glBindFramebuffer(FB, _histFb[now]); _smooth.Use().T("col", 0, _ref).T("hist", 1, _hist[was]).T("vel", 2, _vel).F("fresh", _cut ? 1 : 0); Screen(); _cut = false;
             Gl.glBindFramebuffer(FB, _refFb); _lens.Use().T("col", 0, _hist[now]).T("dep", 1, _dep).T("vel", 2, _vel).F("focus", (float)Math.Sqrt(V3.Dot(aim - eye, aim - eye)) * .93f); Screen();
             for (int i = 0; i < Bloom; i++) { Gl.glViewport(0, 0, Math.Max(1, W >> (i + 1)), Math.Max(1, H >> (i + 1))); Gl.glBindFramebuffer(FB, _glowFb[i]); _down.Use().T("col", 0, i == 0 ? _ref : _glow[i - 1]).F("first", i == 0 ? 1 : 0); Screen(); }
@@ -276,6 +286,24 @@ namespace GpuLab
             double z = Math.Max(.62, h / 1440.0); if (!_hudCentre) z *= .62; else z = Math.Min(z * 1.15, Math.Min(w * .96 / _hudSize.Width, h * .96 / _hudSize.Height)); int hw = (int)(_hudSize.Width * z), hh = (int)(_hudSize.Height * z);
             if (_hudCentre) Gl.glViewport((w - hw) / 2, (h - hh) / 2, hw, hh); else Gl.glViewport((int)(40 * z), (int)(40 * z), hw, hh); Gl.glEnable(0x0BE2); Gl.glBlendFunc(1, 0x0303); _show.Use().T("col", 0, _hud); Screen(); Gl.glDisable(0x0BE2);
         }
+        /// <summary>A picture nobody sees, for extra work (SceneLoadForm).</summary>
+        internal static uint Hidden(int w, int h) { return Target(0, Tex(w, h, 0x8058, false)); }
+        internal static uint Link(string vs, string fs)
+        {
+            uint p = Gl.glCreateProgram(), b = Shader(0x8B30, fs), a = vs == null ? 0 : Shader(0x8B31, vs); Gl.glAttachShader(p, b); if (a != 0) Gl.glAttachShader(p, a); Gl.glLinkProgram(p); int ok; Gl.glGetProgramiv(p, 0x8B82, out ok); Gl.glDeleteShader(b); if (a != 0) Gl.glDeleteShader(a);
+            if (ok == 0) throw new InvalidOperationException("the load's shader did not link"); return p;
+        }
+        /// <summary>Draws n full pictures of this program into a hidden target; set gives each one its numbers.</summary>
+        internal void Behind(uint target, uint prog, int n, Action<int> set, bool blend)
+        {
+            Gl.glBindFramebuffer(FB, target); Gl.glViewport(0, 0, W, H); Gl.glDisable(0x0B71); Gl.glUseProgram(prog); Gl.glActiveTexture(0x84C0); Gl.glBindTexture(T2, _tx[0]); if (blend) { Gl.glEnable(0x0BE2); Gl.glBlendFunc(0x0302, 0x0303); }
+            for (int i = 0; i < n; i++) { set(i); if (blend) Screen(); else { Gl.glBindVertexArray(0); glBegin(7); glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(1, 1); glVertex2f(-1, 1); glEnd(); } }
+            Gl.glDisable(0x0BE2);
+        }
+        [DllImport("opengl32.dll")] private static extern void glBegin(uint mode);
+        [DllImport("opengl32.dll")] private static extern void glEnd();
+        [DllImport("opengl32.dll")] private static extern void glVertex2f(float x, float y);
+
         public void Save(string file)
         {
             Gl.glBindFramebuffer(FB, _outFb);
@@ -288,7 +316,7 @@ namespace GpuLab
     }
 
     /// <summary>A window with the game scene in it. The caller draws: Frame() as fast as the GPU goes.</summary>
-    internal sealed class GameForm : Form
+    internal class GameForm : Form
     {
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
         [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
@@ -301,11 +329,13 @@ namespace GpuLab
         public bool InFront { get { return GetForegroundWindow() == Handle; } }
         private IntPtr _dc, _rc; public GameScene Scene; public string Renderer;
 
+        protected GameForm(bool full, bool esc) : this(full) { _esc = esc; }
+        private readonly bool _esc = true;
         public GameForm(bool full)
         {
             Text = "GPU Curve Lab load test · Esc to stop"; BackColor = Color.Black; ClientSize = new Size(1280, 720); StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
             if (full) { FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized; }
-            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true); KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true); KeyDown += (s, e) => { if (_esc && e.KeyCode == Keys.Escape) Close(); };
         }
         public void Start(int w, int h, GameQuality q)
         {

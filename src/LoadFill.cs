@@ -21,28 +21,30 @@ namespace GpuLab
         public const double FullShare = 0.96;
         /// <summary>This close to the scan's pause temperature: no more climbing / back off.</summary>
         public const int WarmMarginC = 4, HotMarginC = 2;
-        /// <summary>The check's share at the heaviest load (one ~25 ms run per 100 ms): it draws less than the donut and the
+        /// <summary>The check's share at the heaviest load (one ~25 ms run per 100 ms): it draws less than the film and the
         /// two take turns on the GPU.</summary>
         public const double CheckShare = 0.2;
-        /// <summary>Share of Fill in which the donut grows; the rest of the way the check shrinks.</summary>
-        private const double DonutPart = 0.7;
+        /// <summary>Share of Fill in which the film grows; the rest of the way the check shrinks and work heavier than a game comes on top.</summary>
+        private const double FilmPart = 0.3;
 
-        /// <summary>0 = the check alone, 1 = the donut flat out next to a small check. Under 0 the light shader (the laptop profile's
-        /// full load) runs flat out instead of the donut and takes over from the check, down to its smallest share at -1.
+        /// <summary>0 = the check alone, 1 = the 3D film and its extra work flat out next to a small check. Under 0 the light load (the laptop profile's
+        /// full load) runs flat out instead and takes over from the check, down to its smallest share at -1.
         /// Why: the check alone already sits at the power limit of a 140 W RTX 5070 Ti laptop at ~2535 MHz / 935 mV, so no clock above
         /// that could be tested, while light games run 2745 MHz there. The rule stays the same: the heaviest load that fits.</summary>
         public double Fill { get; private set; }
         public const double Min = -1;
-        /// <summary>The 3D window draws the light shader, not the donut.</summary>
+        /// <summary>The 3D window draws the light load.</summary>
         public bool Light { get { return Fill < 0; } }
         /// <summary>How much of the time the 3D window draws.</summary>
-        public double Draw { get { return Light ? 1.0 : Donut; } }
+        public double Draw { get { return Light ? 1.0 : Film; } }
 
         /// <summary>One of the two loads always runs flat out. With both part-time the GPU idled for moments, its clock
         /// sagged 20-90 MHz at half the power limit, and that looked like too much load (measured, 5070 Ti laptop). The two
         /// take turns on the GPU, so the current also steps up and down many times a second, as between a game's frames.</summary>
-        public double Donut { get { return Math.Max(0.05, Math.Min(1.0, Fill / DonutPart)); } }   // never 0: its frames must keep counting
-        public double CheckDuty { get { return Light ? 1.0 - (1.0 - CheckShare) * Math.Min(1.0, -Fill) : Fill <= DonutPart ? 1.0 : 1.0 - (1.0 - CheckShare) * (Fill - DonutPart) / (1.0 - DonutPart); } }
+        public double Film { get { return Math.Max(0.15, Math.Min(1.0, Fill / FilmPart)); } }   // never 0: its pictures must keep counting, and at 0.05 the film stutters (7 a second)
+        /// <summary>Work heavier than a game on top of the film, in the last part of the way up.</summary>
+        public double Extra { get { return Fill <= FilmPart ? 0 : (Fill - FilmPart) / (1.0 - FilmPart); } }
+        public double CheckDuty { get { return Light ? 1.0 - (1.0 - CheckShare) * Math.Min(1.0, -Fill) : Fill <= FilmPart ? 1.0 : 1.0 - (1.0 - CheckShare) * (Fill - FilmPart) / (1.0 - FilmPart); } }
 
         private int _wait, _best, _prev, _floor;
         /// <summary>A share the clock slipped at is not tried again for RetryTicks. Up to 0.3.13.1 the share climbed straight back: the
@@ -89,7 +91,7 @@ namespace GpuLab
             if (slip || hot)
             {
                 if (slip) { _cap = Math.Max(Min, Math.Min(_cap, Fill) - Up); _held = 0; }
-                // Heat alone never goes under the check alone: only a clock that can't be reached needs the light shader.
+                // Heat alone never goes under the check alone: only a clock that can't be reached needs the light load.
                 Fill = Math.Max(slip ? Min : Math.Min(Fill, 0), Fill - (slip && never ? 2 * Down : Down)); _wait = 4;
                 StartOver = slip && never && Fill != was;   // at Min there is nothing left to take off: the step runs out and is a limit
                 return Fill != was;
