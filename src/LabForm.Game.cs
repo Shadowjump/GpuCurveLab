@@ -23,11 +23,11 @@ namespace GpuLab
         private void BuildGameButton(Panel card)
         {
             _btnGame = Btn("Load test…", new Point(320, 160), 90, Line);
-            var menu = new ContextMenuStrip { Font = Font };
-            menu.Items.Add("Stress test (until Esc)", null, delegate { StartGame(GameKind.Stress); });
-            menu.Items.Add("Benchmark (about 2 minutes)", null, delegate { StartGame(GameKind.Benchmark); });
-            menu.Items.Add("Compare with stock (about 5 minutes)", null, delegate { CompareWithStock(_btnGame); });
-            _btnGame.Click += delegate { menu.Show(_btnGame, new Point(0, _btnGame.Height)); };
+            var menu = new DarkMenu();
+            menu.Add("Stress test", "until you press Esc", delegate { StartGame(GameKind.Stress); });
+            menu.Add("Benchmark", "about 2 minutes", delegate { StartGame(GameKind.Benchmark); });
+            menu.Add("Compare with stock", "about 5 minutes", delegate { CompareWithStock(_btnGame); });
+            _btnGame.Click += delegate { menu.Show(_btnGame, new Point(0, _btnGame.Height + UiScale.S(4))); };
             card.Controls.Add(_btnGame);
         }
 
@@ -69,9 +69,9 @@ namespace GpuLab
             if (on != null) { on.MemMhz = mem; Compare(name, on, true); return; }
             if (edited || mem != 0) { MessageBox.Show(this, edited ? "The curve on the GPU was set by another program, so the lab could not put it back after the comparison.\n\nApply one of the lab's settings first." : "Only the memory clock is changed right now.\n\nApply one of the lab's curves first; the memory setting is compared with it.", "Compare with stock"); return; }
             if (modes.Count == 0) { MessageBox.Show(this, "There is nothing to compare yet: run the scan, or apply a curve.", "Compare with stock"); return; }
-            var menu = new ContextMenuStrip { Font = Font }; menu.Items.Add(new ToolStripLabel("Stock is on. Compare it with:"));
-            foreach (var m in modes) { var me = m; menu.Items.Add(me.Key + "   " + me.Value.Mhz + " MHz @ " + me.Value.Mv + " mV", null, delegate { me.Value.MemMhz = 0; Compare(me.Key, me.Value, false); }); }
-            menu.Show(under, new Point(0, under.Height));
+            var menu = new DarkMenu(); menu.Head("Stock is on. Compare it with:");
+            foreach (var m in modes) { var me = m; menu.Add(me.Key, me.Value.Mhz + " MHz @ " + me.Value.Mv + " mV", delegate { me.Value.MemMhz = 0; Compare(me.Key, me.Value, false); }); }
+            menu.Show(under, new Point(0, under.Height + UiScale.S(4)));
         }
 
         private void Compare(string name, SavedCurve c, bool applied)

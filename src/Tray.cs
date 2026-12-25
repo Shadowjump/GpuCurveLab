@@ -58,9 +58,9 @@ namespace GpuLab
         public Tray(Form form, Icon icon)
         {
             _form = form;
-            var menu = new ContextMenuStrip();
-            menu.Items.Add("Open", null, delegate { Restore(); });
-            menu.Items.Add("Exit", null, delegate { Restore(); _form.Close(); });
+            var menu = new DarkMenu();
+            menu.Add("Open", null, delegate { Restore(); });
+            menu.Add("Exit", null, delegate { Restore(); _form.Close(); });
             _icon = new NotifyIcon { Icon = icon, Text = LabPaths.AppName, ContextMenuStrip = menu, Visible = false };
             _icon.MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Restore(); };
             _icon.BalloonTipClicked += delegate { Restore(); };
