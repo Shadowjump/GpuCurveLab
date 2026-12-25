@@ -196,7 +196,8 @@ The applied one turns green and says *(active)*.
 
 **Light and heavy games.** The clock in a result's name is its ceiling. At the end of the scan each of the three curves goes on the
 GPU for half a minute, stock too, and both views then show what it really ran at: clock, voltage and power (Simple: power against
-stock). *Light games* is a load that leaves power to spare, *heavy* the scan's own error check, the same as the profile's heavy row.
+stock). *Light games* is a load that leaves power to spare, *heavy* the 3D scene at
+full load, as in the profile (laptops: the scan's own error check, the profile's heavy row).
 A heavy game hits the power limit first, so it runs lower than the ceiling, at stock as well; the very heaviest go lower still. An
 error during this counts like any other: that voltage is searched again lower. A scan finished with 0.3.13.3 or older gets the
 numbers with **Continue scan** (about 2 minutes); changing the margin asks for it again.

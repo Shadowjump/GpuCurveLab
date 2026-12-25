@@ -660,6 +660,9 @@ namespace GpuLab
                 bool light = half == 0;
                 _fill.Reset(0, light ? LoadFill.Min : 0); SetLoad(1.0);
                 if (light) _cuda.Duty = 0.05;   // nearly the 3D load alone, as in the profile; the check still looks in twice a second
+                // Desktop: the profile's full load. The check alone drew 198 W at stock on an RTX 5070, a heavy game 260-270 W, this 279 W. Laptops
+                // keep the check: a heavy game sat at the same clocks there (GameClocks).
+                else if (!GlLoad.UseFlat && !_gl.Fallback) { _cuda.Duty = 0.05; _gl.Extra = SceneLoadForm.AsGame; _gl.Intensity = 1; }
                 int settle = GameSettle + (light && warm ? GameWarm : 0), tick = 0;
                 var mhz = new List<int>(); var mv = new List<int>(); var w = new List<double>();
                 long glFrames = _gl.Frames, launches = Interlocked.Read(ref _cuda.Launches);

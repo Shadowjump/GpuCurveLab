@@ -8,7 +8,7 @@ namespace GpuLab
 {
     /// <summary>
     /// What one curve really runs at, measured at the end of a scan with the curve on the GPU exactly as Apply writes it: "light" =
-    /// the light load (a game that leaves power to spare), "heavy" = the error check alone (the profile's heavy phase; a demanding
+    /// the light load (a game that leaves power to spare), "heavy" = the film as the profile's full load; on laptops the error check alone (the profile's heavy phase; a demanding
     /// game on a 5070 Ti laptop sat at the same clocks). A flat curve's own clock is only a ceiling: a heavy game slides down it, and
     /// the picks did not say how far. Stock is measured the same way, so the numbers compare like with like.
     /// Lives in the scan journal (GAME lines); the newest scan result (DONE / FAIL) outdates the curves, RESET everything.
