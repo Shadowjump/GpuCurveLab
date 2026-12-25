@@ -27,8 +27,8 @@ void main() {
 
         public const string Material = Head + @"in vec3 op, on, wn; in vec4 now, was; flat in int mat, inst; uniform vec3 LED[9]; uniform sampler2D tx[5]; uniform vec3 eye; uniform mat4 IVP;
 layout(location=0) out vec4 oAlb; layout(location=1) out vec4 oNrm; layout(location=2) out vec4 oEmi; layout(location=3) out vec2 oVel;
-const vec4 T[12] = vec4[](vec4(.030,.032,.037,.55), vec4(.006,.035,.018,.05), vec4(.16,.165,.18,.95), vec4(.32,.33,.35,1), vec4(.02,.03,.04,.9), vec4(1,.7,.4,0), vec4(.80,.36,.20,1), vec4(1.,.71,.29,1), vec4(.66,.68,.71,1), vec4(.012,.012,.014,0), vec4(.02,.3,.9,0), vec4(.010,.011,.014,0));
-const float R[12] = float[](.36, .42, .30, .28, .06, .5, .20, .24, .30, .42, .4, .10);
+const vec4 T[13] = vec4[](vec4(.030,.032,.037,.55), vec4(.006,.035,.018,.05), vec4(.16,.165,.18,.95), vec4(.32,.33,.35,1), vec4(.02,.03,.04,.9), vec4(1,.7,.4,0), vec4(.80,.36,.20,1), vec4(1.,.71,.29,1), vec4(.66,.68,.71,1), vec4(.012,.012,.014,0), vec4(.02,.3,.9,0), vec4(.010,.011,.014,0), vec4(.020,.021,.024,0));
+const float R[13] = float[](.36, .42, .30, .28, .06, .5, .20, .24, .30, .42, .4, .10, .34);
 vec4 tri(sampler2D t, vec3 p, vec3 w, float s) { return texture(t, p.yz * s) * w.x + texture(t, p.xz * s + .31) * w.y + texture(t, p.xy * s + .67) * w.z; }
 void main() {
   vec3 w = pow(abs(normalize(on)), vec3(6)); w /= w.x + w.y + w.z; float s = mat == 11 ? .025 : .09;
@@ -36,6 +36,7 @@ void main() {
   for (int i = 0; i < TEXLAYERS; i++) { float f = s * exp2(float(i) * 1.37); smudge += k * tri(tx[0], op + float(i) * 1.7, w, f); scr += k * tri(tx[1], op.yzx + float(i), w.yzx, f * 1.3); grain += k * tri(tx[2], op, w, f * 1.1); z += k; k *= .62; }
   smudge /= z; scr /= z; grain /= z; vec3 a = T[mat].rgb; float metal = T[mat].a, r = R[mat];
   if (mat == 1) { vec4 t = abs(on.z) > .5 ? texture(tx[3], vec2(op.x / 30.4 + .5, (op.y + 7) / 13.4)) : vec4(0); a = mix(a, vec3(.012,.075,.042), t.r); a = mix(a, vec3(.9,.62,.28), t.g); a = mix(a, vec3(.55), t.b); metal = mix(metal, 1., t.g); r = mix(r - .08 * t.r, .2, t.g); }
+  if (mat == 12 && on.z > .5) a = mix(a, vec3(.62), texture(tx[3], vec2(op.x / 30.4 + .5, (op.y + 7) / 13.4)).b);
   a *= .72 + .56 * smudge.x; r = clamp(r + .34 * (smudge.y - .5) + .10 * (grain.y - .5) + .25 * scr.x, .05, 1.); a += metal * .10 * scr.x; if (mat == 8 || mat == 3) r += .10 * (scr.y - .5);
   float groove = 0, line = 0; vec3 lamp = vec3(0);
   if (mat == 11) { vec2 c = op.xy / 14 + .5, f = abs(fract(c) - .5) * 14; float e = 7 - max(f.x, f.y), px = length(fwidth(op.xy)); groove = 1 - smoothstep(.09, .14 + px, e); vec2 id = floor(c); r += .10 * (fract(sin(dot(id, vec2(12.99, 78.23))) * 43758.5) - .5); a *= 1 - .85 * groove;

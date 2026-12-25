@@ -354,6 +354,7 @@ namespace GpuLab
             _s3Auto.CheckedChanged += delegate { if (_chkAuto.Checked != _s3Auto.Checked) _chkAuto.Checked = _s3Auto.Checked; };   // the real one does the work (startup task); SimpleTick mirrors it back
             _s3Foot = SNote(S3FootText);
             _sCard3.Controls.AddRange(new Control[] { _s3Reset, _s3Auto, _s3Foot });
+            BuildSimpleGame();
         }
 
         private Panel SCard(string step, string title)
@@ -462,6 +463,7 @@ namespace GpuLab
                 SizeButton(_s3Reset);
                 _s3Reset.Location = new Point(cpad, cy);
                 _s3Auto.Location = new Point(_s3Reset.Right + S(16), cy + (_s3Reset.Height - _s3Auto.Height) / 2);
+                int gx = cpad + cw; foreach (Button b in new[] { _s3Compare, _s3Bench, _s3Stress }) { SizeButton(b); gx -= b.Width; b.Location = new Point(gx, cy); gx -= S(8); }
                 cy = _s3Reset.Bottom + gap;
                 _s3Foot.Location = new Point(cpad, cy);
                 return cy + Fit(_s3Foot, cw, 1);
@@ -590,7 +592,7 @@ namespace GpuLab
             _s3Reset.Enabled = _btnReset.Enabled && !scanning;
             // a raised safety margin is a choice made in Settings: show it where the options are
             string foot = S3FootText + (MarginMhz != Search.DefaultMarginMhz ? " Safety margin: " + MarginMhz + " MHz (Settings)." : "")
-                + (picks.Any(p => p != null) ? Game(null) != null ? string.Format(" At stock: light games {0} MHz @ {1} mV, heavy games {2} MHz @ {3} mV.", Game(null).LightMhz, Game(null).LightMv, Game(null).HeavyMhz, Game(null).HeavyMv) : CompareNote(picks[2]) : "");
+                + (picks.Any(p => p != null) ? Game(null) != null ? string.Format(" At stock: light games {0} MHz @ {1} mV, heavy games {2} MHz @ {3} mV.", Game(null).LightMhz, Game(null).LightMv, Game(null).HeavyMhz, Game(null).HeavyMv) : CompareNote(picks[2]) : "") + LastCompare();
             if (_s3Foot.Text != foot) { _s3Foot.Text = foot; relayout = true; }
             if (_s3Auto.Checked != _chkAuto.Checked) _s3Auto.Checked = _chkAuto.Checked;
             _s3Auto.Enabled = _chkAuto.Enabled;

@@ -6,8 +6,8 @@ using System.Linq;
 
 namespace GpuLab
 {
-    /// <summary>The game scene on its own. No arguments = benchmark. Changes nothing on the GPU.
-    /// --stress [--seconds N] | --sheet file (12 pictures of the camera's turn) | --shot file --at T | --window --res WxH --q tex,ao,shadow,fog,rays,steps,shadow size</summary>
+    /// <summary>The game scene on its own. No arguments = benchmark. Only --compare changes the GPU.
+    /// --stress [--seconds N] | --compare mv,mhz --data copy | --hold N (results stay N s) | --sheet file (12 pictures of the camera's turn) | --shot file --at T | --window --res WxH --q tex,ao,shadow,fog,rays,steps,shadow size</summary>
     internal static class GameBench
     {
         [STAThread]
@@ -39,13 +39,20 @@ namespace GpuLab
                 }
                 using (var nv = new Nvml())
                 {
-                    var run = new GameRun { Benchmark = Array.IndexOf(a, "--stress") < 0, StressSeconds = double.Parse(arg("--seconds", "0")), Full = Array.IndexOf(a, "--window") < 0, W = w, H = h, Quality = q }; run.Run(nv);
-                    Console.WriteLine("RESULT {0} {1} | {2:F1} FPS, slowest 1% {3:F1} | {4:F0} W | {5:F0} MHz @ {6:F0} mV | load {7:F0}% | {8:F0} C | held back by: {9} | ran {10:F0} s, warm-up {11:F0} s, temperature first held at {12:F0} s", run.Benchmark && run.Finished ? "score " + run.Score : "no score", run.Stopped, run.Fps, run.Low1,
-                        run.Median(s => s.PowerW), run.Median(s => s.CoreMhz), run.Median(s => s.VoltageMv), run.Median(s => s.LoadPct), run.Measured.Count == 0 ? 0 : run.Measured.Max(s => s.TempC),
-                        run.Measured.Count == 0 ? "-" : Nvml.ReasonText(run.Measured.GroupBy(s => s.Reasons & ~0x400UL).OrderByDescending(g => g.Count()).First().Key), run.RanSeconds, run.WarmSeconds, run.SteadyAt);
-                    Console.WriteLine("memory: median {0:F0} MHz, average {1:F0} MHz, slowed {2:F0}% of the time, {3} lap(s)", run.Median(s => s.MemMhz), run.Measured.Count == 0 ? 0 : run.Measured.Average(s => s.MemMhz), run.MemorySlowPct, run.Laps);
-                    Console.WriteLine("FPS every 4 s: " + string.Join(" ", run.FpsTrace.Select((x, i) => new { x, i }).GroupBy(x => x.i / 8).Select(g => g.Average(x => x.x).ToString("F0"))));
-                    Console.WriteLine("along the run, MHz: " + string.Join(" ", run.Measured.Select((s, i) => new { s, i }).GroupBy(x => x.i / 16).Select(g => g.Average(x => x.s.CoreMhz).ToString("F0"))) + " | W: " + string.Join(" ", run.Measured.Select((s, i) => new { s, i }).GroupBy(x => x.i / 16).Select(g => g.Average(x => x.s.PowerW).ToString("F0"))));
+                    string cmp = arg("--compare", null), hold = arg("--hold", "0");
+                    var run = new GameRun { Kind = cmp != null ? GameKind.Compare : Array.IndexOf(a, "--stress") >= 0 ? GameKind.Stress : GameKind.Benchmark, StressSeconds = double.Parse(arg("--seconds", "0")), HoldSeconds = double.Parse(hold), Full = Array.IndexOf(a, "--window") < 0, W = w, H = h, Quality = q };
+                    CurveSwitch sw = null;
+                    if (cmp != null)
+                    {
+                        // CHANGES THE GPU'S CURVE for the run and puts stock back. --compare mv,mhz --data folder: a COPY of the lab's data folder's parent, never the real one
+                        string root = arg("--data", null); if (root == null || !System.IO.Directory.Exists(System.IO.Path.Combine(root, "GpuCurveLab"))) throw new ArgumentException("--data: the copy's parent folder is missing"); LabPaths.Root = root;
+                        List<CurvePoint> now = NvCurve.Read(); if (now == null || now.Any(p => p.OffsetMhz != 0)) throw new InvalidOperationException("the curve must be stock before this test");
+                        int[] v = cmp.Split(',').Select(int.Parse).ToArray(); sw = new CurveSwitch(new SavedCurve { Mv = v[0], Mhz = v[1] }, null); run.Switch = sw.To; run.Mode.Name = v[1] + " @ " + v[0];
+                    }
+                    try { run.Run(nv); } finally { if (sw != null) { sw.Finish(); List<CurvePoint> back = NvCurve.Read(); Console.WriteLine("curve at the end: " + (back != null && back.All(p => p.OffsetMhz == 0) ? "stock" : "NOT STOCK")); } }
+                    Console.WriteLine("RESULT {0} {1} {2} | ran {3:F0} s, warm-up {4:F0} s, steady at {5:F0} s | picture checks {6}, bad {7}, wrong pixels {8}, shader swaps {9}", run.Kind, run.Kind == GameKind.Benchmark && run.Finished ? run.Score.ToString() : "", run.Stopped, run.RanSeconds, run.WarmSeconds, run.SteadyAt, run.Checks, run.BadChecks, run.WrongPixels, run.Swaps);
+                    foreach (GameSide s in new[] { run.Stock, run.Mode }) if (s.Laps.Count > 0) Console.WriteLine("  {0}: {1:F1} FPS (turns {2}), slowest 1% {3:F1} | {4:F0} W | {5:F0} MHz @ {6:F0} mV | {7} C | {8} | memory slowed {9:F0}%", s.Name, s.Fps, string.Join(" ", s.Laps.Select(l => GameSide.FpsOf(l).ToString("F1"))), s.Low1, s.Avg(x => x.PowerW), s.Avg(x => x.CoreMhz), s.Avg(x => x.VoltageMv), s.MaxTemp, s.Limits, s.MemorySlowPct);
+                    if (run.Kind == GameKind.Compare && run.Finished) { foreach (string[] l in run.Rows()) Console.WriteLine("  " + string.Join(" | ", l)); Console.WriteLine("  " + run.Verdict() + string.Format(" (noise {0:F1} %)", run.Noise)); }
                 }
                 return 0;
             }

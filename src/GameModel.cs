@@ -20,7 +20,7 @@ namespace GpuLab
     }
 
     /// <summary>Surface kinds of the game scene; the order is the shader's material table (GameShaders.Material).</summary>
-    internal enum Mat { Shroud, Pcb, Plate, Steel, Glass, Lit, Copper, Gold, Alu, Black, Led, Floor }
+    internal enum Mat { Shroud, Pcb, Plate, Steel, Glass, Lit, Copper, Gold, Alu, Black, Led, Floor, Chip }
 
     /// <summary>Collects simple parts into one triangle mesh. Vertex = position, normal, material (7 floats).</summary>
     internal sealed class MeshBuilder
@@ -90,10 +90,26 @@ namespace GpuLab
         public static readonly double[] Fans = { -9.6, 0, 9.6 };
         public const double FanR = 4.35;
 
-        public static MeshBuilder Card()
+        /// <summary>Where the memory chips sit around the GPU: x, y, and 1 = turned a quarter. GameBoard prints their names at the same places.</summary>
+        public static readonly double[,] Memory = { { -4.1, 1.75, 1 }, { -4.1, 0, 1 }, { -4.1, -1.75, 1 }, { 4.1, 1.75, 1 }, { 4.1, 0, 1 }, { 4.1, -1.75, 1 }, { -1.75, 4.1, 0 }, { 0, 4.1, 0 }, { 1.75, 4.1, 0 }, { -1.75, -4.1, 0 }, { 0, -4.1, 0 }, { 1.75, -4.1, 0 } };
+        private static readonly double[] Plugs = { 8.2, 10.6 };
+
+        /// <summary>One 8-pin power connector: a black block with eight square holes in its outer face, a gold pin deep in each, and the clip on top.</summary>
+        private void Plug(double x)
+        {
+            const double pitch = .46, y0 = 4.7, y1 = 6.5, z0 = .12; double wide = 4 * pitch + .1, high = 2 * pitch + .1;
+            Box(x, y0 + .2, z0 + high / 2, wide, .4, high, Mat.Black);
+            for (int i = 0; i <= 4; i++) Box(x + (i - 2) * pitch, (y0 + y1) / 2, z0 + high / 2, .1, y1 - y0, high, Mat.Black);
+            for (int j = 0; j <= 2; j++) Box(x, (y0 + y1) / 2, z0 + .05 + j * pitch, wide, y1 - y0, .1, Mat.Black);
+            for (int i = 0; i < 4; i++) for (int j = 0; j < 2; j++) Box(x + (i - 1.5) * pitch, 5.7, z0 + .05 + (j + .5) * pitch, .17, 1.3, .17, Mat.Gold);
+            Box(x, y1 - .3, z0 + high + .06, .6, .5, .12, Mat.Black); Box(x, y1 - .1, z0 + high + .16, .6, .1, .12, Mat.Black);
+        }
+
+        /// <summary>The board with everything soldered on it. Two cards in the background show it without a cooler.</summary>
+        public static MeshBuilder Board()
         {
             var p = new MeshBuilder(); var rnd = new Random(5); Func<double, double, double> R = (a, b) => a + (b - a) * rnd.NextDouble();
-            p.Box(0, 0, 0, 30, 12, .16, Mat.Pcb); p.Box(-1, 0, -.34, 29, 11.8, .12, Mat.Plate); p.Box(-9, -6.35, 0, 8.6, .8, .15, Mat.Pcb);
+            p.Box(0, 0, 0, 30, 12, .16, Mat.Pcb); p.Box(-9, -6.35, 0, 8.6, .8, .15, Mat.Pcb);
             for (int i = 0; i < 82; i++)                                        // contacts: slightly domed gold, so each one catches the light
                 if (i != 11 && i != 12)
                     for (int s = -1; s <= 1; s += 2)
@@ -102,12 +118,18 @@ namespace GpuLab
                         for (int u = 0; u < 9; u++) for (int v = 0; v < 7; v++) { double a = u / 4.0 - 1, b = v / 3.0 - 1; g[u, v] = new V3(-13.2 + i * .103 + b * .043, -6.38 + a * .33, s * (.079 + .014 * (1 - b * b * b * b) * (1 - Math.Pow(a, 8)))); }
                         p.Sheet(g, Mat.Gold, false);
                     }
-            p.Box(0, 0, .32, 4.2, 4.2, .3, Mat.Steel); p.Box(0, 0, .62, 6.5, 6.5, .35, Mat.Copper);
-            for (int i = 0; i < 8; i++) p.Box(4.1 * Math.Cos(i * Math.PI / 4), 3.9 * Math.Sin(i * Math.PI / 4), .22, 1.3, 1.1, .16, Mat.Black);
+            p.Box(0, 0, .14, 5, 5, .12, Mat.Chip); for (int s = -1; s <= 1; s += 2) { p.Box(s * 2.36, 0, .23, .28, 5, .1, Mat.Steel); p.Box(0, s * 2.36, .23, 4.44, .28, .1, Mat.Steel); }
+            p.Box(0, 0, .28, 2.9, 2.5, .16, Mat.Steel);                         // the GPU itself: a bare mirror in its frame
+            var taken = new List<RectangleF> { new RectangleF(-2.7f, -2.7f, 5.4f, 5.4f), new RectangleF(-11.2f, -4.7f, 4.4f, 9), new RectangleF(5.9f, -4.7f, 4.4f, 9), new RectangleF(7, 4.4f, 4.8f, 1.8f) };
+            for (int i = 0; i < Memory.GetLength(0); i++)
+            {
+                bool turn = Memory[i, 2] > 0; double x = Memory[i, 0], y = Memory[i, 1], l = turn ? 1.2 : 1.4, w = turn ? 1.4 : 1.2; taken.Add(new RectangleF((float)(x - l / 2 - .1), (float)(y - w / 2 - .1), (float)l + .2f, (float)w + .2f));
+                p.Box(x, y, .11, l - .08, w - .08, .06, Mat.Pcb); p.Box(x, y, .2, l, w, .13, Mat.Chip, .97, .97);
+            }
+            foreach (double x in Plugs) p.Plug(x);
             foreach (double x0 in new[] { -10.5, 6.6 })
                 for (int i = 0; i < 5; i++)
                     for (int j = 0; j < 2; j++) { double y = -4 + i * 1.9, x = x0 + 2.6 + j * .75; p.Box(x0 + j * 1.4, y, .42, 1.05, 1.05, .62, Mat.Black, .9, .9); p.Rod(new V3(x, y, .08), new V3(x, y, .8), .3, Mat.Alu, 24); }
-            var taken = new List<RectangleF>();
             for (int g = 0; g < 400; g++)                                       // small parts in tidy rows, as on a real board
             {
                 bool turn = rnd.Next(2) == 0; double l = R(.12, .24), w = l * .55, x0 = R(-14.2, 13), y0 = g < 80 ? (g % 2 == 0 ? -5.72 : 5.72) : R(-5.2, 5.2); int n = rnd.Next(2, 8); if (g < 80) turn = true;
@@ -118,8 +140,19 @@ namespace GpuLab
                     p.Box(x, y0, .12, a, b, .08, m); for (int s = -1; s <= 1; s += 2) p.Box(x + (turn ? 0 : s * l * .5), y0 + (turn ? s * l * .5 : 0), .115, turn ? a : l * .22, turn ? l * .22 : b, .085, Mat.Alu);
                 }
             }
-            for (int i = 0; i < 118; i++) p.Box(-14.2 + i * .2425, 0, 2.05, .035, 11, 2.3, Mat.Alu);    // fins, open air between them
-            for (int s = -1; s <= 1; s += 2) for (int k = 0; k < 2; k++) p.Box(0, s * 5.2, .95 + k * 2.2, 28.5, .05, .05, Mat.Alu);   // the thin rods that hold them
+            p.Box(-15.6, 0, 1.8, .12, 12.6, 5.6, Mat.Alu);                      // slot bracket, ports, vents
+            for (int i = 0; i < 4; i++) { p.Box(-15.7, -4 + i * 1.9, .5, .12, 1.4, .55, Mat.Black); p.Box(-15.74, -4 + i * 1.9, .5, .1, 1, .22, Mat.Gold); p.Box(-14.7, -4 + i * 1.9, .4, 1.7, 1.4, .6, Mat.Steel); }
+            for (int i = 0; i < 22; i++) for (int j = 0; j < 4; j++) p.Rod(new V3(-15.72, -5.2 + i * .5, 1.8 + j * .55), new V3(-15.6, -5.2 + i * .5, 1.8 + j * .55), .17, Mat.Black, 6);
+            return p;
+        }
+
+        /// <summary>Everything that is screwed onto the board: heatsink, fan frame, back plate.</summary>
+        public static MeshBuilder Cooler()
+        {
+            var p = new MeshBuilder(); p.Box(-1, 0, -.34, 29, 11.8, .12, Mat.Plate); p.Box(0, 0, .62, 6.5, 6.5, .35, Mat.Copper);
+            for (int i = 0; i < 118; i++) { double x = -14.2 + i * .2425; bool notch = x > 6.9 && x < 11.9; p.Box(x, notch ? -.55 : 0, 2.05, .035, notch ? 9.9 : 11, 2.3, Mat.Alu); }    // fins, open air between them, cut back over the power connectors
+            for (int k = 0; k < 2; k++) p.Box(0, -5.2, .95 + k * 2.2, 28.5, .05, .05, Mat.Alu);   // the thin rods that hold them
+            p.Box(-3.7, 5.2, .95, 21.1, .05, .05, Mat.Alu); p.Box(13.1, 5.2, .95, 2.3, .05, .05, Mat.Alu); p.Box(0, 5.2, 3.15, 28.5, .05, .05, Mat.Alu);
             for (int k = 0; k < 7; k++)                                         // heatpipes that leave the fins at both ends
             {
                 double y = -4.2 + k * 1.4, e = 15 + .15 * (k % 2); var c = new List<V3> { new V3(-2.8, y * .6, .8), new V3(-6, y * .8, 1), new V3(-10, y, 1.3), new V3(-14, y, 1.4) };
@@ -148,11 +181,6 @@ namespace GpuLab
                 p.Box(0, s * 6.13, 3.9, 7, .12, .8, Mat.Lit);
                 for (int i = 0; i < 60; i++) if (Math.Abs(-14 + i * .475) > 3.8) p.Box(-14 + i * .475, s * 6.06, 3.9, .2, .12, .8, Mat.Black);
             }
-            p.Box(-15.6, 0, 1.8, .12, 12.6, 5.6, Mat.Alu);                      // slot bracket, ports, vents
-            for (int i = 0; i < 4; i++) { p.Box(-15.7, -4 + i * 1.9, .5, .12, 1.4, .55, Mat.Black); p.Box(-15.74, -4 + i * 1.9, .5, .1, 1, .22, Mat.Gold); }
-            for (int i = 0; i < 22; i++) for (int j = 0; j < 4; j++) p.Rod(new V3(-15.72, -5.2 + i * .5, 1.8 + j * .55), new V3(-15.6, -5.2 + i * .5, 1.8 + j * .55), .17, Mat.Black, 6);
-            p.Box(9, 5.7, .8, 2.4, 1.2, 1.1, Mat.Black);                        // power connector
-            for (int i = 0; i < 6; i++) for (int j = 0; j < 2; j++) p.Box(8 + i * .4, 6.31, .58 + j * .42, .24, .04, .24, Mat.Gold);
             return p;
         }
 
@@ -222,6 +250,17 @@ namespace GpuLab
                         int x = rnd.Next(30, W - 120), y = rnd.Next(30, H - 170); var box = new Rectangle(x - 12, y - 12, 130, 46); if (marks.Exists(q => q.IntersectsWith(box))) continue; marks.Add(box);
                         g.DrawRectangle(ink, x, y, 34, 20); g.DrawString("RCUL"[i % 4] + rnd.Next(100, 999).ToString(), f, b, x + 38, y);
                     }
+                }
+            }
+            using (Graphics g = Graphics.FromImage(bmp)) using (var f = new Font("Arial", 34, FontStyle.Bold, GraphicsUnit.Pixel)) using (var f2 = new Font("Arial", 22, FontStyle.Regular, GraphicsUnit.Pixel)) using (var b = new SolidBrush(Color.FromArgb(0, 0, 255)))
+            {
+                // names of the chips: they stand on the board, so what is printed here shows on their tops (the shader's Chip surface)
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias; Func<double, float> X = x => (float)((x / 30.4 + .5) * W), Y = y => (float)(H - (y + 7) / 13.4 * H);
+                g.FillRectangle(Brushes.Black, X(-2.5), Y(2.5), X(2.5) - X(-2.5), Y(-2.5) - Y(2.5));
+                for (int i = 0; i < MeshBuilder.Memory.GetLength(0); i++)
+                {
+                    g.ResetTransform(); g.TranslateTransform(X(MeshBuilder.Memory[i, 0]), Y(MeshBuilder.Memory[i, 1])); if (MeshBuilder.Memory[i, 2] > 0) g.RotateTransform(90);
+                    g.FillRectangle(Brushes.Black, -98, -84, 196, 168); g.DrawString("GDDR7", f, b, -80, -58); g.DrawString("16Gb  28 Gbps", f2, b, -78, -14); g.DrawString("CL" + (2600 + i * 7) + " KR", f2, b, -78, 14); g.FillEllipse(b, 58, 46, 14, 14);
                 }
             }
             bmp.RotateFlip(RotateFlipType.RotateNoneFlipY); return bmp;
