@@ -26,7 +26,7 @@ namespace GpuLab
             var menu = new ContextMenuStrip { Font = Font };
             menu.Items.Add("Stress test (until Esc)", null, delegate { StartGame(GameKind.Stress); });
             menu.Items.Add("Benchmark (about 2 minutes)", null, delegate { StartGame(GameKind.Benchmark); });
-            menu.Items.Add("Compare with stock (about 4 minutes)", null, delegate { CompareWithStock(_btnGame); });
+            menu.Items.Add("Compare with stock (about 5 minutes)", null, delegate { CompareWithStock(_btnGame); });
             _btnGame.Click += delegate { menu.Show(_btnGame, new Point(0, _btnGame.Height)); };
             card.Controls.Add(_btnGame);
         }
@@ -63,7 +63,7 @@ namespace GpuLab
         /// <summary>A setting is applied: that one against stock. Stock is applied: a menu of the scan's results.</summary>
         private void CompareWithStock(Control under)
         {
-            if (!GameAllowed()) return; ReadCurve(); ReadMemory();
+            if (!GameAllowed(true)) return; ReadCurve(); ReadMemory();
             string name; List<KeyValuePair<string, SavedCurve>> modes = GameModes(out name); SavedCurve on = AppliedLabCurve(); int mem = _memOk ? _memNow : 0;
             bool edited = _curve != null && _curve.Any(p => p.OffsetMhz != 0);
             if (on != null) { on.MemMhz = mem; Compare(name, on, true); return; }
@@ -77,19 +77,24 @@ namespace GpuLab
         private void Compare(string name, SavedCurve c, bool applied)
         {
             string what = name + " (" + c.Mhz + " MHz @ " + c.Mv + " mV" + (c.MemMhz != 0 ? ", memory " + c.MemMhz.ToString("+0;-0") + " MHz" : "") + ")";
-            if (MessageBox.Show(this, "Compare stock with " + what + "?\n\nThe game scene runs full screen for about 4 minutes. The lab switches the GPU between the two by itself and measures each one twice. Afterwards the GPU is back on " + (applied ? "your setting" : "stock") + ".\n\nClose games first, don't use the PC meanwhile, and press Esc to stop.", "Compare with stock", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            if (MessageBox.Show(this, "Compare stock with " + what + "?\n\nThe game scene runs full screen for about 5 minutes. The lab switches the GPU between the two by itself and measures each one twice. Afterwards the GPU is back on " + (applied ? "your setting" : "stock") + ".\n\nClose games first, don't use the PC meanwhile, and press Esc to stop.", "Compare with stock", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             var sw = new CurveSwitch(c, new List<ScanPoint>(_plan)); RunGame(new GameRun { Kind = GameKind.Compare, Switch = sw.To, StartsWithMode = applied, HoldSeconds = -1 }, name, sw);
         }
 
-        private bool GameAllowed()
+        private bool GameAllowed(bool measures)
         {
             if (_dry || LabBusy || MemScanRunning || Blocked()) return false;
+            if (measures)
+            {
+                int busy = 100; for (int i = 0; i < 5; i++) { try { busy = Math.Min(busy, _nvml.Read().LoadPct); } catch { busy = 0; } Thread.Sleep(120); }   // the lowest of a few: one busy moment of the desktop is nothing
+                if (busy >= 15 && MessageBox.Show(this, "Another program is using the GPU right now (" + busy + " % load), so the numbers would be wrong.\n\nClose games and other 3D programs first. Measure anyway?", "Game test", MessageBoxButtons.YesNo) != DialogResult.Yes) return false;
+            }
             if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline) { MessageBox.Show(this, "The PC is on battery: the GPU is held far below its normal speed. Plug it in first.", "Game test"); return false; }
             return true;
         }
         private void StartGame(GameKind kind)
         {
-            if (!GameAllowed()) return; ReadCurve(); string name; GameModes(out name); RunGame(new GameRun { Kind = kind, HoldSeconds = -1 }, name ?? "Stock", null);
+            if (!GameAllowed(kind != GameKind.Stress)) return; ReadCurve(); string name; GameModes(out name); RunGame(new GameRun { Kind = kind, HoldSeconds = -1 }, name ?? "Stock", null);
         }
 
         private void RunGame(GameRun run, string name, CurveSwitch sw)

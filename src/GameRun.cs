@@ -222,6 +222,11 @@ namespace GpuLab
         /// <summary>The numbers at the end, over the last picture. The GPU rests meanwhile.</summary>
         private void Results(GameForm f, Stopwatch clock)
         {
+            f.Scene.SetHud(DrawResults(), true); double from = clock.Elapsed.TotalSeconds;
+            while (!f.IsDisposed && !_stop && (HoldSeconds < 0 || clock.Elapsed.TotalSeconds - from < HoldSeconds)) { Application.DoEvents(); if (f.IsDisposed) break; f.ShowLast(); Thread.Sleep(40); }
+        }
+        internal Bitmap DrawResults()
+        {
             using (Graphics g = Sheet(1240, Kind == GameKind.Compare && Finished ? 700 : 560))
             {
                 Text(g, Kind == GameKind.Compare ? "STOCK AGAINST " + Mode.Name.ToUpperInvariant() : Kind == GameKind.Stress ? "STRESS TEST" : "BENCHMARK", 30, true, Blue, 40, 28); Text(g, "Esc to close", 22, false, Grey, 1200, 34, true); if (Disturbed) Text(g, "Another window was in front during the test: it may have used the GPU, so don't trust these numbers.", 22, true, Warm, 42, 66);
@@ -241,8 +246,7 @@ namespace GpuLab
                     Text(g, "Held back by: " + Mode.Limits + (SteadyAt >= 0 ? "   \u00B7   temperature steady after " + Clock(SteadyAt) : ""), 24, false, Grey, 42, 505);
                 }
             }
-            f.Scene.SetHud(_hud, true); double from = clock.Elapsed.TotalSeconds;
-            while (!f.IsDisposed && !_stop && (HoldSeconds < 0 || clock.Elapsed.TotalSeconds - from < HoldSeconds)) { Application.DoEvents(); if (f.IsDisposed) break; f.ShowLast(); Thread.Sleep(40); }
+            return _hud;
         }
 
         public double Noise { get { return Math.Max(Stock.SpreadPct, Mode.SpreadPct); } }

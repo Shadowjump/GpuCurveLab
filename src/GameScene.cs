@@ -19,9 +19,9 @@ namespace GpuLab
         public delegate void DSrc(uint s, int n, string[] src, int[] len); public delegate void DIv(uint s, uint name, out int v); public delegate void DLog(uint s, int max, out int len, StringBuilder log);
         public delegate int DLoc(uint p, string name); public delegate void DU1i(int l, int v); public delegate void DU1f(int l, float v); public delegate void DUfv(int l, int n, float[] v); public delegate void DUiv(int l, int n, int[] v); public delegate void DUm(int l, int n, byte tr, float[] v);
         public delegate void DAttr(uint i, int n, uint type, byte norm, int stride, IntPtr off); public delegate void DFbTex(uint t, uint a, uint tex, int level); public delegate void DFbLayer(uint t, uint a, uint tex, int level, int layer); public delegate uint DCheck(uint t);
-        public delegate void DBufs(int n, uint[] b); public delegate void DInst(uint mode, int n, uint type, IntPtr off, int inst); public delegate void DSt2(uint t, int lv, uint f, int w, int h); public delegate void DSt3(uint t, int lv, uint f, int w, int h, int d); public delegate bool DSwap(int i);
+        public delegate void DBufs(int n, uint[] b); public delegate void DInst(uint mode, int n, uint type, IntPtr off, int inst); public delegate void DSt2(uint t, int lv, uint f, int w, int h); public delegate void DSt3(uint t, int lv, uint f, int w, int h, int d); public delegate bool DSwap(int i); public delegate void DSam(uint s, uint name, int v);
         public static DR glCreateProgram; public static DU_U glCreateShader; public static DU glCompileShader, glLinkProgram, glUseProgram, glDeleteShader, glActiveTexture, glBindVertexArray, glEnableVertexAttribArray, glGenerateMipmap;
-        public static DUU glAttachShader, glBindBuffer, glBindFramebuffer; public static DGen glGenVertexArrays, glGenBuffers, glGenFramebuffers; public static DData glBufferData; public static DSrc glShaderSource;
+        public static DUU glAttachShader, glBindBuffer, glBindFramebuffer; public static DGen glGenVertexArrays, glGenBuffers, glGenFramebuffers, glGenSamplers; public static DSam glSamplerParameteri; public static DUU glBindSampler; public static DData glBufferData; public static DSrc glShaderSource;
         public static DIv glGetShaderiv, glGetProgramiv; public static DLog glGetShaderInfoLog, glGetProgramInfoLog; public static DLoc glGetUniformLocation; public static DU1i glUniform1i; public static DU1f glUniform1f; public static DUfv glUniform3fv; public static DUiv glUniform1iv; public static DUm glUniformMatrix4fv;
         public static DAttr glVertexAttribPointer; public static DFbTex glFramebufferTexture; public static DFbLayer glFramebufferTextureLayer; public static DCheck glCheckFramebufferStatus; public static DBufs glDrawBuffers; public static DInst glDrawElementsInstanced; public static DSt2 glTexStorage2D; public static DSt3 glTexStorage3D; public static DSwap wglSwapIntervalEXT;
 
@@ -62,10 +62,10 @@ namespace GpuLab
     /// <summary>How much work the game scene does per pixel.</summary>
     internal sealed class GameQuality
     {
-        public int TexLayers = 3, AoSamples = 32, ShadowTaps = 8, FogSteps = 8, SsrRays = 4, SsrSteps = 64, ShadowSize = 2048;
+        public int TexLayers = 3, AoSamples = 20, ShadowTaps = 6, FogSteps = 6, SsrRays = 2, SsrSteps = 40, ShadowSize = 2048, GiRays = 2, GiSteps = 12;
         public string Fill(string src)
         {
-            return src.Replace("TEXLAYERS", TexLayers.ToString()).Replace("AOSAMPLES", AoSamples.ToString()).Replace("SHADOWTAPS", ShadowTaps.ToString()).Replace("FOGSTEPS", FogSteps.ToString()).Replace("SSRRAYS", SsrRays.ToString()).Replace("SSRSTEPS", SsrSteps.ToString());
+            return src.Replace("TEXLAYERS", TexLayers.ToString()).Replace("AOSAMPLES", AoSamples.ToString()).Replace("SHADOWTAPS", ShadowTaps.ToString()).Replace("FOGSTEPS", FogSteps.ToString()).Replace("SSRRAYS", SsrRays.ToString()).Replace("SSRSTEPS", SsrSteps.ToString()).Replace("GIRAYS", GiRays.ToString()).Replace("GISTEPS", GiSteps.ToString());
         }
     }
 
@@ -92,6 +92,7 @@ namespace GpuLab
         private struct Buf { public uint Vao; public int Count; }
 
         private readonly Prog _mesh, _shadow, _ao, _light, _reflect, _smooth, _down, _up, _final, _show, _lens;
+        private readonly Prog _gi; private readonly uint _giT, _giFb, _plain;   // _plain: reads the shadow pictures as numbers
         private readonly Buf _board, _card, _rotor, _table; private readonly uint _empty;
         private readonly uint[] _tx = new uint[5], _shadowFb = new uint[4], _hist = new uint[4], _histFb = new uint[4], _glow = new uint[Bloom], _glowFb = new uint[Bloom];
         private readonly uint _alb, _nrm, _emi, _vel, _dep, _gFb, _aoT, _aoFb, _col, _colFb, _ref, _refFb, _out, _outFb, _shadowT;
@@ -177,15 +178,16 @@ namespace GpuLab
             W = w; H = h; _q = q;
             _mesh = Make(GameShaders.Mesh, GameShaders.Material); _shadow = Make(GameShaders.Shadow, GameShaders.Nothing); _ao = Make(GameShaders.Full, GameShaders.Occlusion); _light = Make(GameShaders.Full, GameShaders.Light); _reflect = Make(GameShaders.Full, GameShaders.Reflect);
             _smooth = Make(GameShaders.Full, GameShaders.Smooth); _down = Make(GameShaders.Full, GameShaders.Down); _up = Make(GameShaders.Full, GameShaders.Up); _final = Make(GameShaders.Full, GameShaders.Final); _show = Make(GameShaders.Full, GameShaders.Show);
-            _lens = Make(GameShaders.Full, GameShaders.Lens);
+            _gi = Make(GameShaders.Full, GameShaders.Bounce); _lens = Make(GameShaders.Full, GameShaders.Lens);
             _board = Upload(MeshBuilder.Board(), 9); _card = Upload(MeshBuilder.Cooler(), Cooled); _rotor = Upload(MeshBuilder.Rotor(), Cooled * 3); _table = Upload(MeshBuilder.Table(), 1); Gl.glGenVertexArrays(1, out _empty);
 
             _alb = Tex(w, h, 0x8058, false); _nrm = Tex(w, h, 0x881A, false); _emi = Tex(w, h, 0x8C3A, false); _vel = Tex(w, h, 0x822F, false); _dep = Tex(w, h, 0x8CAC, false); _gFb = Target(_dep, _alb, _nrm, _emi, _vel);
-            _aoT = Tex(w, h, 0x8229, true); _aoFb = Target(0, _aoT); _col = Tex(w, h, 0x8C3A, true); _colFb = Target(0, _col); _ref = Tex(w, h, 0x8C3A, true); _refFb = Target(0, _ref); _out = Tex(w, h, 0x8058, true); _outFb = Target(0, _out);
+            _aoT = Tex(w, h, 0x8229, true); _aoFb = Target(0, _aoT); _col = Tex(w, h, 0x8C3A, true); _colFb = Target(0, _col); _giT = Tex(w, h, 0x8C3A, true); _giFb = Target(0, _giT); _ref = Tex(w, h, 0x8C3A, true); _refFb = Target(0, _ref); _out = Tex(w, h, 0x8058, true); _outFb = Target(0, _out);
             for (int i = 0; i < 4; i++) { _hist[i] = Tex(w, h, 0x8C3A, true); _histFb[i] = Target(0, _hist[i]); }
             for (int i = 0; i < Bloom; i++) { _glow[i] = Tex(Math.Max(1, w >> (i + 1)), Math.Max(1, h >> (i + 1)), 0x8C3A, true); _glowFb[i] = Target(0, _glow[i]); }
             Gl.glGenTextures(1, out _shadowT); Gl.glBindTexture(TA, _shadowT); Gl.glTexStorage3D(TA, 1, 0x8CAC, q.ShadowSize, q.ShadowSize, 4);
             Gl.glTexParameteri(TA, 0x2801, 0x2601); Gl.glTexParameteri(TA, 0x2800, 0x2601); Gl.glTexParameteri(TA, 0x2802, 0x812F); Gl.glTexParameteri(TA, 0x2803, 0x812F); Gl.glTexParameteri(TA, 0x884C, 0x884E); Gl.glTexParameteri(TA, 0x884D, 0x0203);
+            Gl.glGenSamplers(1, out _plain); foreach (uint k in new uint[] { 0x2800, 0x2801 }) Gl.glSamplerParameteri(_plain, k, 0x2600); Gl.glSamplerParameteri(_plain, 0x2802, 0x812F); Gl.glSamplerParameteri(_plain, 0x2803, 0x812F); Gl.glSamplerParameteri(_plain, 0x884C, 0);
             for (int i = 0; i < 4; i++) { Gl.glGenFramebuffers(1, out _shadowFb[i]); Gl.glBindFramebuffer(FB, _shadowFb[i]); Gl.glFramebufferTextureLayer(FB, DEPTH, _shadowT, 0, i); Gl.glDrawBuffers(0, new uint[1]); }
 
             Gl.glDisable(0x0B71); Prog bake = Make(GameShaders.Full, GameShaders.Bake); const int S = 4096;
@@ -219,9 +221,9 @@ namespace GpuLab
             var fans = new float[27 * 16];
             for (int i = 0; i < 9; i++) { var m = new float[16]; Array.Copy(_cards, i * 16, m, 0, 16); for (int k = 0; k < 3; k++) Put(fans, i * 3 + k, M4.Mul(M4.Mul(m, M4.Move(MeshBuilder.Fans[k], 0, 3.85)), M4.RotZ(t * (7 + .4 * k)))); }
             _fansWas = _fans ?? fans; _fans = fans;
-            double a = 2 * Math.PI * t / Lap, c = a - 1.9, R = 25 + 5 * Math.Sin(2 * a + .4); var eye = new V3(R * Math.Cos(c), .82 * R * Math.Sin(c), 13 + 6 * Math.Sin(3 * a + .5)); var aim = new V3(3 * Math.Sin(a), 0, 1.6);
+            double a = 2 * Math.PI * t / Lap, c = a - 1.9, R = 22 + 4 * Math.Sin(2 * a + .4); var eye = new V3(R * Math.Cos(c), .82 * R * Math.Sin(c), 12 + 5 * Math.Sin(3 * a + .5)); var aim = new V3(3 * Math.Sin(a), 0, 1.6);
             for (int i = 0; i < 9; i++) { double k = i == 0 ? 0 : .5 + .5 * Math.Sin(a * 4 + i * 1.7); _led[i * 3] = (float)(.10 + .38 * k); _led[i * 3 + 1] = (float)(.62 - .44 * k); _led[i * 3 + 2] = 1; }
-            float[] view = M4.Look(eye, aim), lens = M4.Lens(.66, (double)W / H, .5, 700), nvp = M4.Mul(lens, view), pvp = _vpWas ?? nvp; _vpWas = nvp;
+            float[] view = M4.Look(eye, aim), lens = M4.Lens(.64, (double)W / H, .5, 700), nvp = M4.Mul(lens, view), pvp = _vpWas ?? nvp; _vpWas = nvp;
             var jl = (float[])lens.Clone(); int hi = _n % 16 + 1; jl[8] += (float)((Halton(hi, 2) - .5) * 2 / W); jl[9] += (float)((Halton(hi, 3) - .5) * 2 / H); float[] vp = M4.Mul(jl, view), ivp = M4.Inverse(vp), e = { (float)eye.X, (float)eye.Y, (float)eye.Z };
 
             Gl.glEnable(0x0B71); Gl.glDepthFunc(0x0201); Gl.glDepthMask(1); Gl.glDisable(0x0BE2);
@@ -236,8 +238,9 @@ namespace GpuLab
             _mesh.M("M", _cards).M("PM", _cards); Draw(_board, 9); Draw(_card, Cooled); _mesh.M("M", fans).M("PM", _fansWas); Draw(_rotor, Cooled * 3); _mesh.M("M", M4.Move(0, 0, 0)).M("PM", M4.Move(0, 0, 0)); Draw(_table, 1);
 
             Gl.glDisable(0x0B71); Common(_ao, _aoFb, vp, ivp, e); Screen();
-            Common(_light, _colFb, vp, ivp, e).T("ao", 3, _aoT).T("emi", 4, _emi).T("shw", 5, _shadowT, TA).M("LVP", _lvp).V("rings", _rings).V("LED", _led); Screen();
-            Common(_reflect, _refFb, vp, ivp, e).T("col", 3, _col).T("ao", 4, _aoT); Screen();
+            Common(_light, _colFb, vp, ivp, e).T("ao", 3, _aoT).T("emi", 4, _emi).T("shw", 5, _shadowT, TA).M("LVP", _lvp).T("shd", 6, _shadowT, TA).V("rings", _rings).V("LED", _led); Gl.glBindSampler(6, _plain); Screen(); Gl.glBindSampler(6, 0);
+            Common(_gi, _giFb, vp, ivp, e).T("col", 3, _col); Screen();
+            Common(_reflect, _refFb, vp, ivp, e).T("col", 3, _col).T("ao", 4, _aoT).T("gi", 5, _giT); Screen();
             int now = _checking ? 2 : _n & 1, was = _checking ? 3 : 1 - now; Gl.glBindFramebuffer(FB, _histFb[now]); _smooth.Use().T("col", 0, _ref).T("hist", 1, _hist[was]).T("vel", 2, _vel).F("fresh", _cut ? 1 : 0); Screen(); _cut = false;
             Gl.glBindFramebuffer(FB, _refFb); _lens.Use().T("col", 0, _hist[now]).T("dep", 1, _dep).T("vel", 2, _vel).F("focus", (float)Math.Sqrt(V3.Dot(aim - eye, aim - eye)) * .93f); Screen();
             for (int i = 0; i < Bloom; i++) { Gl.glViewport(0, 0, Math.Max(1, W >> (i + 1)), Math.Max(1, H >> (i + 1))); Gl.glBindFramebuffer(FB, _glowFb[i]); _down.Use().T("col", 0, i == 0 ? _ref : _glow[i - 1]).F("first", i == 0 ? 1 : 0); Screen(); }
@@ -255,7 +258,7 @@ namespace GpuLab
         {
             Gl.glBindFramebuffer(FB, 0); Gl.glViewport(0, 0, w, h); Gl.glClearColor(0, 0, 0, 1); Gl.glClear(0x4000); double k = Math.Min((double)w / W, (double)h / H); int a = (int)(W * k), b = (int)(H * k);
             Gl.glViewport((w - a) / 2, (h - b) / 2, a, b); _show.Use().T("col", 0, _out); Screen(); if (_hud == 0) return;
-            double z = Math.Max(.62, h / 1440.0); if (_hudCentre) z = Math.Min(z * 1.15, Math.Min(w * .96 / _hudSize.Width, h * .96 / _hudSize.Height)); int hw = (int)(_hudSize.Width * z), hh = (int)(_hudSize.Height * z);
+            double z = Math.Max(.62, h / 1440.0); if (!_hudCentre) z *= .62; else z = Math.Min(z * 1.15, Math.Min(w * .96 / _hudSize.Width, h * .96 / _hudSize.Height)); int hw = (int)(_hudSize.Width * z), hh = (int)(_hudSize.Height * z);
             if (_hudCentre) Gl.glViewport((w - hw) / 2, (h - hh) / 2, hw, hh); else Gl.glViewport((int)(40 * z), (int)(40 * z), hw, hh); Gl.glEnable(0x0BE2); Gl.glBlendFunc(1, 0x0303); _show.Use().T("col", 0, _hud); Screen(); Gl.glDisable(0x0BE2);
         }
         public void Save(string file)

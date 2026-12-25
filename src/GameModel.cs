@@ -109,13 +109,15 @@ namespace GpuLab
         public static MeshBuilder Board()
         {
             var p = new MeshBuilder(); var rnd = new Random(5); Func<double, double, double> R = (a, b) => a + (b - a) * rnd.NextDouble();
-            p.Box(0, 0, 0, 30, 12, .16, Mat.Pcb); p.Box(-9, -6.35, 0, 8.6, .8, .15, Mat.Pcb);
-            for (int i = 0; i < 82; i++)                                        // contacts: slightly domed gold, so each one catches the light
+            p.Box(0, 0, 0, 30, 12, .16, Mat.Pcb); 
+            // PCI Express x16 edge, real measures: 82 contacts every 1 mm, the 1.9 mm notch after the 11th about 5.7 cm from the bracket, 1 cm deep, the hook for the slot's latch behind it
+            p.Box(-10.445, -6.48, 0, 1.19, 1, .15, Mat.Pcb); p.Box(-6.005, -6.48, 0, 7.31, 1, .15, Mat.Pcb); p.Box(-2.0, -6.3, 0, .35, .7, .15, Mat.Pcb); p.Box(-1.72, -6.52, 0, .3, .26, .15, Mat.Pcb);
+            for (int i = 0; i < 84; i++)                                        // contacts: slightly domed gold, so each one catches the light
                 if (i != 11 && i != 12)
                     for (int s = -1; s <= 1; s += 2)
                     {
                         var g = new V3[9, 7];
-                        for (int u = 0; u < 9; u++) for (int v = 0; v < 7; v++) { double a = u / 4.0 - 1, b = v / 3.0 - 1; g[u, v] = new V3(-13.2 + i * .103 + b * .043, -6.38 + a * .33, s * (.079 + .014 * (1 - b * b * b * b) * (1 - Math.Pow(a, 8)))); }
+                        for (int u = 0; u < 9; u++) for (int v = 0; v < 7; v++) { double a = u / 4.0 - 1, b = v / 3.0 - 1; g[u, v] = new V3(-10.93 + i * .103 + b * .037, -6.52 + a * .38, s * (.079 + .014 * (1 - b * b * b * b) * (1 - Math.Pow(a, 8)))); }
                         p.Sheet(g, Mat.Gold, false);
                     }
             p.Box(0, 0, .14, 5, 5, .12, Mat.Chip); for (int s = -1; s <= 1; s += 2) { p.Box(s * 2.36, 0, .23, .28, 5, .1, Mat.Steel); p.Box(0, s * 2.36, .23, 4.44, .28, .1, Mat.Steel); }
@@ -153,10 +155,10 @@ namespace GpuLab
             for (int i = 0; i < 118; i++) { double x = -14.2 + i * .2425; bool notch = x > 6.9 && x < 11.9; p.Box(x, notch ? -.55 : 0, 2.05, .035, notch ? 9.9 : 11, 2.3, Mat.Alu); }    // fins, open air between them, cut back over the power connectors
             for (int k = 0; k < 2; k++) p.Box(0, -5.2, .95 + k * 2.2, 28.5, .05, .05, Mat.Alu);   // the thin rods that hold them
             p.Box(-3.7, 5.2, .95, 21.1, .05, .05, Mat.Alu); p.Box(13.1, 5.2, .95, 2.3, .05, .05, Mat.Alu); p.Box(0, 5.2, 3.15, 28.5, .05, .05, Mat.Alu);
-            for (int k = 0; k < 7; k++)                                         // heatpipes that leave the fins at both ends
+            for (int k = 0; k < 7; k++)                                         // heatpipes that leave the fins at both ends; e0: at the slot bracket (x = -15.54) they turn earlier and stay behind it
             {
-                double y = -4.2 + k * 1.4, e = 15 + .15 * (k % 2); var c = new List<V3> { new V3(-2.8, y * .6, .8), new V3(-6, y * .8, 1), new V3(-10, y, 1.3), new V3(-14, y, 1.4) };
-                for (int i = 0; i <= 16; i++) { double q = Math.PI * i / 16; c.Add(new V3(-e - .55 * Math.Sin(q), y, 2 - .6 * Math.Cos(q))); }
+                double y = -4.2 + k * 1.4, e = 15 + .15 * (k % 2), e0 = 14.4 + .12 * (k % 2); var c = new List<V3> { new V3(-2.8, y * .6, .8), new V3(-6, y * .8, 1), new V3(-10, y, 1.3), new V3(-14, y, 1.4) };
+                for (int i = 0; i <= 16; i++) { double q = Math.PI * i / 16; c.Add(new V3(-e0 - .55 * Math.Sin(q), y, 2 - .6 * Math.Cos(q))); }
                 for (int i = 0; i < 20; i++) c.Add(new V3(-14 + 28 * i / 19.0, y, 2.6));
                 for (int i = 0; i <= 16; i++) { double q = Math.PI * i / 16; c.Add(new V3(e + .55 * Math.Sin(q), y, 2 + .6 * Math.Cos(q))); }
                 c.Add(new V3(14, y, 1.4)); c.Add(new V3(10, y, 1.3)); c.Add(new V3(6, y * .8, 1)); c.Add(new V3(2.8, y * .6, .8)); p.Pipe(c, .27, Mat.Copper, 24, new V3(0, 1, 0));
