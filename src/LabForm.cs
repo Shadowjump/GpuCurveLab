@@ -200,8 +200,9 @@ namespace GpuLab
                 _tray.Dispose();
                 if (_updHide != null) { _updHide.Stop(); _updHide.Dispose(); _updHide = null; }   // audit F-19
             };
-            FormClosing += delegate
+            FormClosing += delegate(object o, FormClosingEventArgs e)
             {
+                if (_game != null && e.CloseReason != CloseReason.WindowsShutDown) { _closeAfterGame = true; _game.Stop(); e.Cancel = true; return; }   // it first puts the curve back
                 _closing = true;   // from here on, work queued by other threads (update, scan status) is dropped
                 if (_overlay != null) _overlay.Dispose();   // before the sensors it reads
                 // Let the scan write its STOP line and put the curve back before the window (or the process) goes:
@@ -276,7 +277,7 @@ namespace GpuLab
                 catch (Exception ex) { MessageBox.Show(this, "Could not write the report: " + ex.Message, LabPaths.AppName); }
             };
             cur.Controls.Add(_btnApply); cur.Controls.Add(_btnReset); cur.Controls.Add(_btnRead); cur.Controls.Add(_btnInfo);
-            BuildMemoryRow(cur);
+            BuildMemoryRow(cur); BuildGameButton(cur);
             BuildPointsControls(cur);   // safety margin (flat-curve row) + point editor (LabForm.Points.cs)
             _lblUndo = Note("", new Point(320, 124), 130, 20); _lblUndo.Visible = false; cur.Controls.Add(_lblUndo);
             SavedCurve saved = CurveStore.Load();
@@ -410,7 +411,7 @@ namespace GpuLab
             // starts a new row
             y = _btnApply.Bottom + gap; x = pad;
             int right = _cardCurve.ClientSize.Width - pad, bottom = y;
-            var groups = new List<Control[]> { new Control[] { _btnMem, _lblMem } };
+            var groups = new List<Control[]> { new Control[] { _btnMem, _lblMem }, new Control[] { _btnGame } };
             if (_plDefaultMw > 0) groups.Add(new Control[] { _lblPl, _numPl, _lblPlUnit, _btnPl });
             // The reapply tick box moves next to the results once there are some (its twin, _chkAuto2); the point editor,
             // useful only on scan results, takes its place then. Same row count as before the editor existed.
@@ -809,7 +810,7 @@ namespace GpuLab
             catch (InvalidOperationException) { }   // includes ObjectDisposedException: the window went away
         }
 
-        private bool LabBusy { get { return _phaseIdx >= 0 || (_scan != null && _scan.Running); } }
+        private bool LabBusy { get { return _phaseIdx >= 0 || _game != null || (_scan != null && _scan.Running); } }
         /// <summary>An update restarts the lab: not during a profile or scan, the memory scan included (it was left out, so
         /// "Update and restart" cut a running memory scan off; audit FB-08).</summary>
         private bool UpdateMustWait { get { return LabBusy || MemScanRunning; } }
@@ -912,6 +913,7 @@ namespace GpuLab
         // ---------------- live ----------------
         private void Tick()
         {
+            if (_game != null) return;   // the game scene has the GPU and shows the numbers itself
             Sample s = _nvml.Read();
             s.VoltageMv = NvCurve.VoltageMv();
             _last = s;
@@ -945,7 +947,7 @@ namespace GpuLab
             bool profiling = _phaseIdx >= 0;
             if (_profWasRunning && !profiling) _tray.Note("Profile ended", _lblProfile.Text);
             _profWasRunning = profiling;
-            MemoryTick();
+            MemoryTick(); GameButtons();
             WatchOutside();
             WatchStock(s);
             _tray.SetText(MemScanRunning ? string.Format("Memory scan: {0} · {1:F0} GB/s · {2} °C", _memScan.Step == "BASE" ? "stock" : _memScan.StepMhz.ToString("+0") + " MHz", _memScan.LiveGbps, s.TempC)
@@ -1177,8 +1179,7 @@ namespace GpuLab
 
         private void StartProfile()
         {
-            if (_phaseIdx >= 0 || (_scan != null && _scan.Running)) return;
-            if (Blocked()) return;
+            if (LabBusy || Blocked()) return;
             if (_curve == null) { MessageBox.Show(this, "The curve of this GPU could not be read (" + NvCurve.LastError + "), so there is nothing to tune.", "Profile"); return; }
             if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline)
             {
