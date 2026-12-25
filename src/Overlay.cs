@@ -14,8 +14,8 @@ using System.Windows.Forms;
 namespace GpuLab
 {
     // The game overlay, ported from M-Helper 1.0.56 (same author; only its in-game overlay, not the floating desktop one).
-    // Left out: the CPU temperature, which M-Helper reads from the MSI laptop's own controller. Its settings window:
-    // LabForm.Overlay.cs. Its data: OverlayStats.cs, and the lab's own GPU readings.
+    // Same items, order and defaults. Its settings window: LabForm.Overlay.cs. Its data: OverlayStats.cs, OverlayCpu.cs
+    // (temperature) and the lab's own GPU readings.
 
     /// <summary>overlay.txt (key=value) in the data folder: the overlay's settings. Missing key = the default.</summary>
     internal sealed class OvlStore
@@ -75,18 +75,18 @@ namespace GpuLab
     // fontsize (9-24), showapi, peritem, on<Item>, order<Row> (item names, left to right), col<Row> / col<Item> (RRGGBB).
     internal sealed class OvlConfig
     {
-        public const int CpuPower = 0, CpuUsage = 1, CpuClock = 2, GpuTemp = 3, GpuPower = 4, GpuUsage = 5, GpuClock = 6, GpuVolt = 7, Vram = 8,
-            RamUsed = 9, RamLoad = 10, Fps = 11, FpsAvg = 12, ItemCount = 13;
-        public static readonly string[] ItemNames = { "CpuPower", "CpuUsage", "CpuClock", "GpuTemp", "GpuPower", "GpuUsage", "GpuClock", "GpuVolt", "Vram", "RamUsed", "RamLoad", "Fps", "FpsAvg" };
-        public static readonly string[] ItemTitles = { "CPU power", "CPU usage", "CPU clock", "GPU temp", "GPU power", "GPU usage", "GPU clock", "GPU voltage", "VRAM used", "RAM used", "RAM load", "FPS", "Average FPS" };
-        // On at first: clock and voltage too, they are what the lab's curve sets.
-        private static readonly bool[] DefaultOn = { true, true, false, true, true, false, true, true, true, false, false, true, false };
+        public const int CpuTemp = 0, CpuPower = 1, CpuUsage = 2, CpuClock = 3, GpuTemp = 4, GpuPower = 5, GpuUsage = 6, Vram = 7, GpuClock = 8, GpuVolt = 9,
+            RamUsed = 10, RamLoad = 11, Fps = 12, FpsAvg = 13, ItemCount = 14;
+        public static readonly string[] ItemNames = { "CpuTemp", "CpuPower", "CpuUsage", "CpuClock", "GpuTemp", "GpuPower", "GpuUsage", "Vram", "GpuClock", "GpuVolt", "RamUsed", "RamLoad", "Fps", "FpsAvg" };
+        public static readonly string[] ItemTitles = { "CPU temp", "CPU power", "CPU usage", "CPU clock", "GPU temp", "GPU power", "GPU usage", "VRAM used", "GPU clock", "GPU voltage", "RAM used", "RAM load", "FPS", "Average FPS" };
+        // On at first, as in M-Helper.
+        private static readonly bool[] DefaultOn = { true, true, true, false, true, true, false, true, false, false, false, false, true, false };
 
         public const int RowCount = 4, RowCpu = 0, RowGpu = 1, RowRam = 2, RowFps = 3;   // top to bottom
         public static readonly string[] RowNames = { "CPU", "GPU", "RAM", "FPS" };
         private static readonly int[][] DefaultOrder =
         {
-            new[] { CpuPower, CpuUsage, CpuClock }, new[] { GpuTemp, GpuPower, GpuUsage, GpuClock, GpuVolt, Vram }, new[] { RamUsed, RamLoad }, new[] { Fps, FpsAvg }
+            new[] { CpuTemp, CpuPower, CpuUsage, CpuClock }, new[] { GpuTemp, GpuPower, GpuUsage, Vram, GpuClock, GpuVolt }, new[] { RamUsed, RamLoad }, new[] { Fps, FpsAvg }
         };
         private static readonly Color[] DefaultRowColor = { Color.FromArgb(96, 165, 250), Color.FromArgb(52, 211, 153), Color.FromArgb(192, 132, 252), Color.FromArgb(251, 191, 36) };
 
@@ -660,7 +660,9 @@ namespace GpuLab
             {
                 if (_error.Length > 0) return _error;
                 if (_hkError.Length > 0) return _hkError;
-                return _running && !_sampler.EtwRunning && _sampler.EtwError.Length > 0 ? "No FPS and no game detection: " + _sampler.EtwError : "";
+                if (!_running) return "";
+                if (!_sampler.EtwRunning && _sampler.EtwError.Length > 0) return "No FPS and no game detection: " + _sampler.EtwError;
+                return _cfg.On[OvlConfig.CpuTemp] ? _sampler.SensorProblem : "";
             }
         }
 
@@ -775,6 +777,7 @@ namespace GpuLab
             if (ui == null) return;
             OvlSampler sampler = _sampler;
             sampler.WantCpuMhz = _cfg.On[OvlConfig.CpuClock];
+            sampler.WantCpuTemp = _cfg.On[OvlConfig.CpuTemp]; sampler.WantCpuPower = _cfg.On[OvlConfig.CpuPower];
             sampler.WantApi = _cfg.ShowApi && (_cfg.On[OvlConfig.Fps] || _cfg.On[OvlConfig.FpsAvg]);
             bool vram = _cfg.On[OvlConfig.Vram];
             int run = _runId;
@@ -858,6 +861,7 @@ namespace GpuLab
                     string v = null, unit = "";
                     switch (i)
                     {
+                        case OvlConfig.CpuTemp: v = N(s.CpuTempC); unit = "°C"; break;
                         case OvlConfig.CpuPower: v = N(s.CpuPowerW); unit = "W"; break;
                         case OvlConfig.CpuUsage: v = N(s.CpuPercent); unit = "%"; break;
                         case OvlConfig.CpuClock: v = N(s.CpuMhz); unit = "MHz"; break;

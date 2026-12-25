@@ -14,7 +14,7 @@ namespace GpuLab
     internal sealed class OvlSnapshot
     {
         public double? CpuPercent, CpuPowerW;
-        public int? CpuMhz;      // the fastest core right now
+        public int? CpuTempC, CpuMhz;      // clock: the fastest core right now
         public double? RamUsedGB, RamPercent;
         public int? GpuTempC, GpuMhz, GpuUsage, GpuVoltMv;
         public double? GpuPowerW, VramGB;
@@ -696,6 +696,7 @@ namespace GpuLab
         private readonly Dictionary<uint, string> _names = new Dictionary<uint, string>();
         private int _namesAt;
         private OvlCpuMeter _cpu;
+        private OvlCpuSensor _sensor;
         private Stopwatch _sw;
         private double _last;
         private bool _started;
@@ -706,10 +707,13 @@ namespace GpuLab
 
         /// <summary>A running overlay shows the CPU clock.</summary>
         public bool WantCpuMhz;
+        public bool WantCpuTemp, WantCpuPower;
         /// <summary>Name what the game draws with: needs the list of the DLLs it has loaded.</summary>
         public bool WantApi;
 
         public string EtwError { get { return _etw.Error; } }
+        /// <summary>Why there is no CPU temperature ("" = fine).</summary>
+        public string SensorProblem { get { OvlCpuSensor c = _sensor; return c == null ? "" : c.Problem; } }
         public bool EtwRunning { get { return _etw.IsRunning; } }
 
         public void Start() { lock (_gate) StartLocked(); }
@@ -737,6 +741,7 @@ namespace GpuLab
             _etw.Release(_etwId);
             _etwId = 0;
             if (_cpu != null) { _cpu.Close(); _cpu = null; }
+            if (_sensor != null) { _sensor.Dispose(); _sensor = null; }
             _win.Clear();
             _names.Clear();
         }
@@ -848,6 +853,13 @@ namespace GpuLab
             {
                 _cpu.WantMhz = WantCpuMhz;
                 s.CpuPercent = _cpu.Read(); s.CpuPowerW = _cpu.PowerW; s.CpuMhz = _cpu.Mhz;
+            }
+            // Asked only when it is drawn, and once at the start: the settings window says what is missing.
+            if ((WantCpuTemp || WantCpuPower) && (s.InFront || _sensor == null))
+            {
+                if (_sensor == null) _sensor = new OvlCpuSensor();
+                if (WantCpuTemp) s.CpuTempC = _sensor.TempC();
+                if (WantCpuPower && !s.CpuPowerW.HasValue) s.CpuPowerW = _sensor.IntelWatts();
             }
 
             return s;

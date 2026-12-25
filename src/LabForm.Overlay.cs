@@ -136,6 +136,7 @@ namespace GpuLab
                 _api = Check("Graphics API", api.X + S(12), api.Y + S(4), c.ShowApi);
                 _api.CheckedChanged += delegate { Change("showapi", _api.Checked, ""); };
                 _tip.SetToolTip(_api, "Names the row after what the game draws with (DX12, Vulkan…), when that can be told.");
+                _tip.SetToolTip(_item[OvlConfig.CpuTemp], "MSI laptops: the laptop's own reading, as in M-Helper.\nOther PCs: the CPU's sensor, through the free PawnIO driver (pawnio.eu).");
                 _tip.SetToolTip(_item[OvlConfig.CpuClock], "The fastest core right now.");
                 _tip.SetToolTip(_item[OvlConfig.FpsAvg], "Since the game started, counting only while it is in front.\nTo start again, turn the overlay off and on.");
                 y = RowTop(OvlConfig.RowCount) + S(4);
@@ -399,7 +400,7 @@ namespace GpuLab
                 using (var sky = new LinearGradientBrush(r, Color.FromArgb(150, 190, 225), Color.FromArgb(60, 70, 60), 90f)) g.FillRectangle(sky, r);
                 using (var sun = new SolidBrush(Color.FromArgb(235, 240, 245))) g.FillEllipse(sun, r.Width * 2 / 3, -r.Height / 3, r.Height, r.Height);
                 OvlConfig c = OvlConfig.Read(_st);
-                var demo = new OvlSnapshot { CpuPercent = 37, CpuPowerW = 54, CpuMhz = 4950, GpuTempC = 68, GpuPowerW = 112, GpuUsage = 96, GpuMhz = 2310, GpuVoltMv = 885, VramGB = 6.4, RamUsedGB = 11.8, RamPercent = 37, Fps = 144, FpsAvg = 138, Api = "DX12" };
+                var demo = new OvlSnapshot { CpuTempC = 71, CpuPercent = 37, CpuPowerW = 54, CpuMhz = 4950, GpuTempC = 68, GpuPowerW = 112, GpuUsage = 96, GpuMhz = 2310, GpuVoltMv = 885, VramGB = 6.4, RamUsedGB = 11.8, RamPercent = 37, Fps = 144, FpsAvg = 138, Api = "DX12" };
                 List<List<OvlSeg>> rows = OverlayService.Compose(c, demo);
                 if (rows.Count == 0) return;
                 using (Bitmap b = _painter.Draw(rows, c, 0))

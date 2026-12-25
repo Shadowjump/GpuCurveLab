@@ -1,6 +1,7 @@
 // The game overlay. Without arguments: its settings, item order and rows (reads and writes only a temp folder).
 // --live <empty data folder> <picture> --dryscan --noupdate: opens the lab, minimizes it to the tray, and a second process draws
 // 3D frames in front for 20 s; what does the overlay show? Presses the overlay's hotkey. Reads the GPU, changes nothing on it. Needs administrator rights and an NVIDIA GPU.
+// --sensor: the CPU temperature and watts from every source, for 10 s (needs administrator rights and a build with the PawnIO modules).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -40,12 +41,20 @@ namespace GpuLab
                 Is("read back", c.Enabled && c.Right && c.Order[1][0] == OvlConfig.GpuVolt && c.RowColor[0].G == 128, true);
                 Is("bad values fall back", c.FontPt + " " + c.HotkeyVk + " " + OvlConfig.ToHex(c.RowColor[1]), "24 " + OvlConfig.DefaultHotkeyVk + " 34D399");
                 c = OvlConfig.Read(new OvlStore()); c.Order[1] = OvlConfig.ParseOrder(null, 1);
-                var s = new OvlSnapshot { CpuPercent = 36.6, Fps = 59.7, Api = "DX11" };
+                var s = new OvlSnapshot { CpuTempC = 71, CpuPercent = 36.6, Fps = 59.7, Api = "DX11" };
                 OverlayService.AddGpu(s, new Sample { TempC = 60, PowerW = 99.6, CoreMhz = 2100, VoltageMv = 0 });
-                Is("rows, no value = left out", Text(OverlayService.Compose(c, s)), "CPU 37 % / GPU 60 °C 100 W 2100 MHz / DX11 60 FPS");
+                Is("rows, no value = left out", Text(OverlayService.Compose(c, s)), "CPU 71 °C 37 % / GPU 60 °C 100 W / DX11 60 FPS");
                 c.ShowApi = false; for (int i = 0; i < OvlConfig.ItemCount; i++) c.On[i] = i == OvlConfig.Fps;
                 Is("one item", Text(OverlayService.Compose(c, s)), "FPS 60 FPS");
                 Is("hotkey text", OvlConfig.HotkeyText(OvlConfig.DefaultHotkeyMods, OvlConfig.DefaultHotkeyVk), "Ctrl+Shift+Alt+G");
+                // M-Helper 1.0.56: Overlay.cs, DefaultOrder and Read.
+                c = OvlConfig.Read(new OvlStore()); foreach (int r in Enumerable.Range(0, OvlConfig.RowCount)) c.Order[r] = OvlConfig.ParseOrder(null, r);
+                Is("order as in M-Helper", string.Join("|", c.Order.Select(o => OvlConfig.OrderText(o)).ToArray()), "CpuTemp,CpuPower,CpuUsage,CpuClock|GpuTemp,GpuPower,GpuUsage,Vram,GpuClock,GpuVolt|RamUsed,RamLoad|Fps,FpsAvg");
+                Is("on at first as in M-Helper", OvlConfig.OrderText(Enumerable.Range(0, OvlConfig.ItemCount).Where(i => c.On[i]).ToArray()), "CpuTemp,CpuPower,CpuUsage,GpuTemp,GpuPower,Vram,Fps");
+                Is("AMD sensor (read on a 9955HX)", OvlCpuSensor.AmdTemp(0x6F9B0000), 62.5);
+                Is("Intel sensor", OvlCpuSensor.IntelTemp(0x88410000, 0x640000), 35.0);
+                Is("Intel sensor, not valid", OvlCpuSensor.IntelTemp(0x08410000, 0x640000), null);
+                Is("first Ryzens", OvlCpuSensor.TctlOffset("AMD Ryzen 7 1800X Eight-Core Processor") + OvlCpuSensor.TctlOffset("AMD Ryzen 9 9955HX 16-Core Processor"), 20.0);
                 Func<string, string> api = m => OvlApiDetector.Decide(m.Split(' '), true);
                 Is("api", api("d3d12core.dll") + "|" + api("d3d11.dll d3d12.dll") + "|" + api("vulkan-1.dll d3d11.dll") + "|" + api("d3d12core.dll d3d11.dll") + "|" + api("d3d9.dll") + "|" + api("opengl32.dll"), "DX12|DX11|Vulkan||DX9|OpenGL");
             }
@@ -152,11 +161,27 @@ namespace GpuLab
             }
         }
 
+        private static int Sensor()
+        {
+            var pick = new OvlCpuSensor(); var own = new OvlCpuSensor(); var win = new OvlCpuMeter();
+            var pawn = typeof(OvlCpuSensor).GetMethod("PawnTemp", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            for (int i = 0; i < 10; i++)
+            {
+                var w = Stopwatch.StartNew(); int? t = pick.TempC(); double ms = w.Elapsed.TotalMilliseconds;
+                double? p = (double?)pawn.Invoke(own, null), iw = own.IntelWatts(); win.Read();
+                Console.WriteLine("  --  shown {0} C from the {1} ({2:F0} ms) | CPU sensor {3} C | watts: Windows {4:F1}, Intel counter {5:F1} {6}", t, pick.Source, ms, p, win.PowerW, iw, pick.Problem + own.Problem);
+                System.Threading.Thread.Sleep(1000);
+            }
+            pick.Dispose(); own.Dispose(); win.Close();
+            return 0;
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 2 && args[0] == "--game") return Game(int.Parse(args[1]));
+            if (args.Length == 1 && args[0] == "--sensor") return Sensor();
             if (args.Length >= 3 && args[0] == "--live") Live(args[1], args[2]); else Pure();
             Console.WriteLine(_bad == 0 ? "OVERLAY OK" : "OVERLAY FAILED");
             return _bad == 0 ? 0 : 1;

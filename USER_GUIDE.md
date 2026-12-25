@@ -248,16 +248,17 @@ in the top left or top right corner of the game, only while the game is in front
 
 - **It needs the lab open.** Minimized to the tray is enough; close the lab and the overlay is gone. *Reapply at startup / wake* does
   not start it.
-- **What it can show:** CPU power, usage and clock (the fastest core); GPU temperature, power, usage, clock, voltage and used
-  VRAM; RAM; FPS and average FPS. Tick what you want and drag items to change their order within a row. There is no CPU
-  temperature: Windows has no dependable source for it.
+- **What it can show:** CPU temperature, power, usage and clock (the fastest core); GPU temperature, power, usage, used VRAM,
+  clock and voltage; RAM; FPS and average FPS. Tick what you want and drag items to change their order within a row.
+- **CPU temperature:** on MSI laptops it is the laptop's own reading, the same as in M-Helper. On every other PC it is the CPU's
+  sensor (AMD Ryzen or Intel), read through the free [PawnIO](https://pawnio.eu/) driver: install that once, or the number is left out.
 - **FPS** is the average of the last second. Its label is what the game draws with (DX12, Vulkan…), or just *FPS* when that can't be told.
   **Average FPS** counts from the start of the game, only while it is in front; turn the overlay off and on to start again.
 - **Hotkey:** tick *Show / hide with a hotkey* and click the button next to it to choose your own keys (Ctrl+Shift+Alt+G at first).
 - **Nothing to see?** Set the game to borderless or windowed mode: exclusive fullscreen can cover the overlay.
 - It is a normal window on top of the game and puts nothing into the game. To name the graphics API it reads which graphics
   DLLs the game has loaded; untick *Graphics API* if you only want the label *FPS*.
-- M-Helper has the same overlay. Use one of them, or put them in different corners.
+- M-Helper has the same overlay, with the same numbers. Use one of them, or put them in different corners.
 
 ## 4. During a scan
 

@@ -29,14 +29,14 @@ try {
     # "Reapply at startup / wake": task, guard marker, shutdown or crash (writes nothing)
     $exe = Join-Path $tmp "reapply.exe"
     & (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe") /nologo /platform:x64 /warn:4 /warnaserror+ /codepage:65001 /main:GpuLab.ReapplyCheck /out:"$exe" `
-        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Xml.dll (Join-Path $src "*.cs") (Join-Path $dir "ReapplyCheck.cs")
+        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Management.dll /r:System.Xml.dll (Join-Path $src "*.cs") (Join-Path $dir "ReapplyCheck.cs")
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "ReapplyCheck FAILED" }
     # The game overlay's settings, item order and rows (a temp folder only; OverlayCheck.cs --live tries it on a real window)
     $exe = Join-Path $tmp "overlay.exe"
     & (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe") /nologo /platform:x64 /warn:4 /warnaserror+ /codepage:65001 /main:GpuLab.OverlayCheck /out:"$exe" `
-        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll (Join-Path $src "*.cs") (Join-Path $dir "OverlayCheck.cs")
+        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Management.dll (Join-Path $src "*.cs") (Join-Path $dir "OverlayCheck.cs")
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
     & $exe
     if ($LASTEXITCODE -ne 0) { throw "OverlayCheck FAILED" }
