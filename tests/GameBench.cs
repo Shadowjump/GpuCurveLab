@@ -20,7 +20,7 @@ namespace GpuLab
                 foreach (GameKind k in new[] { GameKind.Compare, GameKind.Benchmark, GameKind.Stress })
                 {
                     var g = new GameRun { Kind = k, StartsWithMode = true, Checks = 24, SteadyAt = 77, RanSeconds = 125 }; g.Mode.Name = "Best efficiency";
-                    for (int i = 0; i < 2; i++) foreach (GameSide s in new[] { g.Stock, g.Mode }) { bool m = s == g.Mode; s.Laps.Add(Enumerable.Range(0, 900).Select(z => (m ? 38.5 : 41.2) + z % 7 + i * .3).ToList()); s.Samples.Add(new Sample { CoreMhz = m ? 2549 : 2459, VoltageMv = m ? 866 : 908, PowerW = m ? 126 : 139, TempC = m ? 74 : 78, MemMhz = 14001, Reasons = 4 }); }
+                    for (int i = 0; i < 2; i++) foreach (GameSide s in new[] { g.Stock, g.Mode }) { bool m = s == g.Mode; s.Laps.Add(Enumerable.Range(0, 900).Select(z => (m ? 38.5 : 41.2) + z % 7 + i * .3).ToList()); s.Samples.Add(new Sample { CoreMhz = m ? 2549 : 2459, VoltageMv = m ? 866 : 908, PowerW = m ? 126 : 139, TempC = m ? 74 : 78, MemMhz = 14001, Reasons = 4 }); if (!m && k == GameKind.Compare) s.Samples.Add(new Sample { CoreMhz = 2459, VoltageMv = 908, PowerW = 139, TempC = 78, MemMhz = 11001, Reasons = 4 }); }
                     g.DrawResults().Save(panel + k + ".png", ImageFormat.Png);
                 }
                 return 0;

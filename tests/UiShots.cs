@@ -128,7 +128,7 @@ namespace GpuLab
                     Call("SetView", true); Shot(_lab, "advanced-again");
                     if (Environment.GetEnvironmentVariable("GPULAB_GAMETEST") == "1")   // the game scene started by the lab: 12 s of stress, changes nothing on the GPU
                     {
-                        var g = new GameRun { Kind = GameKind.Stress, StressSeconds = 12, Full = false, HoldSeconds = 1 }; Call("RunGame", g, "Test", null); string f = Path.Combine(LabPaths.Dir, "game-results.txt");
+                        var g = new GameRun { Kind = GameKind.Stress, StressSeconds = 12, Full = false, HoldSeconds = 1 }; Call("RunGame", g, "Test", null); string f = Path.Combine(LabPaths.Dir, "load-test.txt");
                         bool ok = g.Finished && g.Checks > 0 && g.BadChecks == 0 && File.Exists(f) && Get("_game") == null; if (!ok) _bad++; Console.WriteLine("  {0} game: {1}", ok ? "ok " : "BAD", File.Exists(f) ? File.ReadAllLines(f).Last() : "no result " + g.Stopped);
                     }
                 }

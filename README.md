@@ -117,6 +117,10 @@ scheduled task, no window), whichever Windows account signs in. Minimizing sends
 unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds
 of a reapply, so a bad curve can't trap you in a crash loop.
 
+**Load test**: a 3D scene drawn by the lab, about as heavy as a demanding game. *Stress test* runs until Esc and checks every
+5 seconds that the GPU still draws the same picture to the last pixel; *Benchmark* gives a score; *Compare with stock* measures
+stock and your setting one after the other and puts yours back.
+
 **Game overlay** (optional, off at first; **Settings → Overlay options…**). Shows CPU and GPU temperature, power and load, GPU clock and
 voltage, VRAM and FPS inside the game, so you can see what an applied curve really runs at. It works while the lab is open, also from the tray.
 
@@ -163,14 +167,14 @@ Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.tx
 `power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `load-mix.txt`,
 `flat-load.txt` (laptops), `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`,
 `gpu-live.txt` (what the lab last set on the GPU, to notice changes from outside), `overlay.txt` (the game overlay's settings),
-`game-results.txt` (results of the game test).
+`load-test.txt` (results of the load test).
 Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
 `--noupdate` to skip the check.
 Delete the folder to start from zero.
 
 Other tools may read (never write): `gpu-curve.txt` with `mv` > 0 means a lab curve is applied; the mutex
-`Global\GpuCurveLab.Scan` is held while a scan or a game test runs.
+`Global\GpuCurveLab.Scan` is held while a scan or a load test runs.
 
 ## Reporting a problem
 

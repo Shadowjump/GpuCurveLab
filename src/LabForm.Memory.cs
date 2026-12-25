@@ -114,7 +114,7 @@ namespace GpuLab
         {
             if (_memForm != null && !_memForm.IsDisposed) { _memForm.Show(); _memForm.Activate(); return; }
             if (Blocked()) return;
-            if ((_scan != null && _scan.Running) || _phaseIdx >= 0) { MessageBox.Show(this, "Wait until the profile / scan has finished.", "Memory overclock"); return; }
+            if (LabBusy) { MessageBox.Show(this, "Wait until the profile, scan or load test has finished.", "Memory overclock"); return; }
             if (_memJournal == null) _memJournal = new MemJournal(_dir, _dry);
             _memView.CapMhz = _memTune.MaxMhz;
             string crash = _memJournal.Replay(_memView, !ScanLock.HeldElsewhere());

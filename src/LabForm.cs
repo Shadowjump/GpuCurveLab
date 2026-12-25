@@ -203,6 +203,7 @@ namespace GpuLab
             FormClosing += delegate(object o, FormClosingEventArgs e)
             {
                 if (_game != null && e.CloseReason != CloseReason.WindowsShutDown) { _closeAfterGame = true; _game.Stop(); e.Cancel = true; return; }   // it first puts the curve back
+                if (_game != null) { _game.Stop(); if (_gameSwitch != null) _gameSwitch.EndNow(_game.StartsWithMode); }   // no time to wait: Windows is closing
                 _closing = true;   // from here on, work queued by other threads (update, scan status) is dropped
                 if (_overlay != null) _overlay.Dispose();   // before the sensors it reads
                 // Let the scan write its STOP line and put the curve back before the window (or the process) goes:
@@ -913,7 +914,7 @@ namespace GpuLab
         // ---------------- live ----------------
         private void Tick()
         {
-            if (_game != null) return;   // the game scene has the GPU and shows the numbers itself
+            if (_game != null) return;   // the load test has the GPU and shows the numbers itself
             Sample s = _nvml.Read();
             s.VoltageMv = NvCurve.VoltageMv();
             _last = s;
@@ -1020,7 +1021,7 @@ namespace GpuLab
         private void SetPowerLimit()
         {
             if (Blocked() || _plDefaultMw <= 0) return;
-            if (_phaseIdx >= 0 || (_scan != null && _scan.Running)) { _lblCurve.Text = "The power limit can't be changed while a profile or scan is running."; return; }
+            if (LabBusy) { _lblCurve.Text = "The power limit can't be changed while a profile, scan or load test is running."; return; }
             int pct = (int)_numPl.Value;
             int mw = Math.Max(_plMinMw, Math.Min(_plMaxMw, (int)Math.Round(_plDefaultMw * pct / 100.0)));
             if (pct > 100 && MessageBox.Show(this, string.Format("Raise the power limit to {0} % ({1} W instead of {2} W)?\n\nThe GPU may draw that much more power: more heat and fan noise, and the power supply and cooling must be up to it. The value is inside the range the card's maker allows ({3}-{4} W).\n\nThe profile and scan results depend on the power limit: profile again after changing it.",

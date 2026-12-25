@@ -44,6 +44,7 @@ namespace GpuLab
         [DllImport("opengl32.dll")] public static extern void glTexSubImage2D(uint t, int lv, int x, int y, int w, int h, uint fmt, uint type, IntPtr data);
         [DllImport("opengl32.dll")] public static extern void glDrawArrays(uint mode, int first, int n);
         [DllImport("opengl32.dll")] public static extern void glReadPixels(int x, int y, int w, int h, uint fmt, uint type, IntPtr data);
+        [DllImport("opengl32.dll")] public static extern void glGetTexImage(uint target, int level, uint fmt, uint type, IntPtr data);
         [DllImport("opengl32.dll")] public static extern void glFinish();
         [DllImport("opengl32.dll")] public static extern uint glGetError();
         [DllImport("opengl32.dll")] public static extern IntPtr glGetString(uint name);
@@ -111,12 +112,26 @@ namespace GpuLab
         /// <summary>
         /// Draws one fixed picture out of sight and compares it with the first one: a stable GPU repeats it to the last pixel. Returns the number of
         /// wrong pixels, -1 = this was the first. The driver may swap in another build of a shader, which changes pixels for good: a changed picture
-        /// that comes out the same twice is the new reference, not an error.
+        /// that comes out the same twice is the new reference, not an error. Unless the surface textures changed too: nothing writes to them after the
+        /// start, so then the graphics memory lost bits, and a lost bit also comes out the same every time.
         /// </summary>
         public int CheckPicture()
         {
-            int[] a = Fixed(); if (_good == null) { _good = a; return -1; } int wrong = Differs(_good, a); if (wrong == 0) return 0;
-            _odd = Fixed(); if (Differs(a, _odd) == 0) { _good = a; Swaps++; return 0; } return wrong;
+            int[] a = Fixed(); if (_good == null) { _good = a; _sum = TextureSum(); return -1; } int wrong = Differs(_good, a); if (wrong == 0) return 0;
+            _odd = Fixed(); if (Differs(a, _odd) == 0 && Gl.glGetError() == 0 && TextureSum() == _sum) { _good = a; Swaps++; return 0; } return wrong;
+        }
+        private ulong _sum;
+        /// <summary>One number over every pixel of the surface textures as they are in the graphics memory now (about 0.2 s).</summary>
+        private ulong TextureSum()
+        {
+            int[,] size = { { 4096, 4096 }, { 4096, 4096 }, { 4096, 4096 }, { 4096, 1808 }, { 2048, 2048 } }; var px = new int[4096 * 4096]; ulong h = 14695981039346656037;
+            for (int i = 0; i < 5; i++)
+                for (int l = 0; Math.Max(size[i, 0], size[i, 1]) >> l > 0; l++)
+                {
+                    int n = Math.Max(1, size[i, 0] >> l) * Math.Max(1, size[i, 1] >> l), level = l; Array.Clear(px, 0, n); Gl.glActiveTexture(0x84C0); Gl.glBindTexture(T2, _tx[i]); Pin(px, p => Gl.glGetTexImage(T2, level, 0x80E1, 0x1401, p));
+                    for (int k = 0; k < n; k++) h = unchecked((h ^ (uint)px[k]) * 1099511628211);
+                }
+            return h;
         }
         /// <summary>How often a changed picture repeated itself (CheckPicture).</summary>
         public int Swaps { get; private set; }
@@ -288,14 +303,16 @@ namespace GpuLab
 
         public GameForm(bool full)
         {
-            Text = "GPU Curve Lab game load · Esc to stop"; BackColor = Color.Black; ClientSize = new Size(1280, 720); StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
+            Text = "GPU Curve Lab load test · Esc to stop"; BackColor = Color.Black; ClientSize = new Size(1280, 720); StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
             if (full) { FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized; }
             SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true); KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         }
         public void Start(int w, int h, GameQuality q)
         {
             _dc = GetDC(Handle); var p = new PFD { nSize = (ushort)Marshal.SizeOf(typeof(PFD)), nVersion = 1, dwFlags = 0x4 | 0x20 | 0x1, cColorBits = 32 }; SetPixelFormat(_dc, ChoosePixelFormat(_dc, ref p), ref p);
-            _rc = Gl.wglCreateContext(_dc); Gl.wglMakeCurrent(_dc, _rc); Renderer = Marshal.PtrToStringAnsi(Gl.glGetString(0x1F01)); Gl.Load(); Gl.wglSwapIntervalEXT(0); Scene = new GameScene(w, h, q);
+            _rc = Gl.wglCreateContext(_dc); Gl.wglMakeCurrent(_dc, _rc); Renderer = Marshal.PtrToStringAnsi(Gl.glGetString(0x1F01)) ?? "";
+            if (!GlLoad.IsNvidia(Renderer)) throw new InvalidOperationException("it would run on \"" + Renderer + "\", not the NVIDIA GPU. Desktop: plug the monitor into the NVIDIA card. Laptop: switch to discrete GPU mode, or set this app to the NVIDIA GPU in Windows graphics settings. Then try again");
+            Gl.Load(); Gl.wglSwapIntervalEXT(0); Scene = new GameScene(w, h, q);
         }
         /// <summary>The last picture again, without drawing a new one.</summary>
         public void ShowLast() { Scene.Present(ClientSize.Width, ClientSize.Height); SwapBuffers(_dc); }

@@ -446,10 +446,10 @@ void main() {
         {
             get
             {
-                string r = Renderer.ToUpperInvariant();
-                return r.Contains("NVIDIA") || r.Contains("GEFORCE") || r.Contains("RTX");
+                return IsNvidia(Renderer);
             }
         }
+        internal static bool IsNvidia(string renderer) { string r = (renderer ?? "").ToUpperInvariant(); return r.Contains("NVIDIA") || r.Contains("GEFORCE") || r.Contains("RTX"); }
 
         public void Close()
         {

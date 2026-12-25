@@ -51,6 +51,11 @@ namespace GpuLab
         public string Stopped = "", Renderer = "", RestoreProblem; public double WarmSeconds, SteadyAt = -1, RanSeconds; public int Checks, WrongPixels, BadChecks, Swaps;
         public int Score { get { return (int)Math.Round(Mode.Fps * 100); } }
         public bool Finished { get { return Stopped == ""; } }
+        /// <summary>Is anything set on the GPU (curve or memory)? With one: a setting that vanishes during the test means the driver restarted, so it is not stable.</summary>
+        public Func<bool> IsSet { get; set; } public bool Dropped { get; private set; }
+        private volatile bool _expectSet, _lost;
+        private bool Unstable { get { return BadChecks > 0 || Dropped; } }
+        private void Keep(GameSide s) { lock (_gate) _keep = s; }   // under the lock: the reader may be adding to the old one
 
         /// <summary>Another window was in front for a while: it may have used the GPU too.</summary>
         public bool Disturbed { get { return _awayMs > 3000; } }
@@ -72,7 +77,9 @@ namespace GpuLab
         }
         private bool Steady(double now, double window)
         {
-            lock (_gate) return IsSteady(_dots.Where(d => d.T >= _settleFrom && d.T > now - window - 1).Select(d => new KeyValuePair<double, double>(d.T, d.Temp)).ToList(), now, window);
+            var l = new List<KeyValuePair<double, double>>();                   // from the newest back: asked every frame, and a stress test can run for hours
+            lock (_gate) for (int i = _dots.Count - 1; i >= 0 && _dots[i].T >= _settleFrom && _dots[i].T > now - window - 1; i--) l.Add(new KeyValuePair<double, double>(_dots[i].T, _dots[i].Temp));
+            l.Reverse(); return IsSteady(l, now, window);
         }
 
         private List<Step> Plan()
@@ -88,8 +95,11 @@ namespace GpuLab
             var clock = Stopwatch.StartNew(); double pauseAt = nv.PauseAtC(); bool isMode = StartsWithMode; Thread switching = null; string switchError = null;
             var reader = new Thread(() =>                                       // beside the drawing: asking the driver must not cost a frame
             {
+                double look = clock.Elapsed.TotalSeconds;
                 while (!_over)
                 {
+                    if (IsSet != null && clock.Elapsed.TotalSeconds - look > 4)      // both sides of a comparison alike
+                        try { bool e = _expectSet; if (!IsSet() && e) { Thread.Sleep(300); if (!IsSet() && _expectSet) _lost = true; } look = clock.Elapsed.TotalSeconds; } catch { }
                     try { Sample s = nv.Read(); s.VoltageMv = NvCurve.VoltageMv(); lock (_gate) { _now = s; _dots.Add(new Dot { T = clock.Elapsed.TotalSeconds, Temp = s.TempC, Mhz = s.CoreMhz }); GameSide k = _keep; if (k != null) k.Samples.Add(s); } }
                     catch (Exception ex) { lock (_gate) _readError = ex.Message; }
                     Thread.Sleep(250);
@@ -98,14 +108,15 @@ namespace GpuLab
             GameForm f = null; if (Full) Cursor.Hide();
             try
             {
-                KeepAwake.On(); f = new GameForm(Full); f.Show(); f.Start(W, H, Quality); Renderer = f.Renderer; reader.Start();
+                KeepAwake.On(); _expectSet = IsSet != null && IsSet(); f = new GameForm(Full); f.Show(); f.Start(W, H, Quality); Renderer = f.Renderer; reader.Start();
                 double begin = clock.Elapsed.TotalSeconds, film = begin, last = begin, hud = -1, shown = 0, stepAt = begin, check = begin + 3; int frames = 0, at = 0; List<double> lap = null; double lapAt = 0, paused = 0;
-                List<Step> plan = Kind == GameKind.Stress ? null : Plan(); if (Kind == GameKind.Stress) { _keep = Mode; Mode.Laps.Add(lap = new List<double>()); }
+                List<Step> plan = Kind == GameKind.Stress ? null : Plan(); if (Kind == GameKind.Stress) { Keep(Mode); Mode.Laps.Add(lap = new List<double>()); }
                 Func<GameSide> side = () => plan == null || plan[at].Mode ? Mode : Stock;
                 while (true)
                 {
                     Application.DoEvents(); if (f.IsDisposed || _stop) { Stopped = "stopped by you"; break; }
                     double now = clock.Elapsed.TotalSeconds; Sample s; string bad; lock (_gate) { s = _now; bad = _readError; }
+                    if (_lost) { Dropped = true; Stopped = "the GPU dropped the setting: its driver restarted"; break; }
                     if (bad != null) { Stopped = "the GPU's sensors cannot be read: " + bad; break; }
                     if (s != null && s.TempC >= pauseAt) { Stopped = "stopped: " + s.TempC + " \u00B0C is too hot"; break; }
 
@@ -121,12 +132,12 @@ namespace GpuLab
                         Step st = plan[at]; string who = Kind == GameKind.Compare ? side().Name.ToUpperInvariant() : ""; string head = Kind == GameKind.Compare ? "COMPARE  \u00B7  " + who + "  \u00B7  " : "BENCHMARK  \u00B7  ";
                         if (switching != null)
                         {
-                            doing = "COMPARE  \u00B7  switching to " + side().Name; if (!switching.IsAlive) { switching = null; if (switchError != null) { Stopped = "could not switch: " + switchError; break; } stepAt = now; lock (_gate) _settleFrom = now; }
+                            doing = "COMPARE  \u00B7  switching to " + side().Name; if (!switching.IsAlive) { switching = null; _expectSet = isMode; if (switchError != null) { Stopped = "could not switch: " + switchError; break; } stepAt = now; lock (_gate) _settleFrom = now; }
                         }
                         else if (!st.Score)
                         {
                             bool held = Steady(now, st.Window); doing = head + (at == 0 ? "warming up until the temperature holds, " : "letting the temperature settle, ") + Clock(now - stepAt);
-                            if (now - stepAt >= st.Min && (held || now - stepAt >= st.Max)) { if (at == 0) { WarmSeconds = now - begin; if (held) SteadyAt = now - begin; } at++; film = last = stepAt = lapAt = now; f.Scene.Cut(); side().Laps.Add(lap = new List<double>()); _keep = side(); }
+                            if (now - stepAt >= st.Min && (held || now - stepAt >= st.Max)) { if (at == 0) { WarmSeconds = now - begin; if (held) SteadyAt = now - begin; } at++; film = last = stepAt = lapAt = now; f.Scene.Cut(); side().Laps.Add(lap = new List<double>()); Keep(side()); }
                         }
                         else
                         {
@@ -137,8 +148,8 @@ namespace GpuLab
                                 if (n < st.Laps) side().Laps.Add(lap = new List<double>());
                                 else
                                 {
-                                    _keep = null; lap = null; at++; if (at >= plan.Count) break; stepAt = now; bool to = plan[at].Mode;
-                                    if (to != isMode) { isMode = to; switching = new Thread(() => { try { switchError = Switch(to); } catch (Exception ex) { switchError = ex.Message; } }) { IsBackground = true }; switching.Start(); }
+                                    Keep(null); lap = null; at++; if (at >= plan.Count) break; stepAt = now; bool to = plan[at].Mode;
+                                    if (to != isMode) { isMode = to; _expectSet = false; switching = new Thread(() => { try { switchError = Switch(to); } catch (Exception ex) { switchError = ex.Message; } }) { IsBackground = true }; switching.Start(); }
                                     continue;
                                 }
                             }
@@ -159,7 +170,7 @@ namespace GpuLab
                     if (jump) { Thread.Sleep(15); double e0 = clock.Elapsed.TotalSeconds; film += e0 - now; paused += e0 - now; last = e0; continue; }    // the film stands still with the GPU
                     f.Frame(now - film); frames++; double end = clock.Elapsed.TotalSeconds; if (Full && !f.InFront) _awayMs += (end - last) * 1000; if (lap != null) lap.Add((end - last) * 1000); last = end;
                 }
-                _keep = null; RanSeconds = clock.Elapsed.TotalSeconds - begin;
+                Keep(null); _expectSet = false; RanSeconds = clock.Elapsed.TotalSeconds - begin;
                 if (switching != null) switching.Join(20000); if (Kind == GameKind.Compare && isMode != StartsWithMode) { isMode = StartsWithMode; RestoreProblem = Switch(StartsWithMode); }
                 if (HoldSeconds != 0 && !f.IsDisposed && !_stop) Results(f, clock);
             }
@@ -208,7 +219,7 @@ namespace GpuLab
         }
         private string CheckText()
         {
-            return Checks == 0 ? "Picture check starts in a moment" : BadChecks > 0 ? "UNSTABLE: " + BadChecks + " of " + Checks + " picture checks had wrong pixels" : "Picture check: " + Checks + " passed, no wrong pixel";
+            return Checks == 0 ? _over || RanSeconds > 0 ? "Stopped before the first picture check" : "Picture check starts in a moment" : BadChecks > 0 ? "UNSTABLE: " + BadChecks + " of " + Checks + " picture checks had wrong pixels" : "Picture check: " + Checks + " passed, no wrong pixel";
         }
         private void Graph(Graphics g, Rectangle r, Func<Dot, double> of, Color c, string unit)
         {
@@ -236,11 +247,12 @@ namespace GpuLab
                     foreach (string[] r in Rows()) { Text(g, r[0], 28, false, Grey, 40, y); Text(g, r[1], 32, false, Color.White, 640, y - 3, true); Text(g, r[2], 32, true, Color.White, 890, y - 3, true); Text(g, r[3], 32, true, r[4] == "+" ? Green : r[4] == "-" ? Red : Grey, 1200, y - 3, true); y += 54; }
                     y += 14; Text(g, Verdict(), 28, true, Color.White, 40, y); Text(g, string.Format("Repeats of the same setting were up to {0:0.0} % apart: smaller differences mean nothing.", Noise), 22, false, Grey, 42, y + 44);
                     Text(g, RestoreProblem != null ? "Could not put your setting back: " + RestoreProblem : "Your GPU is back on " + (StartsWithMode ? Mode.Name : "stock") + ".", 22, false, RestoreProblem != null ? Red : Grey, 42, y + 76);
+                    if (Math.Max(Stock.MemorySlowPct, Mode.MemorySlowPct) > 5) Text(g, string.Format("Power limit: the memory ran slower {0:0} % of the time at stock, {1:0} % with the setting. Results then vary per run.", Stock.MemorySlowPct, Mode.MemorySlowPct), 22, false, Warm, 42, y + 108);
                 }
                 else
                 {
                     if (Kind == GameKind.Benchmark && Finished) { Text(g, Score.ToString(), 110, true, Color.White, 30, 76); Text(g, "points", 30, false, Grey, 44, 216); }
-                    else { Text(g, BadChecks > 0 ? "Unstable" : Finished || Stopped == "stopped by you" ? Kind == GameKind.Stress ? "No errors" : "No result" : "Stopped", 80, true, BadChecks > 0 ? Red : Kind == GameKind.Stress ? Green : Color.White, 32, 84); Text(g, Kind == GameKind.Stress ? CheckText() + ", " + Clock(RanSeconds) + " long" : Stopped, 26, false, Grey, 42, 200); }
+                    else { bool good = Kind == GameKind.Stress && Checks > 0; Text(g, Unstable ? "Unstable" : Finished || Stopped == "stopped by you" ? good ? "No errors" : "No result" : "Stopped", 80, true, Unstable ? Red : good ? Green : Color.White, 32, 84); Text(g, Kind == GameKind.Stress && (Finished || BadChecks > 0 || Stopped == "stopped by you") ? CheckText() + ", " + Clock(RanSeconds) + " long" : Stopped, 26, false, Grey, 42, 200); }
                     string[] n = { "Average FPS", "Slowest 1 %", "Clock", "Voltage", "Power", "Hottest" }, v = { Mode.Fps.ToString("0.0"), Mode.Low1.ToString("0.0"), Mode.Avg(s => s.CoreMhz).ToString("0") + " MHz", Mode.Avg(s => s.VoltageMv).ToString("0") + " mV", Mode.Avg(s => s.PowerW).ToString("0") + " W", Mode.MaxTemp + " \u00B0C" };
                     for (int i = 0; i < 6; i++) { float x = 42 + i % 3 * 390, y = 280 + i / 3 * 110; Text(g, n[i], 24, false, Grey, x, y); Text(g, v[i], 44, true, Color.White, x - 3, y + 28); }
                     Text(g, "Held back by: " + Mode.Limits + (SteadyAt >= 0 ? "   \u00B7   temperature steady after " + Clock(SteadyAt) : ""), 24, false, Grey, 42, 505);
@@ -275,11 +287,16 @@ namespace GpuLab
     /// </summary>
     internal sealed class CurveSwitch
     {
+        private readonly object _gate = new object(); private bool _ended;
         private readonly SavedCurve _mode, _before; private readonly List<ScanPoint> _plan; private readonly int _mem;
         /// <param name="mode">the setting; its MemMhz is the memory offset that belongs to it</param>
         public CurveSwitch(SavedCurve mode, List<ScanPoint> plan) { _mode = mode; _plan = plan; _mem = mode.MemMhz; _before = CurveStore.Load(); _before.Pending = false; }
 
         public string To(bool mode)
+        {
+            lock (_gate) return _ended ? null : Set(mode);
+        }
+        private string Set(bool mode)
         {
             string problem;
             if (!mode)
@@ -294,6 +311,8 @@ namespace GpuLab
             LabMark.Note(); return null;
         }
         /// <summary>The run is over: the file says what it said before.</summary>
-        public void Finish() { CurveStore.Save(_before); GuardSignal.Release(); }
+        public void Finish() { lock (_gate) { if (!_ended) { _ended = true; CurveStore.Save(_before); } } GuardSignal.Release(); }
+        /// <summary>Windows is closing (or the user signs out) in the middle: that side back on at once, the file as it was, nothing more after it.</summary>
+        public void EndNow(bool mode) { lock (_gate) if (!_ended) { Set(mode); _ended = true; CurveStore.Save(_before); } GuardSignal.Release(); }
     }
 }

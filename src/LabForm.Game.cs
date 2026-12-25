@@ -9,20 +9,20 @@ using System.Windows.Forms;
 namespace GpuLab
 {
     /// <summary>
-    /// The game scene in the lab: stress test, benchmark, and stock against the applied setting (GameRun does the work, in its own window).
+    /// The load test, a 3D scene as heavy as a game: stress test, benchmark, and stock against the applied setting (GameRun does the work, in its own window).
     /// While it runs the lab is busy (LabBusy): no Apply, scan or profile, and the live tick rests.
     /// </summary>
     internal sealed partial class LabForm
     {
-        private GameRun _game; private bool _closeAfterGame;
+        private GameRun _game; private CurveSwitch _gameSwitch; private bool _closeAfterGame;
         private Button _btnGame, _s3Stress, _s3Bench, _s3Compare;
-        private string GameFile { get { return Path.Combine(_dir, "game-results.txt"); } }
+        private string GameFile { get { return Path.Combine(_dir, "load-test.txt"); } }
         private string _gameLast;   // the newest comparison, for the line under the buttons
 
         /// <summary>Advanced: one button with a menu, next to the memory row.</summary>
         private void BuildGameButton(Panel card)
         {
-            _btnGame = Btn("Game test…", new Point(320, 160), 90, Line);
+            _btnGame = Btn("Load test…", new Point(320, 160), 90, Line);
             var menu = new ContextMenuStrip { Font = Font };
             menu.Items.Add("Stress test (until Esc)", null, delegate { StartGame(GameKind.Stress); });
             menu.Items.Add("Benchmark (about 2 minutes)", null, delegate { StartGame(GameKind.Benchmark); });
@@ -77,19 +77,20 @@ namespace GpuLab
         private void Compare(string name, SavedCurve c, bool applied)
         {
             string what = name + " (" + c.Mhz + " MHz @ " + c.Mv + " mV" + (c.MemMhz != 0 ? ", memory " + c.MemMhz.ToString("+0;-0") + " MHz" : "") + ")";
-            if (MessageBox.Show(this, "Compare stock with " + what + "?\n\nThe game scene runs full screen for about 5 minutes. The lab switches the GPU between the two by itself and measures each one twice. Afterwards the GPU is back on " + (applied ? "your setting" : "stock") + ".\n\nClose games first, don't use the PC meanwhile, and press Esc to stop.", "Compare with stock", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            if (MessageBox.Show(this, "Compare stock with " + what + "?\n\nThe 3D scene runs full screen for about 5 minutes. The lab switches the GPU between the two by itself and measures each one twice. Afterwards the GPU is back on " + (applied ? "your setting" : "stock") + ".\n\nClose games first, don't use the PC meanwhile, and press Esc to stop.", "Compare with stock", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             var sw = new CurveSwitch(c, new List<ScanPoint>(_plan)); RunGame(new GameRun { Kind = GameKind.Compare, Switch = sw.To, StartsWithMode = applied, HoldSeconds = -1 }, name, sw);
         }
 
         private bool GameAllowed(bool measures)
         {
             if (_dry || LabBusy || MemScanRunning || Blocked()) return false;
+            if (_memForm != null && !_memForm.IsDisposed) { _memForm.Activate(); return false; }   // its buttons change the memory clock
             if (measures)
             {
                 int busy = 100; for (int i = 0; i < 5; i++) { try { busy = Math.Min(busy, _nvml.Read().LoadPct); } catch { busy = 0; } Thread.Sleep(120); }   // the lowest of a few: one busy moment of the desktop is nothing
-                if (busy >= 15 && MessageBox.Show(this, "Another program is using the GPU right now (" + busy + " % load), so the numbers would be wrong.\n\nClose games and other 3D programs first. Measure anyway?", "Game test", MessageBoxButtons.YesNo) != DialogResult.Yes) return false;
+                if (busy >= 15 && MessageBox.Show(this, "Another program is using the GPU right now (" + busy + " % load), so the numbers would be wrong.\n\nClose games and other 3D programs first. Measure anyway?", "Load test", MessageBoxButtons.YesNo) != DialogResult.Yes) return false;
             }
-            if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline) { MessageBox.Show(this, "The PC is on battery: the GPU is held far below its normal speed. Plug it in first.", "Game test"); return false; }
+            if (SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline) { MessageBox.Show(this, "The PC is on battery: the GPU is held far below its normal speed. Plug it in first.", "Load test"); return false; }
             return true;
         }
         private void StartGame(GameKind kind)
@@ -103,20 +104,22 @@ namespace GpuLab
             using (var gate = new Mutex(false, ScanLock.Name))
             {
                 bool got; try { got = gate.WaitOne(ScanLock.Wait); } catch (AbandonedMutexException) { got = true; }
-                if (!got) { MessageBox.Show(this, "A scan is running in another window. Wait until it has finished.", "Game test"); return; }
-                run.Mode.Name = name; _game = run; bool guard = _guard.Enabled; if (guard && sw != null) { _guard.Stop(); CurveStore.ClearPending(); }
+                if (!got) { MessageBox.Show(this, "A scan is running in another window. Wait until it has finished.", "Load test"); return; }
+                run.Mode.Name = name; run.IsSet = () => { LabMark m = LabMark.Live(); return m == null || !m.Stock; }; _game = run; _gameSwitch = sw; bool guard = _guard.Enabled; if (guard && sw != null) { _guard.Stop(); CurveStore.ClearPending(); }
                 GameButtons(); SimpleTick(_last); string error = null;
                 try { run.Run(_nvml); } catch (Exception ex) { error = ex.Message; }
-                finally { _game = null; if (sw != null) sw.Finish(); gate.ReleaseMutex(); }
-                if (sw != null) { NoteLive(); if (_outCard) HideOutside(); ReadCurve(); ReadMemory(); RefreshScanList(); }
+                finally { _game = null; _gameSwitch = null; if (sw != null) sw.Finish(); gate.ReleaseMutex(); }
+                if (_closing || IsDisposed) return;   // Windows is shutting down
+                if (sw != null) { if (!run.Dropped) { NoteLive(); if (_outCard) HideOutside(); } ReadCurve(); ReadMemory(); RefreshScanList(); }   // dropped: the card "Your GPU settings were changed" comes by itself
                 GameButtons(); if (error == null) SaveGame(run, name);
-                if (run.RestoreProblem != null) MessageBox.Show(this, "After the comparison your setting could not be put back: " + run.RestoreProblem + ".\n\nPlease apply it again.", "Compare with stock");
-                else if (error != null) MessageBox.Show(this, "The game scene stopped: " + error + (sw != null ? "\n\nThe GPU is back on what it had before." : ""), "Game test");
+                if (run.Dropped) MessageBox.Show(this, "The GPU dropped " + (name == "Stock" ? "the memory setting" : name) + " during the test and is on stock now: its driver restarted. That setting is probably not stable on this GPU: choose one with a lower clock or more voltage.", "Load test");
+                else if (run.RestoreProblem != null) MessageBox.Show(this, "After the comparison your setting could not be put back: " + run.RestoreProblem + ".\n\nPlease apply it again.", "Compare with stock");
+                else if (error != null) MessageBox.Show(this, "The load test stopped: " + error + "." + (sw != null ? "\n\nThe GPU is back on what it had before." : ""), "Load test");
             }
             if (_closeAfterGame) Close(); else SimpleTick(_last);
         }
 
-        /// <summary>One line per run in game-results.txt, newest last.</summary>
+        /// <summary>One line per run in load-test.txt, newest last.</summary>
         private void SaveGame(GameRun r, string name)
         {
             string line = null; Func<GameSide, string> side = s => string.Format("{0:0.0} FPS, {1:0} W, {2:0} MHz @ {3:0} mV, {4:0} °C", s.Fps, s.Avg(x => x.PowerW), s.Avg(x => x.CoreMhz), s.Avg(x => x.VoltageMv), s.Avg(x => x.TempC));

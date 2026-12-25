@@ -242,21 +242,23 @@ lengths. Steps can only be made smaller and tests longer than the defaults: a bi
 misses errors. The test can't play a video or a game: if you see artifacts there, raise the safety step or choose a lower
 row.
 
-### Game test: stress, benchmark, compare with stock
+### Load test: stress, benchmark, compare with stock
 A 3D scene drawn by the lab itself, about as heavy for the GPU as a demanding game. **Simple** has three buttons under the
-result cards; **Advanced** has **Game test…** in the Curve card. It fills the screen; **Esc** stops it.
+result cards; **Advanced** has **Load test…** in the Curve card. It fills the screen; **Esc** stops it.
 
 - **Stress test**: runs until you press Esc. The strip in the corner shows FPS, power, clock, voltage and temperature, with a
   graph of temperature and clock, and says when the temperature holds. Every 5 seconds the GPU draws one hidden picture that
-  must come out the same to the last pixel: **UNSTABLE** means it did not, so use a less aggressive setting. For the last 6
-  seconds of every 40 the load switches on and off, because some curves only fail when the clock jumps.
+  must come out the same to the last pixel: **UNSTABLE** means it did not, or that the driver restarted and dropped your
+  setting, so use a less aggressive one. For the last 6 seconds of every 40 the load switches on and off, because some curves
+  only fail when the clock jumps.
 - **Benchmark** (about 2 minutes): warms up until the temperature stops rising, then measures. Score = average FPS x 100.
 - **Compare with stock** (about 5 minutes): measures stock and the setting you have applied, each twice, and shows FPS, power,
   clock, voltage and temperature side by side. With stock applied it asks which of the scan's results to compare. The lab
   switches by itself, and the GPU ends on what you had before, also after Esc.
 
-Differences smaller than the repeats of the same setting differ from each other count as "same speed". Every result is added to
-`game-results.txt` in the data folder. A passed stress test is a good sign, not a proof: the scan's checked load finds errors
+Differences smaller than the repeats of the same setting differ from each other count as "same speed". Many laptops slow the
+graphics memory now and then while they are at the power limit, mostly at stock; the result says so, and then varies per run. Every result is added to
+`load-test.txt` in the data folder. A passed stress test is a good sign, not a proof: the scan's checked load finds errors
 that no picture shows.
 
 ### Game overlay
