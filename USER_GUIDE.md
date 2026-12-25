@@ -42,6 +42,10 @@ The lab has two views, switched at the top right (it remembers your choice):
   the chart and the tiles, a taller one to the auto-tuner and its list of tested voltages. The Simple view is always
   exactly as big as its content. The lab comes back to your Advanced size when you switch views.
 
+The lab follows the Windows display scale, up to 300 % and more. On a screen where that leaves too little room for the
+Advanced view (a 4K TV at 300 %, a 1080p laptop at 150 %) it draws itself a little smaller, so that every window still
+fits. It takes the scale of the screen it opens on: after moving it to a screen with another scale, close it and open it there.
+
 ![Simple view](docs/screenshots/simple-view.png)
 
 The rest of this section describes the **Advanced** view.
@@ -174,7 +178,7 @@ The **table** has one row per tested voltage:
 | cold ✓ | passed the cold check: ran without errors on the cool GPU, at the full clock or at least as fast as in the hot confirm run |
 | cold: not reached | even cool, the GPU ran slower than in the hot confirm run, so there is nothing to judge (not a failure) |
 
-**Stable MHz** is what passed; **Gain** is how much above stock that is at the same voltage; **MHz per mV** is
+**Stable MHz** is what passed; **Gain** is how much above stock that is at the same voltage; **MHz/mV** is
 efficiency.
 
 The three **Apply** buttons under the results apply a ready-made curve (you confirm first):

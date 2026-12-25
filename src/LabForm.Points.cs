@@ -143,10 +143,12 @@ namespace GpuLab
             {
                 Text = "Edit points — " + LabPaths.AppName, BackColor = Bg, ForeColor = Txt, Font = Font, Icon = Icon,
                 StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedSingle, MaximizeBox = false, MinimizeBox = false,
-                AutoScaleDimensions = new SizeF(96F, 96F), AutoScaleMode = AutoScaleMode.Dpi, ShowInTaskbar = false, ClientSize = new Size(620, 600)
+                ShowInTaskbar = false, ClientSize = new Size(620, 600)
             })
             {
                 f.HandleCreated += delegate { try { int on = 1; DwmSetWindowAttribute(f.Handle, 20, ref on, 4); } catch { } };
+                // Scaled once, with everything in it (ResumeLayout below): set in the initializer, WinForms scaled the empty window.
+                f.SuspendLayout(); f.AutoScaleDimensions = UiScale.Dims; f.AutoScaleMode = AutoScaleMode.Dpi;
                 int pad = 16, w = 620 - 2 * pad;
                 var head = new Label { Text = "EDIT POINTS", ForeColor = Dim, Font = TitleFont, Location = new Point(pad, 12), AutoSize = true };
                 var how = new Label
@@ -231,6 +233,12 @@ namespace GpuLab
                             "Edit points", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
                     if (ApplyCurve(applied.WithFlat(applied.Mv, applied.Mhz, applied.Margin, edits), f)) f.Close();
                 };
+                f.Load += delegate
+                {
+                    // WinForms scales the size of a label twice when the label has no font of its own
+                    how.Size = new Size(UiScale.S(w), lv.Top - how.Top - UiScale.S(4)); status.Size = new Size(UiScale.S(w), apply.Top - status.Top - UiScale.S(4));
+                    UiScale.KeepOnScreen(f);
+                };
                 f.Shown += delegate
                 {
                     // columns over the scaled width (AutoScale moves and sizes the controls, not the column widths)
@@ -255,6 +263,7 @@ namespace GpuLab
                         t.Start();
                     }
                 };
+                f.ResumeLayout(false); f.PerformAutoScale();
                 fill();
                 f.ShowDialog(this);
             }

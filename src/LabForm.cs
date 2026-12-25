@@ -44,8 +44,8 @@ namespace GpuLab
         private ScanEngine _scan;
         private bool _scanWasRunning, _profWasRunning;
         private Tray _tray;
-        private static readonly Font ChartFont = new Font("Segoe UI", 10f), ChartBold = new Font("Segoe UI", 10f, FontStyle.Bold), HeaderFont = new Font("Segoe UI", 9f, FontStyle.Bold),
-            TitleFont = new Font("Segoe UI", 10f, FontStyle.Bold);   // card and window titles: one shared font, not one per window (audit F-16)
+        private static readonly Font ChartFont = UiScale.F("Segoe UI", 10f), ChartBold = UiScale.F("Segoe UI", 10f, FontStyle.Bold), HeaderFont = UiScale.F("Segoe UI", 9f, FontStyle.Bold),
+            TitleFont = UiScale.F("Segoe UI", 10f, FontStyle.Bold);   // card and window titles: one shared font, not one per window (audit F-16)
         private static readonly Color Hover = Color.FromArgb(60, 66, 82), AccentHover = Color.FromArgb(240, 60, 98);
 
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
@@ -58,20 +58,10 @@ namespace GpuLab
         }
 
         private static readonly Color GridLine = Color.FromArgb(49, 51, 55);   // the dark list theme's column line
-        private static float _dpiK;
-        /// <summary>Screen pixels per 96-dpi pixel (1.25 at 125 %).</summary>
-        private static float DpiK
-        {
-            get
-            {
-                if (_dpiK <= 0) { try { using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) _dpiK = Math.Max(1f, g.DpiX / 96f); } catch { _dpiK = 1f; } }
-                return _dpiK;
-            }
-        }
-
         /// <summary>Rounded corners for a card / button, kept through resizes and DPI scaling.</summary>
         private static void Round(Control c, int radius)
         {
+            radius = Math.Max(1, UiScale.S(radius));   // too big for a control not scaled yet: set by its first SizeChanged
             EventHandler set = delegate
             {
                 if (c.Width < radius * 2 || c.Height < radius * 2) return;
@@ -111,13 +101,13 @@ namespace GpuLab
             if (!_nvml.Ok) _blocked = "The NVIDIA sensors (NVML) can't be read on this PC, so nothing can be measured or checked. Is an NVIDIA GPU with its driver installed?";
             else if (_nvml.Count > 1) _blocked = "This PC has " + _nvml.Count + " NVIDIA GPUs. The lab can only tune a PC with one NVIDIA GPU for now, so it changes nothing here.";
             else { _gpuNote = LabPaths.BindGpu(_nvml.Identity); _pauseC = _nvml.PauseAtC(); }
-            BackColor = Bg; ForeColor = Txt; Font = new Font("Segoe UI", 9f);
+            BackColor = Bg; ForeColor = Txt; Font = UiScale.F("Segoe UI", 9f);
             ClientSize = new Size(1240, 800); StartPosition = FormStartPosition.CenterScreen; MinimumSize = new Size(1100, 720);
             DoubleBuffered = true;
             _journal = new Journal(_dir, _dry);
             SuspendLayout();
-            AutoScaleDimensions = new SizeF(96F, 96F);
-            AutoScaleMode = AutoScaleMode.Dpi;     // layout is in 96-dpi pixels; scale it with the screen like the fonts
+            AutoScaleDimensions = UiScale.Dims;
+            AutoScaleMode = AutoScaleMode.Dpi;     // layout is in 96-dpi pixels; scaled by UiScale.K like the fonts
             BuildUi();
             // names for screen readers: the number boxes have no label of their own (audit F-23)
             _numMv.AccessibleName = "Flat curve voltage (mV)"; _numMhz.AccessibleName = "Flat curve clock (MHz)";
@@ -131,20 +121,19 @@ namespace GpuLab
             Resize += delegate { FitToWindow(); };
             Load += delegate
             {
-                _scanTop0 = _cardScan.Top; _clientH0 = ClientSize.Height; _curveH0 = _cardCurve.Height;   // scaled by now: Relayout compares against these
-                // After DPI scaling: ListView columns don't scale, and wrapped notes must stay inside their card.
+                _scanTop0 = _cardScan.Top; _clientH0 = _designH = UiScale.S(800); _curveH0 = _cardCurve.Height;   // scaled by now: Relayout compares against these. 800, not ClientSize: Windows cuts a window at the screen height                // After DPI scaling: ListView columns don't scale, and wrapped notes must stay inside their card.
                 foreach (ListView lv in new[] { _lvPhases, _lvScan })
                 {
-                    int sum = 0; foreach (ColumnHeader c in lv.Columns) sum += c.Width;
-                    float k = lv.ClientSize.Width / (float)Math.Max(1, sum);
-                    foreach (ColumnHeader c in lv.Columns) c.Width = (int)(c.Width * k);
-                    lv.Columns[lv.Columns.Count - 1].Width = -2;   // last column fills the rest: no blank header strip
+                    foreach (ColumnHeader c in lv.Columns) c.Width = UiScale.S(c.Width);
+                    FitColumns(lv);
                 }
                 foreach (Control card in Controls)
                     foreach (Control c in card.Controls)
                         if (c is Label && !c.AutoSize && c.Right > card.ClientSize.Width - 8) c.Width = card.ClientSize.Width - 8 - c.Left;
+                // WinForms scales the size of a label twice when the label has no font of its own
+                _updText.Size = new Size(UiScale.S(332), UiScale.S(34)); _updClose.Size = new Size(UiScale.S(20), UiScale.S(20));
                 Relayout();
-                _advClient = ClientSize; _advMin = MinimumSize;
+                _advClient = new Size(UiScale.S(1240), _designH); _advMin = MinimumSize;
                 CaptureFit();
                 ApplyView();
             };
@@ -239,9 +228,9 @@ namespace GpuLab
                 int w = i == tiles.Length - 1 ? 200 : tiles[i] == "Power" || tiles[i] == "Memory" ? 150
                       : tiles[i] == "Core" ? 146 : tiles[i] == "Voltage" ? 134 : tiles[i] == "Temp" ? 100 : 92;
                 var p = new Panel { Location = new Point(x, 12), Size = new Size(w, 68), BackColor = Card };
-                var head = new Label { Text = tiles[i].ToUpperInvariant(), ForeColor = Dim, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true };
+                var head = new Label { Text = tiles[i].ToUpperInvariant(), ForeColor = Dim, Font = UiScale.F("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true };
                 p.Controls.Add(head); _tileHead[tiles[i]] = head;
-                var v = new Label { Text = "—", ForeColor = Txt, Font = new Font("Segoe UI Semibold", i == tiles.Length - 1 ? 11f : 16f), Location = new Point(9, 30), Size = new Size(w - 14, 34), AutoEllipsis = true };
+                var v = new Label { Text = "—", ForeColor = Txt, Font = UiScale.F("Segoe UI Semibold", i == tiles.Length - 1 ? 11f : 16f), Location = new Point(9, 30), Size = new Size(w - 14, 34), AutoEllipsis = true };
                 p.Controls.Add(v); _tile[tiles[i]] = v; Controls.Add(p); Round(p, 12); x += w + 8;
             }
 
@@ -262,7 +251,7 @@ namespace GpuLab
             _btnStopProfile = Btn("Stop", new Point(168, 70), 70, Line); _btnStopProfile.Enabled = false; _btnStopProfile.Click += delegate { StopProfile("Stopped."); };
             prof.Controls.Add(_btnProfile); prof.Controls.Add(_btnStopProfile);
             _lblProfile = Note("", new Point(246, 74), 210, 20); _lblProfile.TextChanged += delegate { FitProfileText(); }; prof.Controls.Add(_lblProfile);
-            _lvPhases = List(new Point(12, 104), new Size(480, 118), new[] { "Load", "Busy", "MHz", "mV", "W", "°C (max)", "Held back by" }, new[] { 62, 44, 52, 44, 40, 62, 150 });
+            _lvPhases = List(new Point(12, 104), new Size(480, 118), new[] { "Load", "Busy", "MHz", "mV", "W", "°C (max)", "Held back by" }, new[] { 66, 44, 48, 47, 38, 62, 150 });
             prof.Controls.Add(_lvPhases);
 
             // ---- Curve card
@@ -344,7 +333,7 @@ namespace GpuLab
 
             // ---- Scanner card
             var scan = _cardScan = CardPanel("3. AUTO-TUNER", new Point(12, 520), new Size(1216, 268));
-            _lvScan = List(new Point(12, 34), new Size(560, 222), new[] { "Voltage", "Stock MHz", "Stable MHz", "Gain", "MHz per mV", "State" }, new[] { 60, 78, 82, 46, 88, 186 }); _lvScan.ShowItemToolTips = true;
+            _lvScan = List(new Point(12, 34), new Size(560, 222), new[] { "Voltage", "Stock MHz", "Stable MHz", "Gain", "MHz/mV", "State" }, new[] { 67, 76, 80, 49, 84, 180 }); _lvScan.ShowItemToolTips = true;
             scan.Controls.Add(_lvScan);
             _btnScan = Btn("Start scan", new Point(586, 34), 130, Accent); _btnScan.Click += delegate { StartScan(true); };
             _btnStopScan = Btn("Stop", new Point(722, 34), 70, Line); _btnStopScan.Enabled = false; _btnStopScan.Click += delegate { if (_scan != null) { _scan.Stop(); _lblScan.Text = "Stopping…"; } };
@@ -376,8 +365,8 @@ namespace GpuLab
             scan.Controls.Add(_lblScan);
             // The status line holds two lines; a longer message is cut with "…", so the full text is also a tooltip.
             var scanTip = new ToolTip { AutoPopDelay = 30000 };
-            _lblScan.TextChanged += delegate { scanTip.SetToolTip(_lblScan, _lblScan.Text); };
-            _lblReco = Note("", new Point(586, 118), 610, 104); _lblReco.Font = new Font("Segoe UI", 9.5f); _lblReco.ForeColor = Txt;
+            _lblScan.TextChanged += delegate { scanTip.SetToolTip(_lblScan, _lblScan.Text); FitReco(); };
+            _lblReco = Note("", new Point(586, 118), 610, 104); _lblReco.Font = UiScale.F("Segoe UI", 9.5f); _lblReco.ForeColor = Txt;
             scan.Controls.Add(_lblReco);
         }
 
@@ -454,6 +443,7 @@ namespace GpuLab
                         // the lab opens in Simple: until Load's ApplyView the window is still the Advanced layout, and
                         // CaptureFit measures it right after (a Simple start lost this push: bottom gap too small, audit).
                         int h = Math.Max(_clientH0, scanTop + _cardScan.Height + (_clientH0 - _scanTop0 - _cardScan.Height));
+                        _designH = h;
                         ClientSize = new Size(ClientSize.Width, h);
                         _advClient = new Size(_advClient.Width, h);   // what Advanced comes back to after Simple (both views)
                     }
@@ -471,9 +461,12 @@ namespace GpuLab
                         else if (!_fitting)
                         {
                             MinimumSize = new Size(MinimumSize.Width, Math.Min(MinimumSize.Height, _advMin.Height));
-                            if (WindowState == FormWindowState.Normal) ClientSize = new Size(ClientSize.Width, ClientSize.Height + push);   // its Resize fits the cards
+                            // (not past the screen's height: the scan card gives way instead) its Resize fits the cards
+                            int room = UiScale.Area(this).Height - (Height - ClientSize.Height), h = Math.Min(ClientSize.Height + push, Math.Max(ClientSize.Height, room));
+                            if (WindowState == FormWindowState.Normal && h != ClientSize.Height) ClientSize = new Size(ClientSize.Width, h);
                             else Ui(FitToWindow);   // guarded: the window may be closing (audit F-05)
                             MinimumSize = _advMin;
+                            if (Bottom > UiScale.Area(this).Bottom) Top = Math.Max(UiScale.Area(this).Top, UiScale.Area(this).Bottom - Height);
                         }
                         else Ui(delegate { if (_advanced) MinimumSize = _advMin; });   // after FitToWindow: the minimum follows too (audit F-05)
                     }
@@ -501,32 +494,30 @@ namespace GpuLab
             _btnUseBest.Left = _btnUseSame.Right + gap; _btnUseMax.Left = _btnUseBest.Right + gap;
             _chkAuto2.Left = _btnUseMax.Right + gap * 2; _chkAuto2.Top = _btnUseMax.Top + (_btnUseMax.Height - _chkAuto2.Height) / 2;
             FitAuto2();
-            _lblReco.Top = _lblScan.Bottom + gap;
             FitReco();
         }
 
-        private int _scanTop0, _clientH0, _curveH0;   // scan card top and window height as designed, after DPI scaling
+        private int _scanTop0, _clientH0, _curveH0, _designH;   // scan card top and window height as designed, after DPI scaling
 
         // Advanced view at its designed size (after DPI scaling), for FitToWindow
         private int _fitW0, _fitH0, _chartW0, _chartH0, _profL0, _profH0, _curveTop0, _scanW0, _scanH0, _lvW0, _lvH0;
         private int _bottomGap0, _scanGap0, _viewL0, _updDx0, _updTop0, _scanMin, _topLossMax, _topLoss, _scanTopNow;
         private readonly List<Control> _tilePanels = new List<Control>();
-        private int[] _tileL0, _tileW0, _lvCol0;
+        private int[] _tileL0, _tileW0;
         private bool _fitting;
 
         private void CaptureFit()
         {
-            _fitW0 = ClientSize.Width; _fitH0 = ClientSize.Height;
+            _fitW0 = UiScale.S(1240); _fitH0 = _designH;   // as designed: the real window may have been cut at the screen
             _chartW0 = _chart.Width; _chartH0 = _chart.Height;
             _profL0 = _cardProf.Left; _profH0 = _cardProf.Height; _curveTop0 = _cardCurve.Top;
             _scanW0 = _cardScan.Width; _scanH0 = _cardScan.Height; _lvW0 = _lvScan.Width; _lvH0 = _lvScan.Height;
-            _bottomGap0 = ClientSize.Height - _cardScan.Bottom; _scanGap0 = _btnScan.Left - _lvScan.Right; _scanTopNow = _cardScan.Top;
+            _bottomGap0 = _fitH0 - _cardScan.Bottom; _scanGap0 = _btnScan.Left - _lvScan.Right; _scanTopNow = _cardScan.Top;
             _updDx0 = _chart.Width - _updCard.Left; _updTop0 = _updCard.Top;
             foreach (Label v in _tile.Values) _tilePanels.Add(v.Parent);
             _tilePanels.Sort((p, q) => p.Left.CompareTo(q.Left));
             _tileL0 = _tilePanels.Select(p => p.Left).ToArray(); _tileW0 = _tilePanels.Select(p => p.Width).ToArray();
             _viewL0 = _viewButtons[0][0].Parent.Left;
-            _lvCol0 = _lvScan.Columns.Cast<ColumnHeader>().Select(c => c.Width).ToArray();
             // Shorter than designed: card 1 (its table) and the chart beside it give up to 60 px, then the scan card down to
             // what its right-hand column needs (buttons, settings, description, three lines of recommendations, the
             // "Apply" row). Below that the window doesn't go: nothing overlaps.
@@ -536,7 +527,7 @@ namespace GpuLab
             _topLossMax = Math.Min(S(60), Math.Max(0, _profH0 - (_lvPhases.Top + _btnProfile.Height * 3 + pad)));   // Relayout keeps the table >= 3 button heights
             int minClientH = _fitH0 - _topLossMax - (_scanH0 - _scanMin);
             // No narrower than designed either: the cards' rows are laid out for that width (small screens: Simple view).
-            _advMin = new Size(Width, minClientH + (Height - ClientSize.Height));
+            _advMin = new Size(_fitW0 + (Width - ClientSize.Width), minClientH + (Height - ClientSize.Height));
             if (_advanced) MinimumSize = _advMin;
         }
 
@@ -574,9 +565,7 @@ namespace GpuLab
                 if (_updCard.Parent == _chart) _updCard.Location = upd; else _updLoc = upd;
                 _cardScan.Width = _scanW0 + dx;
                 _lvScan.Width = _lvW0 + dx / 2;
-                float k = _lvScan.Width / (float)_lvW0;
-                for (int i = 0; i < _lvCol0.Length - 1; i++) _lvScan.Columns[i].Width = (int)(_lvCol0[i] * k);
-                _lvScan.Columns[_lvCol0.Length - 1].Width = -2;   // last column fills the rest
+                FitColumns(_lvScan);
                 _btnScan.Left = _lblScan.Left = _lblReco.Left = _btnUseSame.Left = _lvScan.Right + _scanGap0;
                 ResumeLayout(false);
                 // The scan card takes the height left under the cards above it. Relayout places it first (under the
@@ -598,6 +587,26 @@ namespace GpuLab
             finally { _fitting = false; }
         }
 
+        private static Rectangle Inset(Rectangle r, int left) { return new Rectangle(r.X + UiScale.S(left), r.Y, r.Width - UiScale.S(left) - 1, r.Height); }
+
+        /// <summary>Columns as wide as their longest text needs (fonts don't grow evenly with the scale, so fixed widths cut
+        /// some at some scales), room to spare shared out evenly; the last column, the longest text, takes the rest.</summary>
+        private static void FitColumns(ListView lv)
+        {
+            int n = lv.Columns.Count - 1, sum = 0, last = 0;
+            var w = new int[n + 1];
+            for (int i = 0; i <= n; i++)
+            {
+                w[i] = TextRenderer.MeasureText(lv.Columns[i].Text, HeaderFont).Width + UiScale.S(5) + 1;
+                foreach (ListViewItem it in lv.Items)
+                    if (i < it.SubItems.Count) w[i] = Math.Max(w[i], TextRenderer.MeasureText(it.SubItems[i].Text, lv.Font).Width + UiScale.S(6) + 1);
+                if (i < n) sum += w[i]; else last = Math.Max(w[i], lv.ClientSize.Width / 3);
+            }
+            int spare = Math.Max(0, lv.ClientSize.Width - sum - last) / (n + 1);
+            for (int i = 0; i < n; i++) if (lv.Columns[i].Width != w[i] + spare) lv.Columns[i].Width = w[i] + spare;
+            lv.Columns[n].Width = -2;   // fills the rest: no blank header strip
+        }
+
         /// <summary>No scroll bar while every row of the scan list (and the profile table) fits; one as soon as they
         /// don't (also after a resize).</summary>
         private void UpdateScanScroll()
@@ -610,7 +619,8 @@ namespace GpuLab
                 Rectangle first = lv.Items[0].Bounds;
                 int top = lv.TopItem != null ? lv.TopItem.Bounds.Top : first.Top;
                 bool need = top + first.Height * lv.Items.Count > lv.ClientSize.Height;
-                if (need != lv.Scrollable) { lv.Scrollable = need; lv.Columns[lv.Columns.Count - 1].Width = -2; }
+                if (need != lv.Scrollable) lv.Scrollable = need;
+                FitColumns(lv);
             }
         }
 
@@ -630,12 +640,18 @@ namespace GpuLab
         /// <summary>The recommendations reach down to the "Use" buttons, or to the card's edge while those are hidden.</summary>
         private void FitReco()
         {
-            if (_lblReco == null || _btnUseSame == null || _cardScan == null) return;
+            if (_lblReco == null || _btnUseSame == null || _cardScan == null || _lblProfNote == null) return;
             bool buttons = _btnUseSame.Visible || _btnUseBest.Visible || _btnUseMax.Visible;
             int bottom = buttons ? _btnUseSame.Top - 6 : _cardScan.ClientSize.Height - 8;
-            _lblReco.Height = Math.Max(20, bottom - _lblReco.Top);
+            // No room for all of it: the fixed description above gives its place (a status there stays)
+            int w = Math.Max(40, _cardScan.ClientSize.Width - _lblReco.Left - _lblProfNote.Left), under = _lblScan.Bottom + Math.Max(6, _btnProfile.Height / 4);
+            bool drop = buttons && _lblScan.Text == ScanIdleText && _lblReco.Text.Length > 0 &&
+                TextRenderer.MeasureText(_lblReco.Text, _lblReco.Font, new Size(w, int.MaxValue), TextFormatFlags.WordBreak).Height > bottom - under;
+            _lblScan.Visible = !drop; _lblReco.Top = drop ? _lblScan.Top : under;
+            int line = _lblReco.Font.Height;
+            _lblReco.Height = Math.Max(line, (bottom - _lblReco.Top) / line * line) + 2;   // whole lines only
             // and across to the card's right margin: the card grows with the window, the text uses it (audit F-05)
-            if (_lblProfNote != null) _lblReco.Width = Math.Max(40, _cardScan.ClientSize.Width - _lblReco.Left - _lblProfNote.Left);
+            _lblReco.Width = w;
         }
 
         /// <summary>The profile's status next to its buttons: one or two lines, centred on them.</summary>
@@ -666,7 +682,7 @@ namespace GpuLab
         {
             // The text is measured in screen pixels but the width is in 96-dpi units (AutoScale scales it once more): convert,
             // or every text-sized button came out k times too wide at 125-175 % (audit F-09).
-            w = Math.Max(w, (int)Math.Ceiling(TextRenderer.MeasureText(t, Font).Width / DpiK) + 26);
+            w = Math.Max(w, (int)Math.Ceiling(TextRenderer.MeasureText(t, Font).Width / UiScale.K) + 26);
             var b = new FlatButton { Text = t, Location = at, Size = new Size(w, 30), FlatStyle = FlatStyle.Flat, BackColor = c, ForeColor = Color.White, UseVisualStyleBackColor = false, Cursor = Cursors.Hand };
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = c == Accent ? AccentHover : Hover;
@@ -698,7 +714,7 @@ namespace GpuLab
             lv.DrawColumnHeader += delegate(object o, DrawListViewColumnHeaderEventArgs e)
             {
                 using (var b = new SolidBrush(Line)) e.Graphics.FillRectangle(b, e.Bounds);
-                TextRenderer.DrawText(e.Graphics, e.Header.Text, HeaderFont, Rectangle.Inflate(e.Bounds, -5, 0), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+                TextRenderer.DrawText(e.Graphics, e.Header.Text, HeaderFont, Inset(e.Bounds, 5), Dim, TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
             };
             lv.DrawItem += delegate(object o, DrawListViewItemEventArgs e) { e.DrawDefault = false; };
             lv.HandleCreated += delegate { try { SetWindowTheme(lv.Handle, "DarkMode_Explorer", null); } catch { } };   // dark scroll bars (Windows 10 1809+)
@@ -714,7 +730,7 @@ namespace GpuLab
                     | (al == HorizontalAlignment.Right ? TextFormatFlags.Right : al == HorizontalAlignment.Center ? TextFormatFlags.HorizontalCenter : TextFormatFlags.Left);
                 Rectangle r = e.Bounds;
                 if (e.ColumnIndex == 0) r.Width = lv.Columns[0].Width;   // column 0's bounds span the whole row
-                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, own ? e.SubItem.Font : e.Item.Font, Rectangle.Inflate(r, -6, 0), fc, f);
+                TextRenderer.DrawText(e.Graphics, e.SubItem.Text, own ? e.SubItem.Font : e.Item.Font, Inset(r, 6), fc, f);
                 // the column lines the dark theme drew through default rows (now every row is drawn here)
                 if (e.ColumnIndex < lv.Columns.Count - 1) using (var pen = new Pen(GridLine)) e.Graphics.DrawLine(pen, r.Right - 1, r.Top, r.Right - 1, r.Bottom - 1);
             };
@@ -735,7 +751,7 @@ namespace GpuLab
         {
             _updCard = new Panel { Location = new Point(316, 262), Size = new Size(362, 110), BackColor = Line, Visible = false };
             _updStripe = new Panel { Location = new Point(0, 0), Size = new Size(4, 110), BackColor = Accent };
-            _updTitle = new Label { Location = new Point(18, 11), Size = new Size(300, 22), ForeColor = Txt, Font = new Font("Segoe UI Semibold", 10.5f), AutoEllipsis = true };
+            _updTitle = new Label { Location = new Point(18, 11), Size = new Size(300, 22), ForeColor = Txt, Font = UiScale.F("Segoe UI Semibold", 10.5f), AutoEllipsis = true };
             _updClose = new Label { Text = "✕", Location = new Point(334, 8), Size = new Size(20, 20), ForeColor = Dim, TextAlign = ContentAlignment.MiddleCenter, Cursor = Cursors.Hand };
             _updClose.MouseEnter += delegate { _updClose.ForeColor = Txt; };
             _updClose.MouseLeave += delegate { _updClose.ForeColor = Dim; };
@@ -1688,7 +1704,7 @@ namespace GpuLab
             // Margins from the real text size, not fixed 96-dpi pixels: at 150 % the fonts grow and would run into the
             // plot, the legend items into each other (audit N-10).
             Font f = ChartFont;
-            float k = g.DpiX / 96f, th = f.GetHeight(g);
+            float k = UiScale.K, th = f.GetHeight(g);
             int left = (int)(g.MeasureString("4000", f).Width + 16 * k), top = (int)(26 * k + th);
             Rectangle r = new Rectangle(left, top, _chart.Width - left - (int)(20 * k), _chart.Height - top - (int)(2 * th + 10 * k));
             using (var dim = new SolidBrush(Dim)) using (var grid = new Pen(Line))
@@ -1712,8 +1728,8 @@ namespace GpuLab
                 {
                     var stock = _curve.Where(p => p.VoltageMv >= vMin).Select(p => new PointF(X(p.VoltageMv), Y(p.BaseMhz))).ToArray();
                     var eff = _curve.Where(p => p.VoltageMv >= vMin).Select(p => new PointF(X(p.VoltageMv), Y(p.FreqMhz))).ToArray();
-                    using (var pen = new Pen(Color.FromArgb(110, 110, 125), 1.5f) { DashStyle = DashStyle.Dash }) g.DrawLines(pen, stock);
-                    using (var pen = new Pen(Blue, 2f)) g.DrawLines(pen, eff);
+                    using (var pen = new Pen(Color.FromArgb(110, 110, 125), 1.5f * k) { DashStyle = DashStyle.Dash }) g.DrawLines(pen, stock);
+                    using (var pen = new Pen(Blue, 2f * k)) g.DrawLines(pen, eff);
                 }
                 // usual full-load point and planned / tested scan points
                 foreach (ScanPoint p in _plan)
@@ -1721,22 +1737,22 @@ namespace GpuLab
                     float px = X(p.VoltageMv);
                     using (var pen = new Pen(Color.FromArgb(90, Warn)) { DashStyle = DashStyle.Dot }) g.DrawLine(pen, px, r.Top, px, r.Bottom);
                     int prov = p.Finished ? Smart.ProvenAt(_plan, p.VoltageMv) : 0;   // what is proven at this real voltage
-                    if (prov > 0) using (var b = new SolidBrush(Good)) g.FillEllipse(b, px - 4, Y(prov) - 4, 8, 8);
-                    else if (p.PassMhz > 0) using (var pen = new Pen(Good, 1.5f)) g.DrawEllipse(pen, px - 4, Y(p.PassMhz) - 4, 8, 8);
-                    if (p.FailMhz > 0) using (var pen = new Pen(Accent, 2f)) { float fy = Y(p.FailMhz); g.DrawLine(pen, px - 4, fy - 4, px + 4, fy + 4); g.DrawLine(pen, px - 4, fy + 4, px + 4, fy - 4); }
-                    if (p.LimitMhz > 0) using (var pen = new Pen(Dim, 2f)) g.DrawLine(pen, px - 5, Y(p.LimitMhz), px + 5, Y(p.LimitMhz));   // ceiling: not reachable
+                    if (prov > 0) using (var b = new SolidBrush(Good)) g.FillEllipse(b, px - 4 * k, Y(prov) - 4 * k, 8 * k, 8 * k);
+                    else if (p.PassMhz > 0) using (var pen = new Pen(Good, 1.5f * k)) g.DrawEllipse(pen, px - 4 * k, Y(p.PassMhz) - 4 * k, 8 * k, 8 * k);
+                    if (p.FailMhz > 0) using (var pen = new Pen(Accent, 2f * k)) { float fy = Y(p.FailMhz), d = 4 * k; g.DrawLine(pen, px - d, fy - d, px + d, fy + d); g.DrawLine(pen, px - d, fy + d, px + d, fy - d); }
+                    if (p.LimitMhz > 0) using (var pen = new Pen(Dim, 2f * k)) g.DrawLine(pen, px - 5 * k, Y(p.LimitMhz), px + 5 * k, Y(p.LimitMhz));   // ceiling: not reachable
                 }
                 ScanPoint now = _scan != null && _scan.Running ? _scan.Current : null;
                 if (now != null)
-                    using (var pen = new Pen(Warn, 2f)) g.DrawEllipse(pen, X(now.VoltageMv) - 7, Y(_scan.CurrentMhz) - 7, 14, 14);
+                    using (var pen = new Pen(Warn, 2f * k)) g.DrawEllipse(pen, X(now.VoltageMv) - 7 * k, Y(_scan.CurrentMhz) - 7 * k, 14 * k, 14 * k);
                 if (_typicalMv > 0)
-                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5, Y(_typicalMhz) - 5, 10, 10); g.DrawString("usual full load", f, b, X(_typicalMv) + 8, Y(_typicalMhz) - th); }
+                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_typicalMv) - 5 * k, Y(_typicalMhz) - 5 * k, 10 * k, 10 * k); g.DrawString("usual full load", f, b, X(_typicalMv) + 8 * k, Y(_typicalMhz) - th); }
                 if (Usual.HeavySlower)
-                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_heavyMv) - 5, Y(_heavyMhz) - 5, 10, 10); g.DrawString("heavy load", f, b, X(_heavyMv) + 8, Y(_heavyMhz) + 6); }
+                    using (var b = new SolidBrush(Warn)) { g.FillRectangle(b, X(_heavyMv) - 5 * k, Y(_heavyMhz) - 5 * k, 10 * k, 10 * k); g.DrawString("heavy load", f, b, X(_heavyMv) + 8 * k, Y(_heavyMhz) + 6 * k); }
                 using (var b = new SolidBrush(Color.FromArgb(70, Accent)))
-                    foreach (Sample s in _history) if (s.VoltageMv >= vMin && s.CoreMhz > 0) g.FillEllipse(b, X(s.VoltageMv) - 2.5f, Y(s.CoreMhz) - 2.5f, 5, 5);
+                    foreach (Sample s in _history) if (s.VoltageMv >= vMin && s.CoreMhz > 0) g.FillEllipse(b, X(s.VoltageMv) - 2.5f * k, Y(s.CoreMhz) - 2.5f * k, 5 * k, 5 * k);
                 if (_last != null && _last.VoltageMv >= vMin && _last.CoreMhz > 0)
-                    using (var b = new SolidBrush(Accent)) g.FillEllipse(b, X(_last.VoltageMv) - 6, Y(_last.CoreMhz) - 6, 12, 12);
+                    using (var b = new SolidBrush(Accent)) g.FillEllipse(b, X(_last.VoltageMv) - 6 * k, Y(_last.CoreMhz) - 6 * k, 12 * k, 12 * k);
 
                 // legend: on the title row, right-aligned, each item as wide as its text
                 var items = new[] { new KeyValuePair<Color, string>(Color.FromArgb(110, 110, 125), "stock"), new KeyValuePair<Color, string>(Blue, "current curve"),

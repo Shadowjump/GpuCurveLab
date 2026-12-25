@@ -154,6 +154,7 @@ namespace GpuLab
                 wide(bar, r);
                 f.AcceptButton = ok; f.CancelButton = cancel;
                 ShotAndClose(f, "options-shot.png");
+                f.Load += delegate { UiScale.KeepOnScreen(f); };
                 if (f.ShowDialog(owner) != DialogResult.OK) return false;
                 for (int i = 0; i < rows.Length; i++) rows[i].Value = (int)boxes[i].Value;
                 return true;

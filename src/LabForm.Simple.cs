@@ -19,7 +19,7 @@ namespace GpuLab
         private readonly List<Control> _advControls = new List<Control>();
         private Size _advClient, _advMin;
         private readonly List<Button[]> _viewButtons = new List<Button[]>();
-        private float _k = 1f;   // screen scale (1 = 96 dpi)
+        private readonly float _k = UiScale.K;   // 1 = 96 dpi
 
         private Panel _simple, _sView, _sCard1, _sCard2, _sCard3, _sProg;
         private readonly Dictionary<string, Label> _sTile = new Dictionary<string, Label>();
@@ -31,9 +31,9 @@ namespace GpuLab
         private double _sProgValue; private bool _sProgDone;
         private readonly SimpleOption[] _sOpt = new SimpleOption[3];
         private string _sSig = "";
-        private static readonly Font SFont = new Font("Segoe UI", 10f), SBold = new Font("Segoe UI Semibold", 10f),
-            SStep = new Font("Segoe UI", 8.5f, FontStyle.Bold), STitle = new Font("Segoe UI Semibold", 13f),
-            SValue = new Font("Segoe UI Semibold", 15f), STile = new Font("Segoe UI Semibold", 15f);
+        private static readonly Font SFont = UiScale.F("Segoe UI", 10f), SBold = UiScale.F("Segoe UI Semibold", 10f),
+            SStep = UiScale.F("Segoe UI", 8.5f, FontStyle.Bold), STitle = UiScale.F("Segoe UI Semibold", 13f),
+            SValue = UiScale.F("Segoe UI Semibold", 15f), STile = UiScale.F("Segoe UI Semibold", 15f);
         private static readonly Color Inner = Color.FromArgb(17, 19, 25);
 
         private sealed class SimpleOption
@@ -70,7 +70,7 @@ namespace GpuLab
                 var f = new Form
                 {
                     Text = LabPaths.AppName + " update", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-                    ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, BackColor = Bg, Icon = Icon, Owner = this,
+                    ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, BackColor = Bg, Font = Font, Icon = Icon, Owner = this,
                     AutoScaleMode = AutoScaleMode.None, ClientSize = new Size(_updCard.Width + 2 * pad, _updCard.Height + 2 * pad)
                 };
                 f.HandleCreated += delegate { try { int on = 1; DwmSetWindowAttribute(f.Handle, 20, ref on, 4); } catch { } };   // dark title bar
@@ -110,7 +110,7 @@ namespace GpuLab
         private Panel ViewSwitch(Point at, Size size)
         {
             var p = new Panel { Location = at, Size = size, BackColor = Card };
-            p.Controls.Add(new Label { Text = "VIEW", ForeColor = Dim, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true });
+            p.Controls.Add(new Label { Text = "VIEW", ForeColor = Dim, Font = UiScale.F("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true });
             int bw = (size.Width - 24) / 2;
             var s = ViewButton("Simple", new Point(10, 32), new Size(bw, 28));
             var a = ViewButton("Advanced", new Point(14 + bw, 32), new Size(bw, 28));
@@ -202,13 +202,14 @@ namespace GpuLab
                         };
                         t.Start();
                     };
+                f.Load += delegate { UiScale.KeepOnScreen(f); };
                 f.ShowDialog(this);
             }
         }
 
         private Button ViewButton(string text, Point at, Size size)
         {
-            var b = new FlatButton { Text = text, Location = at, Size = size, FlatStyle = FlatStyle.Flat, BackColor = Line, ForeColor = Txt, UseVisualStyleBackColor = false, Cursor = Cursors.Hand, Font = new Font("Segoe UI", 9f) };
+            var b = new FlatButton { Text = text, Location = at, Size = size, FlatStyle = FlatStyle.Flat, BackColor = Line, ForeColor = Txt, UseVisualStyleBackColor = false, Cursor = Cursors.Hand, Font = UiScale.F("Segoe UI", 9f) };
             b.FlatAppearance.BorderSize = 0;
             Round(b, 7);
             return b;
@@ -240,7 +241,9 @@ namespace GpuLab
                 foreach (Control c in _advControls) c.Visible = true;
                 MaximumSize = Size.Empty; MinimumSize = Size.Empty;
                 WindowState = FormWindowState.Normal; MaximizeBox = true;
-                ClientSize = _advClient; MinimumSize = _advMin;
+                // never bigger than the screen: FitToWindow lays the cards out for what is left
+                Rectangle area = UiScale.Area(this); Size frame = Size - ClientSize;
+                ClientSize = new Size(Math.Min(_advClient.Width, Math.Max(_fitW0, area.Width - frame.Width)), Math.Min(_advClient.Height, area.Height - frame.Height)); MinimumSize = _advMin;
                 RefreshScanList();   // it places the tick box by reading Visible, which reads false while the cards are hidden
                 Relayout();
                 FitToWindow();   // the cards follow the window again (the size may not have changed: no Resize then)
@@ -257,7 +260,7 @@ namespace GpuLab
             ResumeLayout(true);
             PlaceUpdCard();   // the update card follows the view (chart, or its own window)
             // keep the window on its screen after the size change
-            Rectangle wa = Screen.FromControl(this).WorkingArea;
+            Rectangle wa = UiScale.Area(this);
             Location = new Point(Math.Max(wa.Left, Math.Min(keep.X, wa.Right - Width)), Math.Max(wa.Top, Math.Min(keep.Y, wa.Bottom - Height)));
         }
 
@@ -265,7 +268,6 @@ namespace GpuLab
 
         private void BuildSimple()
         {
-            using (Graphics g = CreateGraphics()) _k = g.DpiX / 96f;
             string mode = null;
             try { if (File.Exists(ViewFile)) mode = File.ReadAllText(ViewFile).Trim(); } catch { }
             string[] args = Environment.GetCommandLineArgs();
@@ -279,8 +281,8 @@ namespace GpuLab
             foreach (string t in new[] { "Clock", "Temp", "Power", "Limited by" })
             {
                 var p = new Panel { BackColor = Card, Size = new Size(140, 68) };
-                p.Controls.Add(new Label { Text = t.ToUpperInvariant(), ForeColor = Dim, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true });
-                var v = new Label { Text = "—", ForeColor = Txt, Font = t == "Limited by" ? new Font("Segoe UI Semibold", 11f) : STile, Location = new Point(9, 30), Size = new Size(120, 34), AutoEllipsis = true };
+                p.Controls.Add(new Label { Text = t.ToUpperInvariant(), ForeColor = Dim, Font = UiScale.F("Segoe UI", 9.5f, FontStyle.Bold), Location = new Point(10, 7), AutoSize = true });
+                var v = new Label { Text = "—", ForeColor = Txt, Font = t == "Limited by" ? UiScale.F("Segoe UI Semibold", 11f) : STile, Location = new Point(9, 30), Size = new Size(120, 34), AutoEllipsis = true };
                 p.Controls.Add(v); _sTile[t] = v; _sTiles.Add(p); _simple.Controls.Add(p); Round(p, 12);
             }
             _sView = ViewSwitch(Point.Empty, new Size(164, 68)); _simple.Controls.Add(_sView);
@@ -463,7 +465,7 @@ namespace GpuLab
             int h = y + pad;
             _simple.SetBounds(0, 0, W, h);
             // A short screen (1080p at 150 %): lay it out again with tighter spacing so it fits (no scrolling)
-            int maxH = Screen.FromControl(this).WorkingArea.Height - (Height - ClientSize.Height);
+            int maxH = UiScale.Area(this).Height - (Height - ClientSize.Height);
             if (!tight && h > maxH) { SimpleLayout(true); return; }
             Size want = new Size(W, h);
             if (ClientSize != want)
@@ -472,7 +474,7 @@ namespace GpuLab
                 ClientSize = want;
                 MinimumSize = MaximumSize = Size;   // Simple: the window is exactly its content
                 // it grows downwards when the results come in (after it was centred): keep its bottom on the screen
-                Rectangle wa = Screen.FromControl(this).WorkingArea;
+                Rectangle wa = UiScale.Area(this);
                 if (Bottom > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - Height);
             }
         }

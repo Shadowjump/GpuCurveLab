@@ -188,6 +188,13 @@ Uses the C# compiler that ships with Windows (.NET Framework 4.x); no SDK needed
 Search simulator (no GPU access): thousands of simulated scans checking convergence, the ceiling, step sizes, the
 cold check and crash recovery from the journal.
 
+```powershell
+.\tests\ui-shots.ps1 -Out C:\Temp\shots
+```
+
+Pictures of every window at several screen scales, and a check that each one fits the screen (needs an NVIDIA GPU; reads it,
+changes nothing). `--uiscale 200 --uiscreen 2560x1344` makes the lab itself act as if on such a screen.
+
 Command line (debug): `--reapply` (what the startup task runs, no window), `--info` (writes the GPU info report),
 `--openoptions` (saves pictures of both options windows), `--dryscan` (whole scan with simulated results, the curve is never written), `--writetest` (proves the curve write
 path: lowers the top by 15 MHz, reads back, resets).

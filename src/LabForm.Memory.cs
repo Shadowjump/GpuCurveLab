@@ -125,10 +125,12 @@ namespace GpuLab
             {
                 Text = "Memory overclock (beta) — " + LabPaths.AppName, BackColor = Bg, ForeColor = Txt, Font = Font, Icon = Icon,
                 StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedSingle, MaximizeBox = false, MinimizeBox = true,
-                AutoScaleDimensions = new SizeF(96F, 96F), AutoScaleMode = AutoScaleMode.Dpi, ShowInTaskbar = false,
+                ShowInTaskbar = false,
                 ClientSize = new Size(860, 600)
             };
             f.HandleCreated += delegate { try { int on = 1; DwmSetWindowAttribute(f.Handle, 20, ref on, 4); } catch { } };
+            // Scaled once, with everything in it (ResumeLayout below): set in the initializer, WinForms scaled the empty window.
+            f.SuspendLayout(); f.AutoScaleDimensions = UiScale.Dims; f.AutoScaleMode = AutoScaleMode.Dpi;
             int pad = 16, w = 860 - 2 * pad;   // 96-dpi layout; MemLayout fits it after scaling
             _memTitle = new Label { Text = "MEMORY OVERCLOCK · BETA", ForeColor = Dim, Font = TitleFont, Location = new Point(pad, 12), AutoSize = true };
             _memInfo = new Label { ForeColor = Txt, Location = new Point(pad, 38), Size = new Size(w, 22) };
@@ -172,7 +174,11 @@ namespace GpuLab
                 Text = "Check your games before and after (FPS, artifacts). Reset to stock in the main window also puts the memory back."
             };
             f.Controls.AddRange(new Control[] { _memTitle, _memInfo, _memHow, _memStart, _memStop, _memRestart, _memOptions, _memStatus, _lvMem, _memReco, _memApply, _memStock, _memPower });
-            f.Load += delegate { MemLayout(); };
+            f.Load += delegate
+            {
+                foreach (ColumnHeader c in _lvMem.Columns) c.Width = UiScale.S(c.Width);   // WinForms scales the list, not its columns
+                MemLayout();
+            };
 
             // While this window is open the main window's actions bring it forward instead of running (Blocked); the main
             // window itself stays live (tiles, chart).
@@ -192,6 +198,7 @@ namespace GpuLab
                 f.Hide(); f.WindowState = FormWindowState.Normal;
                 WindowState = FormWindowState.Minimized;
             };
+            f.ResumeLayout(false); f.PerformAutoScale();
             RefreshMemoryWindow();
             f.Show(this);
         }
@@ -228,7 +235,11 @@ namespace GpuLab
             }
             y = _memApply.Bottom + gap;
             _memPower.SetBounds(pad, y, w, fit(_memPower, 1)); y = _memPower.Bottom + pad;
+            // taller than the screen: the list gives up rows (it scrolls), down to four
+            int over = y - (UiScale.Area(f).Height - (f.Height - f.ClientSize.Height)), least = _lvMem.Font.Height * 7;
+            if (over > 0 && _lvMem.Height > least) { _lvMem.Height = Math.Max(least, _lvMem.Height - over); MemLayout(); return; }
             if (f.ClientSize.Height != y) f.ClientSize = new Size(f.ClientSize.Width, y);
+            if (f.Bottom > UiScale.Area(f).Bottom || f.Top < UiScale.Area(f).Top) UiScale.KeepOnScreen(f);
         }
 
         /// <summary>The last column takes the rest of the list's width (inside the scroll bar, once there is one): no sideways
@@ -236,8 +247,8 @@ namespace GpuLab
         private void FitMemColumns()
         {
             // the offset column fits its widest entry ("+3000 MHz" was cut to "+3000 M…" at 90 px); the last one takes the rest
-            int wOff = TextRenderer.MeasureText("Offset", _lvMem.Font).Width + 16;
-            foreach (ListViewItem it in _lvMem.Items) wOff = Math.Max(wOff, TextRenderer.MeasureText(it.Text, _lvMem.Font).Width + 16);
+            int wOff = TextRenderer.MeasureText("Offset", _lvMem.Font).Width + UiScale.S(16);
+            foreach (ListViewItem it in _lvMem.Items) wOff = Math.Max(wOff, TextRenderer.MeasureText(it.Text, _lvMem.Font).Width + UiScale.S(16));
             if (_lvMem.Columns[0].Width < wOff) _lvMem.Columns[0].Width = wOff;
             int cols = 0; for (int i = 0; i < _lvMem.Columns.Count - 1; i++) cols += _lvMem.Columns[i].Width;
             bool vbar = _lvMem.Items.Count * (_lvMem.Font.Height + 6) > _lvMem.ClientSize.Height - _lvMem.Font.Height - 8;
