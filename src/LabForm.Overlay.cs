@@ -138,7 +138,7 @@ namespace GpuLab
                 _api = Check("Graphics API", api.X + S(12), api.Y + S(4), c.ShowApi);
                 _api.CheckedChanged += delegate { Change("showapi", _api.Checked, ""); };
                 _tip.SetToolTip(_api, "Names the row after what the game draws with (DX12, Vulkan…), when that can be told.");
-                _tip.SetToolTip(_item[OvlConfig.CpuTemp], "MSI laptops: the laptop's own reading, as in M-Helper.\nOther PCs: the CPU's sensor, through the free PawnIO driver (pawnio.eu).");
+                _tip.SetToolTip(_item[OvlConfig.CpuTemp], "Read through the free PawnIO driver (pawnio.eu).\nOn MSI laptops the laptop's own reading, when it is there.");
                 _tip.SetToolTip(_item[OvlConfig.CpuClock], "The fastest core right now.");
                 _tip.SetToolTip(_item[OvlConfig.FpsAvg], "Since the game started, counting only while it is in front.\nTo start again, turn the overlay off and on.");
                 y = RowTop(OvlConfig.RowCount) + S(4);
@@ -150,6 +150,15 @@ namespace GpuLab
                 y += S(32);
                 Caption("Drag an item to move it within its row.", _left0, y);
                 y += S(32);
+                if (PawnIoSetup.Missing)
+                {
+                    int pw = TextRenderer.MeasureText("Install PawnIO", SFont).Width + S(28);
+                    _pawnNote = new Label { Text = "The CPU temperature needs PawnIO, a free driver that reads the PC's sensors. It is not installed on this PC.", ForeColor = Dim, Font = SFont, Location = new Point(_left0, y), BackColor = Color.Transparent };
+                    _body.Controls.Add(_pawnNote); int ph = Fit(_pawnNote, _inner - pw - S(16), 2);
+                    _pawn = Seg("Install PawnIO", _left0 + _inner - pw, y, pw); _pawn.Top = y + Math.Max(0, (ph - _pawn.Height) / 2);
+                    _pawn.Click += delegate { InstallPawnIo(); }; _tip.SetToolTip(_pawn, PawnIoSetup.What);
+                    y += Math.Max(ph, _pawn.Height) + S(14);
+                }
 
                 Button close = _lab.SBtn("Close", Accent); _lab.SizeButton(close);
                 close.Location = new Point(_left0, y); close.DialogResult = DialogResult.OK;
@@ -233,6 +242,24 @@ namespace GpuLab
             }
 
             /// <summary>The shortcut in use: M-Helper's when it has one, and then it is changed there.</summary>
+            private Button _pawn; private Label _pawnNote;
+            /// <summary>Says what it is for, then downloads and installs it by itself.</summary>
+            private void InstallPawnIo()
+            {
+                if (MessageBox.Show(this, "Install PawnIO?\n\n" + PawnIoSetup.What + "\n\nThe lab downloads the official installer from GitHub (about 3 MB), checks its signature and installs it by itself. To remove it later: Windows Settings, Apps, PawnIO.", "Install PawnIO", MessageBoxButtons.OKCancel, MessageBoxIcon.Information) != DialogResult.OK) return;
+                _pawn.Enabled = false; Action<Action> ui = a => { try { BeginInvoke(a); } catch (InvalidOperationException) { } };   // the window may be closed meanwhile: the installation goes on
+                new System.Threading.Thread(() => { string r = PawnIoSetup.Install(t => ui(() => _pawnNote.Text = t)); ui(() => PawnIoDone(r)); }) { IsBackground = false, Name = "PawnIO" }.Start();
+            }
+            private void PawnIoDone(string result)
+            {
+                bool failed = result != null && result != "restart"; _pawn.Visible = failed; _pawn.Enabled = failed;
+                _pawnNote.ForeColor = failed ? Warn : Good;
+                _pawnNote.Text = result == null ? "PawnIO is installed. The CPU temperature shows up in the overlay within 10 seconds." : failed ? "PawnIO was not installed: " + result + "." : "PawnIO is installed. Restart the PC to see the CPU temperature.";
+                if (result == null) _status.Text = "";   // it still says that PawnIO is missing
+                if (failed && MessageBox.Show(this, "PawnIO was not installed: " + result + ".\n\nOpen its official download page?", "Install PawnIO", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                    try { System.Diagnostics.Process.Start(ExplorerExe, "\"" + PawnIoSetup.Page + "\""); } catch { }
+            }
+
             private void ShowHotkey()
             {
                 OvlConfig c = OvlConfig.Read(_st); OvlMHelper m = _svc.MHelper;

@@ -269,8 +269,10 @@ in the top left or top right corner of the game, only while the game is in front
   not start it.
 - **What it can show:** CPU temperature, power, usage and clock (the fastest core); GPU temperature, power, usage, used VRAM,
   clock and voltage; RAM; FPS and average FPS. Tick what you want and drag items to change their order within a row.
-- **CPU temperature:** on MSI laptops it is the laptop's own reading, the same as in M-Helper. On every other PC it is the CPU's
-  sensor (AMD Ryzen or Intel), read through the free [PawnIO](https://pawnio.eu/) driver: install that once, or the number is left out.
+- **CPU temperature** (AMD Ryzen or Intel) is read through [PawnIO](https://pawnio.eu/), a free driver that lets programs read the PC's
+  sensors. If it isn't installed, the overlay options show **Install PawnIO**: the lab says what it is for, then downloads the official
+  installer from GitHub, checks its signature and installs it. Without PawnIO that number is left out. MSI laptops can also give their own
+  reading (through M-Helper or MSI's software); the lab then uses that one.
 - **FPS** is the average of the last second. Its label is what the game draws with (DX12, Vulkan…), or just *FPS* when that can't be told.
   **Average FPS** counts from the start of the game, only while it is in front; turn the overlay off and on to start again.
 - **Shortcut:** tick *Show / hide with a shortcut* and click the button next to it to choose your own keys (Ctrl+Shift+Alt+G at first).

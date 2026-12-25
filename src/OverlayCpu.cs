@@ -29,6 +29,12 @@ namespace GpuLab
         private readonly SafeFileHandle _h;
         private PawnIo(SafeFileHandle h) { _h = h; }
 
+        /// <summary>Is the driver there and answering?</summary>
+        public static bool Installed()
+        {
+            using (SafeFileHandle h = CreateFileW(@"\\?\GLOBALROOT\Device\PawnIO", 0xC0000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) return !h.IsInvalid;
+        }
+
         /// <summary>Null = the driver is missing or refuses the module (another kind of CPU); why = "" or the reason.</summary>
         public static PawnIo Open(string module, out string why)
         {
@@ -37,7 +43,7 @@ namespace GpuLab
             if (h.IsInvalid)
             {
                 h.Dispose();
-                why = "needs the free PawnIO driver (pawnio.eu).";
+                why = "needs the free PawnIO driver.";
                 return null;
             }
             byte[] code;

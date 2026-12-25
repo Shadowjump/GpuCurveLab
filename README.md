@@ -168,9 +168,9 @@ Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.tx
 `flat-load.txt` (laptops), `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`,
 `gpu-live.txt` (what the lab last set on the GPU, to notice changes from outside), `overlay.txt` (the game overlay's settings),
 `load-test.txt` (results of the load test).
-Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
-GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
-`--noupdate` to skip the check.
+Nothing about you or your GPU is sent anywhere. The lab goes online for two things only. The update check: at start the lab asks
+GitHub for this repo's latest release (and downloads it only when you click **Update and restart**); start it with
+`--noupdate` to skip the check. And **Install PawnIO** in the overlay options, when you click it.
 Delete the folder to start from zero.
 
 Other tools may read (never write): `gpu-curve.txt` with `mv` > 0 means a lab curve is applied; the mutex
@@ -217,4 +217,4 @@ Project Authors (https://github.com/theleagueof/orbitron), Reserved Font Name "O
 
 The overlay reads the CPU's sensor through two modules of [PawnIO](https://pawnio.eu/) by namazso, unmodified in the exe:
 `RyzenSMU.bin` and `IntelMSR.bin` from [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) (source there), LGPL-2.1-or-later
-([license](pawnio/LGPL-2.1.txt)). The PawnIO driver itself is not included.
+([license](pawnio/LGPL-2.1.txt)). The PawnIO driver itself is not included; **Install PawnIO** in the overlay options downloads its official installer.

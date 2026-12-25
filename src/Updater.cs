@@ -37,7 +37,7 @@ namespace GpuLab
             return v == null ? new Version(0, 0, 0, 0) : new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
         }
 
-        private static HttpWebRequest Request(string url)
+        internal static HttpWebRequest Request(string url)
         {
             ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;   // TLS 1.2 (GitHub refuses older)
             var r = (HttpWebRequest)WebRequest.Create(url);
