@@ -143,6 +143,7 @@ namespace GpuLab
                 if (_blocked != null) { _lblCurve.Text = _blocked; _lblScan.Text = _blocked; }
                 else if (!string.IsNullOrEmpty(_nvml.Name)) Text = LabPaths.AppName + " " + Updater.Text(Updater.Current) + " — " + _nvml.Name;
                 StartUpdateCheck();
+                InitOverlay();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--profile") > 0) StartProfile();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);
                 int oo = Array.IndexOf(Environment.GetCommandLineArgs(), "--openoptions");   // debug: pictures of both options windows
@@ -202,6 +203,7 @@ namespace GpuLab
             FormClosing += delegate
             {
                 _closing = true;   // from here on, work queued by other threads (update, scan status) is dropped
+                if (_overlay != null) _overlay.Dispose();   // before the sensors it reads
                 // Let the scan write its STOP line and put the curve back before the window (or the process) goes:
                 // a step left open in the journal would be read as a crash, i.e. a permanent false "unstable".
                 if (_scan != null && _scan.Running) { _scan.Stop(); _scan.Join(12000); }

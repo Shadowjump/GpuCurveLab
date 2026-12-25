@@ -190,6 +190,15 @@ namespace GpuLab
         }
 
         [StructLayout(LayoutKind.Sequential)] private struct Util { public uint Gpu, Mem; }
+        [StructLayout(LayoutKind.Sequential)] private struct MemInfo { public ulong Total, Free, Used; }
+        [DllImport("nvml.dll")] private static extern int nvmlDeviceGetMemoryInfo(IntPtr dev, out MemInfo m);
+
+        /// <summary>Video memory in use, in GB; 0 = no reading.</summary>
+        public double UsedVramGb()
+        {
+            MemInfo m;
+            return Ok && nvmlDeviceGetMemoryInfo(_dev, out m) == 0 ? m.Used / 1073741824.0 : 0;
+        }
 
         private IntPtr _dev;
         public bool Ok { get; private set; }

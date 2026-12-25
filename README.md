@@ -117,6 +117,9 @@ scheduled task, no window), whichever Windows account signs in. Minimizing sends
 unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds
 of a reapply, so a bad curve can't trap you in a crash loop.
 
+**Game overlay** (optional, off at first; **Settings → Overlay options…**). Shows GPU clock, voltage, temperature, power, CPU
+load and FPS inside the game, so you can see what an applied curve really runs at. It works while the lab is open, also from the tray.
+
 ## Using it with other GPU tools
 
 ⚠️ **Only one tool may set the GPU clock.** If another tool writes its clock offsets after the lab applied its curve,
@@ -159,7 +162,7 @@ To go back to another tool: **Reset to stock** in the lab, then untick **Reapply
 Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.txt`, `mem-journal.txt`, `gpu-curve.txt`,
 `power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`, `load-mix.txt`,
 `flat-load.txt` (laptops), `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`,
-`gpu-live.txt` (what the lab last set on the GPU, to notice changes from outside).
+`gpu-live.txt` (what the lab last set on the GPU, to notice changes from outside), `overlay.txt` (the game overlay's settings).
 Nothing about you or your GPU is sent anywhere. The only network use is the update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**). Start it with
 `--noupdate` to skip the check.
@@ -186,7 +189,7 @@ Uses the C# compiler that ships with Windows (.NET Framework 4.x); no SDK needed
 ```
 
 Search simulator (no GPU access): thousands of simulated scans checking convergence, the ceiling, step sizes, the
-cold check and crash recovery from the journal.
+cold check and crash recovery from the journal. Also checks *Reapply at startup / wake* and the overlay's settings and rows.
 
 ```powershell
 .\tests\ui-shots.ps1 -Out C:\Temp\shots
@@ -202,3 +205,7 @@ path: lowers the top by 15 MHz, reads back, resets).
 ## License
 
 GPL-3.0, see `LICENSE`.
+
+The overlay fonts in the exe are unmodified and under the SIL Open Font License 1.1: **Orbitron**, Copyright 2018 The Orbitron
+Project Authors (https://github.com/theleagueof/orbitron), Reserved Font Name "Orbitron" ([license](fonts/OFL-orbitron.txt)), and
+**Tomorrow**, Copyright 2019 The Tomorrow Project Authors (https://github.com/MonicaRizzolli/Tomorrow) ([license](fonts/OFL-tomorrow.txt)).

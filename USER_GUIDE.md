@@ -35,7 +35,7 @@ The lab has two views, switched at the top right (it remembers your choice):
 - **Simple** (the default): live clock, temperature, power and what limits the clock (**Limited by**; the temperature
   tile also shows the memory temperature when the GPU reports it), then three steps: **1 Learn your GPU**, **2 Find your
   best settings**, **3 Choose a setting** (three result cards with **Apply**), plus **Reset to stock** and **Reapply at
-  startup / wake**. **Settings** holds the scan options, the safety margin and the point editor switch. Important messages (a crash that was
+  startup / wake**. **Settings** holds the scan options, the safety margin, the point editor switch and the game overlay. Important messages (a crash that was
   cleaned up, reapply switched off) and the update offer open as small windows here.
 - **Advanced**: the full lab described below: chart, profile and scan tables, the manual flat curve, power limit,
   point editor and memory overclock (beta). Its window can be resized or maximised: a wider window gives the room to
@@ -241,6 +241,23 @@ test again, up to 6 times; if the driver doesn't recover it says why and stops: 
 lengths. Steps can only be made smaller and tests longer than the defaults: a big jump can freeze the PC, a short test
 misses errors. The test can't play a video or a game: if you see artifacts there, raise the safety step or choose a lower
 row.
+
+### Game overlay
+**Settings → Overlay options…** (both views). Off until you tick **Show GPU, CPU and FPS numbers in games**. It draws outlined text
+in the top left or top right corner of the game, only while the game is in front.
+
+- **It needs the lab open.** Minimized to the tray is enough; close the lab and the overlay is gone. *Reapply at startup / wake* does
+  not start it.
+- **What it can show:** CPU power, usage and clock (the fastest core); GPU temperature, power, usage, clock, voltage and used
+  VRAM; RAM; FPS and average FPS. Tick what you want and drag items to change their order within a row. There is no CPU
+  temperature: Windows has no dependable source for it.
+- **FPS** is the average of the last second. Its label is what the game draws with (DX12, Vulkan…), or just *FPS* when that can't be told.
+  **Average FPS** counts from the start of the game, only while it is in front; turn the overlay off and on to start again.
+- **Hotkey:** tick *Show / hide with a hotkey* and click the button next to it to choose your own keys (Ctrl+Shift+Alt+G at first).
+- **Nothing to see?** Set the game to borderless or windowed mode: exclusive fullscreen can cover the overlay.
+- It is a normal window on top of the game and puts nothing into the game. To name the graphics API it reads which graphics
+  DLLs the game has loaded; untick *Graphics API* if you only want the label *FPS*.
+- M-Helper has the same overlay. Use one of them, or put them in different corners.
 
 ## 4. During a scan
 

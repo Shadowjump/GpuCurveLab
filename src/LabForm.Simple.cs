@@ -177,6 +177,11 @@ namespace GpuLab
                 col.Controls.Add(points);
                 note("Adds \"Edit…\" to the curve card (Advanced view, once the scan has results): pull single points of the applied curve down by hand, never above what the scan proved.");
 
+                Label headO = text("GAME OVERLAY", Dim, SStep); headO.Margin = new Padding(0, S(14), 0, 0); col.Controls.Add(headO);
+                Button ovl = SBtn("Overlay options…", Line); SizeButton(ovl); ovl.Enabled = _overlay != null; ovl.Margin = new Padding(0, S(6), 0, 0);
+                ovl.Click += delegate { ShowOverlayOptions(f); };
+                col.Controls.Add(ovl);
+
                 max.ValueChanged += delegate { _numMax.Value = max.Value; };
                 // one end can push the other (never an empty range): show what the card's boxes ended up with
                 from.ValueChanged += delegate { _numFrom.Value = from.Value; if (to.Value != _numTo.Value) to.Value = _numTo.Value; };

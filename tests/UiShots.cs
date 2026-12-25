@@ -121,6 +121,7 @@ namespace GpuLab
                     typeof(LabForm).GetField("_updOn", Any).SetValue(_lab, true); Call("PlaceUpdCard"); Shot((Form)Get("_updPop"), "update");
                     Modal("ShowSettings", "settings");
                     Modal("ShowScanOptions", "options", _lab);
+                    Modal("ShowOverlayOptions", "overlay", _lab);
                     Call("OpenMemory");
                     var mem = (Form)Get("_memForm");
                     if (mem != null) { Shot(mem, "memory"); mem.Close(); }
