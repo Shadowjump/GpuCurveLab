@@ -544,7 +544,7 @@ namespace GpuLab
                 th.ForeColor = memC >= MemScan.MemPauseC ? Accent : memC >= MemScan.MemPauseC - 10 ? Warn : Dim;   // as in Advanced and the guide
                 _sTile["Temp"].ForeColor = s.TempC >= _pauseC ? Accent : s.TempC >= _pauseC - 10 ? Warn : Txt;
                 _sTile["Power"].Text = s.PowerW.ToString("F0") + " W";
-                _sTile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL);
+                _sTile["Limited by"].Text = LimitText(s);
             }
             relayout |= Mirror(_s1Status, _blocked ?? (_lblProfile.Text.Length > 0 ? _lblProfile.Text : _typicalMhz > 0 ? UsualText() : "Not profiled yet."));
             relayout |= MirrorButton(_s1Go, _btnProfile, _typicalMhz > 0 && _btnProfile.Text == "Profile my GPU" ? "Profile again" : null)

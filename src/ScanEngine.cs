@@ -395,7 +395,7 @@ namespace GpuLab
             DateTime start = Mono.Now, glMoved = start, cudaMoved = start;
             int extra = kind == "CONFIRM" && !DryRun ? HeavySeconds : 0; bool sliding = false;   // HeavySeconds
             StepEnds = start.AddSeconds(seconds + extra);
-            int tick = 0; ulong reasons = 0; int over = 0;
+            int tick = 0; ulong reasons = 0; int over = 0; bool again = false;
             // more readings than this above the tested voltage and the step's median is sure to be: no need to run it out
             int overMax = (int)(seconds * (pulse ? 0.6 : 1.0)) + 2;
             while (Mono.Now < StepEnds)
@@ -466,6 +466,14 @@ namespace GpuLab
                 if (sliding && s.TempC >= PauseAtC - LoadFill.HotMarginC) break;   // the clock itself has passed: heat ends the extra, not the step
                 if (s.TempC >= PauseAtC) { why = "too hot (" + s.TempC + " C)"; return Outcome.Hot; }
                 if (settled && !DryRun && s.VoltageMv > sp.VoltageMv + VoltSlackMv && ++over > overMax && Profile.Median(clocks) >= f - ReachToleranceMhz) break;   // judged below, like a full step
+                // The clock slipped, the load was eased and the clock came back, but only late in the step: the readings of before would
+                // call a limit that is none (RTX 5070, 860 mV: 2655 MHz asked, 15 s at 2617 under the full load, then 2625). One new start.
+                if (!again && !DryRun && kind == "TEST" && (StepEnds - now).TotalSeconds < 1 && clocks.Count >= 20
+                    && Profile.Median(clocks) < f - ReachToleranceMhz && Profile.Median(clocks.Skip(clocks.Count - 10).ToList()) >= f - ReachToleranceMhz)
+                {
+                    again = true; volts.Clear(); clocks.Clear(); loads.Clear(); watts.Clear(); fills.Clear(); reasons = 0; over = 0;
+                    start = now; StepEnds = start.AddSeconds(seconds);
+                }
                 if (tick % 2 == 0) Changed_();
             }
             _fill.Back(); SetLoad(1.0);

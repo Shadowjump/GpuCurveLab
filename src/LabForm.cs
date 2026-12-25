@@ -929,7 +929,7 @@ namespace GpuLab
             _tile["Load"].Text = s.LoadPct >= 0 ? s.LoadPct + " %" : "—";
             RefreshUpdateCard();
             _tile["Memory"].Text = s.MemMhz > 0 ? s.MemMhz + " MHz" : "—";
-            _tile["Limited by"].Text = Nvml.ReasonText(s.Reasons & ~0x400UL) + (s.PState >= 0 ? "  · P" + s.PState : "");
+            _tile["Limited by"].Text = LimitText(s) + (s.PState >= 0 ? "  · P" + s.PState : "");
 
             if (s.LoadPct > 20) { _history.Add(s); if (_history.Count > 240) _history.RemoveAt(0); }
             if (_phaseIdx >= 0) ProfileTick(s);
@@ -1469,6 +1469,13 @@ namespace GpuLab
         }
 
         // ---------------- scanner ----------------
+        /// <summary>The "Limited by" tile. During a scan "none" looked like a fault: the clock under test is what holds the GPU there.</summary>
+        private string LimitText(Sample s)
+        {
+            string t = Nvml.ReasonText(s.Reasons & ~0x400UL);
+            return t != "none" ? t : _scan != null && _scan.Running ? "test clock" : "nothing";
+        }
+
         private void StartScan(bool ask)
         {
             if (_scan != null && _scan.Running) return;
