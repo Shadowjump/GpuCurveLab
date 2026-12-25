@@ -21,7 +21,7 @@ namespace GpuLab
 
         /// <summary>Warm enough: at least MinWarm seconds, and the averaged temperature moved no more than 1 degree in the last Window seconds. MaxWarm ends the wait.</summary>
         public const double MinWarm = 30, Window = 25, MaxWarm = 300;
-        public bool Benchmark, Full = true; public double StressSeconds = 0; public int W = 2560, H = 1440; public GameQuality Quality = new GameQuality();
+        public bool Benchmark { get; set; } public double StressSeconds { get; set; } public bool Full = true; public int W = 2560, H = 1440; public GameQuality Quality = new GameQuality();
 
         // results
         public string Stopped = "", Renderer = ""; public double Fps, Low1, WarmSeconds, SteadyAt = -1, RanSeconds; public int Laps = 1; public bool Steady;
