@@ -145,7 +145,8 @@ namespace GpuLab
             {
                 p.Box(0, s * 5.55, 3.95, 30.4, 1.1, 1.3, Mat.Shroud, .99, .55); p.Box(0, s * 5.98, 3.2, 30, .16, .1, Mat.Led);
                 foreach (double x in new[] { -14.6, -4.8, 4.8, 14.6 }) { p.Box(x, s * 4.5, 4.05, 1.6, 1.9, 1.15, Mat.Plate, .6, .8); p.Rod(new V3(x, s * 5.3, 4.5), new V3(x, s * 5.3, 4.72), .16, Mat.Steel, 24); }
-                for (int i = 0; i < 60; i++) p.Box(-14 + i * .475, s * 6.06, 3.9, .2, .12, .8, Mat.Black);
+                p.Box(0, s * 6.13, 3.9, 7, .12, .8, Mat.Lit);
+                for (int i = 0; i < 60; i++) if (Math.Abs(-14 + i * .475) > 3.8) p.Box(-14 + i * .475, s * 6.06, 3.9, .2, .12, .8, Mat.Black);
             }
             p.Box(-15.6, 0, 1.8, .12, 12.6, 5.6, Mat.Alu);                      // slot bracket, ports, vents
             for (int i = 0; i < 4; i++) { p.Box(-15.7, -4 + i * 1.9, .5, .12, 1.4, .55, Mat.Black); p.Box(-15.74, -4 + i * 1.9, .5, .1, 1, .22, Mat.Gold); }
@@ -157,7 +158,7 @@ namespace GpuLab
 
         public static MeshBuilder Rotor()
         {
-            var p = new MeshBuilder(); p.Rod(new V3(0, 0, -.1), new V3(0, 0, .5), 1.15, Mat.Black, 64, 1.05); p.Rod(new V3(0, 0, .5), new V3(0, 0, .53), .8, Mat.Alu, 64);
+            var p = new MeshBuilder(); p.Rod(new V3(0, 0, -.1), new V3(0, 0, .5), 1.15, Mat.Black, 64, 1.05); p.Rod(new V3(0, 0, .5), new V3(0, 0, .52), 1.0, Mat.Steel, 64, .98); p.Rod(new V3(0, 0, .5), new V3(0, 0, .53), .95, Mat.Lit, 64);
             const int B = 11, K = 48, W = 24;
             for (int q = 0; q < B; q++)
             {
@@ -222,6 +223,28 @@ namespace GpuLab
                         g.DrawRectangle(ink, x, y, 34, 20); g.DrawString("RCUL"[i % 4] + rnd.Next(100, 999).ToString(), f, b, x + 38, y);
                     }
                 }
+            }
+            bmp.RotateFlip(RotateFlipType.RotateNoneFlipY); return bmp;
+        }
+    }
+
+    /// <summary>The prints on the fan hubs and the side: red = silver paint, blue = lit. Name strip on top, hub bottom left.</summary>
+    internal static class GameDecal
+    {
+        public static Bitmap Draw()
+        {
+            var bmp = new Bitmap(2048, 2048, PixelFormat.Format32bppRgb); Color paint = Color.FromArgb(255, 0, 0), lit = Color.FromArgb(0, 0, 255);
+            using (Graphics g = Graphics.FromImage(bmp)) using (var mid = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias; g.Clear(Color.Black);
+                using (var f = new Font("Segoe UI", 150, FontStyle.Bold, GraphicsUnit.Pixel)) using (var b = new SolidBrush(lit)) g.DrawString("G P U   C U R V E   L A B", f, b, new RectangleF(0, 0, 2048, 256), mid);
+                using (var a = new Pen(paint, 10)) using (var c = new Pen(lit, 26) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) using (var t = new Pen(paint, 5))
+                {
+                    g.DrawEllipse(a, 60, 1084, 904, 904); g.DrawEllipse(t, 100, 1124, 824, 824);
+                    for (int i = 0; i < 72; i++) { double q = i * Math.PI / 36; float r0 = i % 6 == 0 ? 370 : 392; g.DrawLine(t, 512 + r0 * (float)Math.Cos(q), 1536 + r0 * (float)Math.Sin(q), 512 + 408 * (float)Math.Cos(q), 1536 + 408 * (float)Math.Sin(q)); }
+                    g.DrawLines(a, new[] { new PointF(300, 1330), new PointF(300, 1680), new PointF(740, 1680) }); g.DrawBezier(c, 330, 1650, 430, 1640, 450, 1420, 560, 1410); g.DrawLine(c, 560, 1410, 725, 1410);
+                }
+                using (var f = new Font("Segoe UI", 64, FontStyle.Bold, GraphicsUnit.Pixel)) using (var b = new SolidBrush(paint)) g.DrawString("CURVE LAB", f, b, new RectangleF(212, 1700, 600, 90), mid);
             }
             bmp.RotateFlip(RotateFlipType.RotateNoneFlipY); return bmp;
         }
