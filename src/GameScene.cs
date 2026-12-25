@@ -25,6 +25,9 @@ namespace GpuLab
         public static DIv glGetShaderiv, glGetProgramiv; public static DLog glGetShaderInfoLog, glGetProgramInfoLog; public static DLoc glGetUniformLocation; public static DU1i glUniform1i; public static DU1f glUniform1f; public static DUfv glUniform3fv; public static DUiv glUniform1iv; public static DUm glUniformMatrix4fv;
         public static DAttr glVertexAttribPointer; public static DFbTex glFramebufferTexture; public static DFbLayer glFramebufferTextureLayer; public static DCheck glCheckFramebufferStatus; public static DBufs glDrawBuffers; public static DInst glDrawElementsInstanced; public static DSt2 glTexStorage2D; public static DSt3 glTexStorage3D; public static DSwap wglSwapIntervalEXT;
 
+        public delegate IntPtr DFence(uint what, uint flags); public delegate uint DWait(IntPtr sync, uint flags, ulong ns); public delegate void DSync(IntPtr sync); public delegate void DGet(uint t, IntPtr off, IntPtr size, IntPtr data);
+        public static DFence glFenceSync; public static DWait glClientWaitSync; public static DSync glDeleteSync; public static DGet glGetBufferSubData; public static DGen glGenQueries; public static DUU glBeginQuery; public static DU glEndQuery; public static DIv glGetQueryObjectiv;
+
         [DllImport("opengl32.dll")] private static extern IntPtr wglGetProcAddress(string name);
         [DllImport("opengl32.dll")] public static extern IntPtr wglCreateContext(IntPtr dc);
         [DllImport("opengl32.dll")] public static extern bool wglMakeCurrent(IntPtr dc, IntPtr rc);
@@ -117,7 +120,11 @@ namespace GpuLab
         /// </summary>
         public int CheckPicture()
         {
-            int[] a = Fixed(); if (_good == null) { _good = a; _sum = TextureSum(); return -1; } int wrong = Differs(_good, a); if (wrong == 0) return 0;
+            int[] a = Fixed(); if (_good == null) { _good = a; _sum = TextureSum(); return -1; } return Judge(a);
+        }
+        private int Judge(int[] a)
+        {
+            int wrong = Differs(_good, a); if (wrong == 0) return 0;
             _odd = Fixed(); if (Differs(a, _odd) == 0 && Gl.glGetError() == 0 && TextureSum() == _sum) { _good = a; Swaps++; return 0; } return wrong;
         }
         private ulong _sum;
@@ -136,11 +143,26 @@ namespace GpuLab
         /// <summary>How often a changed picture repeated itself (CheckPicture).</summary>
         public int Swaps { get; private set; }
         private static int Differs(int[] a, int[] b) { int n = 0; for (int i = 0; i < a.Length; i++) if (((a[i] ^ b[i]) & 0xFFFFFF) != 0) n++; return n; }
-        private int[] Fixed()
+        private void DrawFixed()
         {
             float[] fans = _fans, vp = _vpWas; bool cut = _cut; int n = _n; _fans = null; _vpWas = null; _cut = true; _n = 0; _checking = true;
             try { Render(5.3); } finally { _checking = false; _fans = fans; _vpWas = vp; _cut = cut; _n = n; }
-            var px = new int[W * H]; Gl.glBindFramebuffer(FB, _outFb); Pin(px, p => Gl.glReadPixels(0, 0, W, H, 0x80E1, 0x1401, p)); return px;
+        }
+        private int[] Fixed() { DrawFixed(); var px = new int[W * H]; Gl.glBindFramebuffer(FB, _outFb); Pin(px, p => Gl.glReadPixels(0, 0, W, H, 0x80E1, 0x1401, p)); return px; }
+
+        private uint _back; private IntPtr _backDone; private int[] _px;
+        /// <summary>CheckPicture without holding up the film: StartCheck draws the picture and lets the GPU copy it, EndCheck (called once per picture
+        /// of the film) compares it when the copy is there. EndCheck: null = not yet.</summary>
+        public void StartCheck()
+        {
+            if (_back == 0) { Gl.glGenBuffers(1, out _back); Gl.glBindBuffer(0x88EB, _back); Gl.glBufferData(0x88EB, new IntPtr(4L * W * H), IntPtr.Zero, 0x88E1); _px = new int[W * H]; }
+            DrawFixed(); Gl.glBindBuffer(0x88EB, _back); Gl.glBindFramebuffer(FB, _outFb); Gl.glReadPixels(0, 0, W, H, 0x80E1, 0x1401, IntPtr.Zero); Gl.glBindBuffer(0x88EB, 0); _backDone = Gl.glFenceSync(0x9117, 0);
+        }
+        public int? EndCheck()
+        {
+            uint r = Gl.glClientWaitSync(_backDone, 0, 0); if (r == 0x911B) return null; Gl.glDeleteSync(_backDone); _backDone = IntPtr.Zero; if (r == 0x911D) return CheckPicture();   // the wait failed: look the old way
+            Gl.glBindBuffer(0x88EB, _back); Pin(_px, p => Gl.glGetBufferSubData(0x88EB, IntPtr.Zero, new IntPtr(4L * W * H), p)); Gl.glBindBuffer(0x88EB, 0);
+            return Differs(_good, _px) == 0 ? 0 : Judge((int[])_px.Clone());
         }
 
         private uint _hud; private Size _hudSize; private bool _hudCentre;

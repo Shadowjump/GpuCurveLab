@@ -388,7 +388,7 @@ void main() {
                 {
                     Form f = new SceneLoadForm(); IntPtr start = f.Handle; string no = ((ILoadForm)f).Error;   // asking for the handle starts it, still unseen
                     SceneError = no; if (no != null) { f.Dispose(); f = new GlLoadForm(); }
-                    ((ILoadForm)f).Light = UseFlat && !heavy; ((ILoadForm)f).Extra = heavy ? 0 : SceneLoadForm.AsGame;
+                    ((ILoadForm)f).Light = UseFlat && !heavy; ((ILoadForm)f).Extra = heavy ? 0 : SceneLoadForm.AsGame; if (no == null) ((SceneLoadForm)f).Checks = heavy;
                     f.Text = title;
                     // Close() before the window was up (the wait ran out) finds no handle to post to: close it here, or
                     // a forgotten load window keeps the GPU at full load next to the new one (audit F-13).

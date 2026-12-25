@@ -10,7 +10,7 @@ namespace GpuLab
     /// GPU load through the CUDA driver API (nvcuda.dll): always runs on the NVIDIA GPU (no Optimus/iGPU choice),
     /// no toolkit needed (the driver compiles the PTX below). Each launch does a fixed amount of FMA + integer work per
     /// thread and writes one value; every result is compared with the first launch's, so any mismatch = a compute error
-    /// (what an undervolt that is too deep produces). Duty cycle 0..1 sets how much of each 100 ms window is busy.
+    /// (what an undervolt that is too deep produces). Duty cycle 0..1 sets how much of each window (WindowMs) is busy.
     /// Runs in the CUDA helper process (CudaHelper), never in the lab itself: the lab uses CudaLoad (see HelperLink).
     /// </summary>
     internal sealed class CudaWorker : IDisposable
@@ -31,6 +31,9 @@ namespace GpuLab
         [DllImport("nvcuda.dll")] private static extern int cuLaunchKernel(IntPtr f, uint gx, uint gy, uint gz, uint bx, uint by, uint bz,
                                                                             uint shared, IntPtr stream, IntPtr[] args, IntPtr extra);
 
+        /// <summary>One launch and one duty window. The film next to it gets nothing while a launch runs: at 25 ms in 100 (until 0.3.16) its pictures
+        /// came 34 ms apart with stops of up to 400 ms (RTX 5070).</summary>
+        private const double LaunchMs = 6, WindowMs = 30;
         private const uint Blocks = 2048, Threads = 256, N = Blocks * Threads;
 
         // 8 independent FMA chains + an integer hash per thread; values stay finite (each chain converges), so the bits of
@@ -127,8 +130,8 @@ LOOP:
         public bool Running { get { return _thread != null && _thread.IsAlive; } }
 
         public double Duty { get { return _duty; } set { _duty = Math.Max(0.05, Math.Min(1.0, value)); } }
-        /// <summary>True = no launches at all (cold-check cool-down). Even the lowest duty runs one ~25 ms launch per
-        /// 100 ms window, which kept the GPU near 40 W instead of idle.</summary>
+        /// <summary>True = no launches at all (cold-check cool-down). Even the lowest duty runs one launch per
+        /// window, which kept the GPU near 40 W instead of idle.</summary>
         public volatile bool Paused;
 
         public bool Open()
@@ -203,24 +206,24 @@ LOOP:
             cuCtxPushCurrent(_ctx);
             try
             {
-                // Calibrate: one launch ~25 ms so the duty cycle is smooth and the reference stays fixed.
+                // Calibrate: one launch ~LaunchMs so the duty cycle is smooth and the reference stays fixed.
                 if (_ref == null)
                 {
                     double ms = LaunchOnce(false);
                     ms = LaunchOnce(false);
-                    _iters = (uint)Math.Max(2000, Math.Min(2000000, _iters * 25.0 / Math.Max(1, ms)));
+                    _iters = (uint)Math.Max(2000, Math.Min(2000000, _iters * LaunchMs / Math.Max(.2, ms)));
                     LaunchOnce(true);
                 }
                 while (!_stop)
                 {
                     if (Paused) { Thread.Sleep(50); continue; }
                     var win = Stopwatch.StartNew();
-                    double busy = 100 * _duty;
+                    double busy = WindowMs * _duty;
                     // every launch is compared: an unchecked one's error was overwritten by the next launch. The 2 MB
-                    // copy + compare is ~1-2 ms against a ~25 ms launch, and at the scan's 0.2 duty it fits in the rest.
+                    // copy + compare is ~1-2 ms; the film next to it uses that time.
                     while (!_stop && win.Elapsed.TotalMilliseconds < busy)
                         LaunchOnce(true);
-                    double rest = 100 - win.Elapsed.TotalMilliseconds;
+                    double rest = WindowMs - win.Elapsed.TotalMilliseconds;
                     if (!_stop && rest > 1) Thread.Sleep((int)rest);
                 }
             }
@@ -240,7 +243,7 @@ LOOP:
                 _ref = null;
                 double ms = LaunchOnce(false);
                 ms = LaunchOnce(false);
-                _iters = (uint)Math.Max(2000, Math.Min(2000000, _iters * 25.0 / Math.Max(1, ms)));
+                _iters = (uint)Math.Max(2000, Math.Min(2000000, _iters * LaunchMs / Math.Max(.2, ms)));
                 LaunchOnce(true);
                 LaunchOnce(true);   // second compare: the reference itself must repeat
                 if (Interlocked.Exchange(ref Mismatches, 0) != 0) { LastCudaError = "results differ even at stock settings"; _ref = null; return false; }

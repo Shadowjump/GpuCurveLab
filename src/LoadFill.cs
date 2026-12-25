@@ -21,7 +21,7 @@ namespace GpuLab
         public const double FullShare = 0.96;
         /// <summary>This close to the scan's pause temperature: no more climbing / back off.</summary>
         public const int WarmMarginC = 4, HotMarginC = 2;
-        /// <summary>The check's share at the heaviest load (one ~25 ms run per 100 ms): it draws less than the film and the
+        /// <summary>The check's share at the heaviest load (one short run per window): it draws less than the film and the
         /// two take turns on the GPU.</summary>
         public const double CheckShare = 0.2;
         /// <summary>Share of Fill in which the film grows; the rest of the way the check shrinks and work heavier than a game comes on top.</summary>

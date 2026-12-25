@@ -45,7 +45,7 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
   vec4 a = s, b = s.yzwx, c = s.zwxy, d = s.wxyz; for (int i = 0; i < 32; i++) { a = a * .991 + s; b = b * .987 - s; c = c * .983 + s; d = d * .979 - s; }   // plain multiply-adds draw the most power
   o = vec4(s.rgb + dot(a + b + c + d, vec4(.000002)), .5); }";
 
-        private readonly Stopwatch _clock = Stopwatch.StartNew(); private double _intensity = 1, _extra; private long _frames; private bool _timer; private volatile bool _light;
+        private double _intensity = 1, _extra; private long _frames; private bool _timer; private volatile bool _light;
         private uint _target, _flat, _heavy; private int _flatT, _flatIters, _heavyT; private double _filmMs = 20, _flatMs = 2, _heavyMs = 2;
 
         public string Error { get; private set; }
@@ -63,6 +63,8 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
         public long Pictures { get { return Interlocked.Read(ref _pictures); } }
         public long WrongPictures { get { return Interlocked.Read(ref _wrong); } }
         public void CheckNow() { _checkNow = true; }
+        /// <summary>Only the scan needs the check; the profile runs on the stock curve.</summary>
+        public volatile bool Checks;
 
         public SceneLoadForm() : base(false, false)
         {
@@ -81,7 +83,7 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
             try
             {
                 int h = High; if (h == 0) using (var nv = new Nvml()) h = PictureHeight(nv.Cores());
-                Start(h * 16 / 9, h, Quality); _big = Scene; _big.CheckPicture(); _target = GameScene.Hidden(h * 16 / 9, h);
+                Start(h * 16 / 9, h, Quality); _big = Scene; _big.CheckPicture(); _target = GameScene.Hidden(h * 16 / 9, h); _small = new GameScene(1280, 720, Small) { OneShadow = true };
                 _flat = GameScene.Link(null, GlLoadForm.LightFrag); _flatT = Gl.glGetUniformLocation(_flat, "t"); _flatIters = Gl.glGetUniformLocation(_flat, "iters");
                 _heavy = GameScene.Link(GameShaders.Full, Heavy); _heavyT = Gl.glGetUniformLocation(_heavy, "t");
                 timeBeginPeriod(1); _timer = true; Application.Idle += OnIdle;
@@ -92,38 +94,64 @@ void main() { vec4 s = textureLod(tex, uv + t, 2.); for (int i = 0; i < 2; i++) 
         private static bool Free() { Message m; return !PeekMessage(out m, IntPtr.Zero, 0, 0, 0); }
         private void OnIdle(object sender, EventArgs e)
         {
-            // Duty cycle: draw for about intensity x 50 ms, then rest in proportion to what the drawing really took.
+            // Part load: one picture, then a rest in proportion to what it took. Not two or three pictures and a longer rest: that stutters.
             while (Free() && !IsDisposed)
             {
                 double want = _intensity; if (want <= 0) { Thread.Sleep(50); continue; }
-                var t = Stopwatch.StartNew(); do Draw(want >= .999); while (want < .999 && t.Elapsed.TotalMilliseconds < 50 * want && !IsDisposed); if (want >= .999) continue;
-                double rest = Math.Min(500, t.Elapsed.TotalMilliseconds * (1 - want) / want); if (rest >= 1) Thread.Sleep((int)rest);
+                var t = Stopwatch.StartNew(); Draw(want >= .999); if (want >= .999) continue; double took = t.Elapsed.TotalMilliseconds;
+                // The small film keeps a fixed pace (Draw adds work for its share): next to the check a picture takes several times as long, and a rest
+                // in proportion to that left 4 pictures a second. The big one rests in proportion, but never so long that it stands still.
+                double rest = !_light && want < .5 ? SmallPace - took : Math.Min(40, took * (1 - want) / want); if (rest >= 1) Thread.Sleep((int)rest);
             }
+        }
+
+        // Nothing here may wait for the GPU to run dry (glFinish, reading pixels back at once): each time the film stood still for a moment.
+        // Its times come from timer queries, read one or more pictures later; the picture check is copied and compared the same way.
+        private const double SmallPace = 30;   // ms
+        private const int Ahead = 2;   // pictures handed to the GPU before the next one waits: enough that it never idles, few enough that they come evenly
+        private readonly IntPtr[] _done = new IntPtr[Ahead]; private int _slot;
+        private readonly uint[] _timer2 = new uint[2]; private bool _timing, _reading; private int _timedN; private bool _timedLight, _timedSmall;
+        private double _film, _step = .016; private readonly Stopwatch _sinceLast = Stopwatch.StartNew();
+        private void ReadTimes(bool small, bool light)
+        {
+            int ready; Gl.glGetQueryObjectiv(_timer2[1], 0x8867, out ready); if (ready == 0) return; _timing = false; _sinceTimed.Restart();
+            if (_timedSmall != small || _timedLight != light) return;   // of the film before the change
+            int film, hidden; Gl.glGetQueryObjectiv(_timer2[0], 0x8866, out film); Gl.glGetQueryObjectiv(_timer2[1], 0x8866, out hidden); if (film <= 0 || hidden <= 0) return;
+            _filmMs = Near(_filmMs, film / 1e6); double one = Math.Max(.005, hidden / 1e6 / _timedN); if (light) _flatMs = Near(_flatMs, one); else _heavyMs = Near(_heavyMs, one);
         }
 
         private void Draw(bool full)
         {
-            if (_checkNow || _sinceCheck.ElapsedMilliseconds >= CheckEvery)
+            bool drewCheck = false;
+            if (_reading) { int? w = _big.EndCheck(); if (w != null) { _reading = false; if (w > 0) Interlocked.Increment(ref _wrong); Interlocked.Increment(ref _pictures); } }
+            else if (Checks && (_checkNow || _sinceCheck.ElapsedMilliseconds >= CheckEvery)) { _checkNow = false; _big.StartCheck(); _reading = drewCheck = true; _sinceCheck.Restart(); }
+            bool light = _light, small = light || _intensity < .5;
+            double extra = light ? 0 : small ? Math.Max(0, (_intensity * SmallPace - _filmMs) / _filmMs / ExtraShare) : full ? _extra : 0;   // the big film at part load gets none: it only made pictures rarer
+            if (Scene != (small ? _small : _big)) { Scene = small ? _small : _big; _filmMs = small ? 5 : 20; }
+            // The film moves by the usual time of a picture, not by the clock at this moment: that one jumps with every hiccup of the processor.
+            double dt = _sinceLast.Elapsed.TotalSeconds; _sinceLast.Restart(); _step = _step * .9 + Math.Min(dt, _step * 2) * .1; _film += _step;
+            bool work = (light || extra > .01) && !(drewCheck && !light);   // the check's picture takes the place of the extra work once
+            if (_timing) ReadTimes(small, light);
+            bool time = work && !drewCheck && !_timing && _sinceTimed.ElapsedMilliseconds > 250;
+            if (time) { if (_timer2[0] == 0) { Gl.glGenQueries(1, out _timer2[0]); Gl.glGenQueries(1, out _timer2[1]); } Gl.glBeginQuery(0x88BF, _timer2[0]); }
+            Scene.Render(_film); if (time) Gl.glEndQuery(0x88BF);
+            if (work)
             {
-                _checkNow = false; if (_big.CheckPicture() > 0) Interlocked.Increment(ref _wrong); Interlocked.Increment(ref _pictures); _sinceCheck.Restart();
+                double was = light ? _flatMs : _heavyMs; int n = Math.Max(1, Math.Min(200, (int)Math.Round((light ? Math.Max(LightShare * _filmMs, 16 - _filmMs) : ExtraShare * extra * _filmMs) / was)));
+                if (time) Gl.glBeginQuery(0x88BF, _timer2[1]);
+                Scene.Behind(_target, light ? _flat : _heavy, n, i => { if (light) { Gl.glUniform1f(_flatT, (float)(_film + i * .37)); Gl.glUniform1f(_flatIters, 400); } else Gl.glUniform1f(_heavyT, i * .013f); }, !light);
+                if (time) { Gl.glEndQuery(0x88BF); _timing = true; _timedN = n; _timedLight = light; _timedSmall = small; }
             }
-            bool light = _light; double extra = light ? 0 : _extra; var t = Stopwatch.StartNew();
-            bool small = light || _intensity < .5; if (small && _small == null) { _small = new GameScene(1280, 720, Small) { OneShadow = true }; t.Restart(); }
-            if (Scene != (small ? _small : _big)) { Scene = small ? _small : _big; _filmMs = small ? 5 : 20; _new = true; }
-            Scene.Render(_clock.Elapsed.TotalSeconds);
-            if (light || extra > .01)
+            ShowLast();
+            if (!full) glFinish();   // part load rests after each picture anyway, and has to know how long it took
+            else
             {
-                // The two are only timed twice a second: waiting for the GPU at every picture left it idle in between (fewer pictures and watts).
-                bool time = _new || _sinceTimed.ElapsedMilliseconds > 500; double was = light ? _flatMs : _heavyMs;
-                if (time) { glFinish(); t.Restart(); if (_new) { _new = false; } else { Scene.Render(_clock.Elapsed.TotalSeconds); glFinish(); _filmMs = Near(_filmMs, t.Elapsed.TotalMilliseconds); t.Restart(); } }
-                int n = Math.Max(1, Math.Min(200, (int)Math.Round((light ? Math.Max(LightShare * _filmMs, 16 - _filmMs) : ExtraShare * extra * _filmMs) / was)));
-                Scene.Behind(_target, light ? _flat : _heavy, n, i => { if (light) { Gl.glUniform1f(_flatT, (float)(_clock.Elapsed.TotalSeconds + i * .37)); Gl.glUniform1f(_flatIters, 400); } else Gl.glUniform1f(_heavyT, i * .013f); }, !light);
-                if (time) { glFinish(); double one = Near(was, Math.Max(.005, t.Elapsed.TotalMilliseconds / n)); if (light) _flatMs = one; else _heavyMs = one; _sinceTimed.Restart(); }
+                if (_done[_slot] != IntPtr.Zero) { Gl.glClientWaitSync(_done[_slot], 1, 1000000000); Gl.glDeleteSync(_done[_slot]); }
+                _done[_slot] = Gl.glFenceSync(0x9117, 0); _slot = (_slot + 1) % Ahead;
             }
-            ShowLast(); if (!full) glFinish();   // flat out the driver's own queue sets the pace: waiting for each picture left the GPU gaps
             Interlocked.Increment(ref _frames);
         }
-        private readonly Stopwatch _sinceTimed = Stopwatch.StartNew(); private bool _new;
+        private readonly Stopwatch _sinceTimed = Stopwatch.StartNew();
         private static double Near(double was, double now) { return was * .5 + Math.Min(now, was * 4) * .5; }   // one slow picture (the check had the GPU) must not swing the mix
 
         protected override void OnFormClosed(FormClosedEventArgs e) { Application.Idle -= OnIdle; if (_timer) { timeEndPeriod(1); _timer = false; } base.OnFormClosed(e); }
