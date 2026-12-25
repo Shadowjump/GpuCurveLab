@@ -117,8 +117,8 @@ scheduled task, no window), whichever Windows account signs in. Minimizing sends
 unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds
 of a reapply, so a bad curve can't trap you in a crash loop.
 
-**Game overlay** (optional, off at first; **Settings → Overlay options…**). Shows GPU clock, voltage, temperature, power, CPU
-load and FPS inside the game, so you can see what an applied curve really runs at. It works while the lab is open, also from the tray.
+**Game overlay** (optional, off at first; **Settings → Overlay options…**). Shows CPU and GPU temperature, power and load, GPU clock and
+voltage, VRAM and FPS inside the game, so you can see what an applied curve really runs at. It works while the lab is open, also from the tray.
 
 ## Using it with other GPU tools
 
@@ -209,3 +209,7 @@ GPL-3.0, see `LICENSE`.
 The overlay fonts in the exe are unmodified and under the SIL Open Font License 1.1: **Orbitron**, Copyright 2018 The Orbitron
 Project Authors (https://github.com/theleagueof/orbitron), Reserved Font Name "Orbitron" ([license](fonts/OFL-orbitron.txt)), and
 **Tomorrow**, Copyright 2019 The Tomorrow Project Authors (https://github.com/MonicaRizzolli/Tomorrow) ([license](fonts/OFL-tomorrow.txt)).
+
+The overlay reads the CPU's sensor through two modules of [PawnIO](https://pawnio.eu/) by namazso, unmodified in the exe:
+`RyzenSMU.bin` and `IntelMSR.bin` from [PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) (source there), LGPL-2.1-or-later
+([license](pawnio/LGPL-2.1.txt)). The PawnIO driver itself is not included.

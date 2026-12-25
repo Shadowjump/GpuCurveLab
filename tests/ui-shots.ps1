@@ -15,7 +15,7 @@ try {
     foreach ($j in "scan-journal", "mem-journal") { if (Test-Path "$data\$j.txt") { Copy-Item "$data\$j.txt" "$data\$j-dry.txt" -Force } }   # --dryscan reads these
     $exe = Join-Path $tmp "shots.exe"
     & (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe") /nologo /platform:x64 /warn:4 /warnaserror+ /codepage:65001 /main:GpuLab.UiShots /win32manifest:"$src\app.manifest" /out:"$exe" `
-        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll (Join-Path $src "*.cs") (Join-Path $dir "UiShots.cs")
+        /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll /r:System.Management.dll (Join-Path $src "*.cs") (Join-Path $dir "UiShots.cs")
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed" }
     # All cases at the same time, each on its own copy of the data.
     $runs = foreach ($c in $Cases) {
