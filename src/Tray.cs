@@ -6,32 +6,39 @@ using System.Windows.Forms;
 
 namespace GpuLab
 {
-    /// <summary>The app's icon, drawn in code (no resource file): a rising V/F curve with a flat top on a dark tile.</summary>
+    /// <summary>The app's icon, drawn in code: a rising V/F curve with a flat top on a dark tile. The exe file's own icon, src/app.ico, is
+    /// this drawing in every size; after a change here run tests/make-icon.ps1 and build again.</summary>
     internal static class AppIcon
     {
         [DllImport("user32.dll")] private static extern bool DestroyIcon(IntPtr h);
 
         public static Icon Make(int size)
         {
-            using (var bmp = new Bitmap(size, size))
+            using (Bitmap bmp = Draw(size))
             {
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    float s = size / 32f;
-                    using (var path = Rounded(new RectangleF(1 * s, 1 * s, 30 * s, 30 * s), 7 * s))
-                    using (var bg = new SolidBrush(Color.FromArgb(28, 28, 34)))
-                        g.FillPath(bg, path);
-                    var pts = new[] { new PointF(6 * s, 25 * s), new PointF(12 * s, 22 * s), new PointF(17 * s, 15 * s), new PointF(20 * s, 10 * s), new PointF(26 * s, 10 * s) };
-                    using (var pen = new Pen(Color.FromArgb(225, 29, 72), Math.Max(2f, 3.2f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-                        g.DrawLines(pen, pts);
-                    using (var dot = new SolidBrush(Color.FromArgb(34, 197, 94)))
-                        g.FillEllipse(dot, 18 * s, 6.5f * s, 5 * s, 5 * s);
-                }
                 IntPtr h = bmp.GetHicon();
                 try { using (Icon tmp = Icon.FromHandle(h)) return (Icon)tmp.Clone(); }
                 finally { DestroyIcon(h); }
             }
+        }
+
+        private static Bitmap Draw(int size)
+        {
+            var bmp = new Bitmap(size, size);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float s = size / 32f;
+                using (var path = Rounded(new RectangleF(1 * s, 1 * s, 30 * s, 30 * s), 7 * s))
+                using (var bg = new SolidBrush(Color.FromArgb(28, 28, 34)))
+                    g.FillPath(bg, path);
+                var pts = new[] { new PointF(6 * s, 25 * s), new PointF(12 * s, 22 * s), new PointF(17 * s, 15 * s), new PointF(20 * s, 10 * s), new PointF(26 * s, 10 * s) };
+                using (var pen = new Pen(Color.FromArgb(225, 29, 72), Math.Max(2f, 3.2f * s)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                    g.DrawLines(pen, pts);
+                using (var dot = new SolidBrush(Color.FromArgb(34, 197, 94)))
+                    g.FillEllipse(dot, 18 * s, 6.5f * s, 5 * s, 5 * s);
+            }
+            return bmp;
         }
 
         private static GraphicsPath Rounded(RectangleF r, float rad)

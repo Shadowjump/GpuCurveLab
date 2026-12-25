@@ -379,7 +379,7 @@ namespace GpuLab
         private readonly bool _esc = true;
         public GameForm(bool full)
         {
-            Text = "GPU Curve Lab load test · Esc to stop"; BackColor = Color.Black; ClientSize = new Size(1280, 720); StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
+            Icon = AppIcon.Make(32); Text = "GPU Curve Lab load test · Esc to stop"; BackColor = Color.Black; ClientSize = new Size(1280, 720); StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
             if (full) { FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized; }
             SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true); KeyDown += (s, e) => { if (_esc && e.KeyCode == Keys.Escape) Close(); };
         }
