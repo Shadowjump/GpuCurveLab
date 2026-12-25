@@ -1,0 +1,258 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+namespace GpuLab
+{
+#pragma warning disable 649   // filled by Load through reflection
+    /// <summary>The OpenGL functions newer than Windows' own opengl32.dll. Each field is one, by its real name.</summary>
+    internal static class Gl
+    {
+        public delegate void DV(); public delegate uint DR(); public delegate uint DU_U(uint a); public delegate void DU(uint a); public delegate void DUU(uint a, uint b);
+        public delegate void DGen(int n, out uint id); public delegate void DDel(int n, ref uint id); public delegate void DData(uint t, IntPtr size, IntPtr data, uint use);
+        public delegate void DSrc(uint s, int n, string[] src, int[] len); public delegate void DIv(uint s, uint name, out int v); public delegate void DLog(uint s, int max, out int len, StringBuilder log);
+        public delegate int DLoc(uint p, string name); public delegate void DU1i(int l, int v); public delegate void DU1f(int l, float v); public delegate void DUfv(int l, int n, float[] v); public delegate void DUiv(int l, int n, int[] v); public delegate void DUm(int l, int n, byte tr, float[] v);
+        public delegate void DAttr(uint i, int n, uint type, byte norm, int stride, IntPtr off); public delegate void DFbTex(uint t, uint a, uint tex, int level); public delegate void DFbLayer(uint t, uint a, uint tex, int level, int layer); public delegate uint DCheck(uint t);
+        public delegate void DBufs(int n, uint[] b); public delegate void DInst(uint mode, int n, uint type, IntPtr off, int inst); public delegate void DSt2(uint t, int lv, uint f, int w, int h); public delegate void DSt3(uint t, int lv, uint f, int w, int h, int d); public delegate bool DSwap(int i);
+        public static DR glCreateProgram; public static DU_U glCreateShader; public static DU glCompileShader, glLinkProgram, glUseProgram, glDeleteShader, glActiveTexture, glBindVertexArray, glEnableVertexAttribArray, glGenerateMipmap;
+        public static DUU glAttachShader, glBindBuffer, glBindFramebuffer; public static DGen glGenVertexArrays, glGenBuffers, glGenFramebuffers; public static DData glBufferData; public static DSrc glShaderSource;
+        public static DIv glGetShaderiv, glGetProgramiv; public static DLog glGetShaderInfoLog, glGetProgramInfoLog; public static DLoc glGetUniformLocation; public static DU1i glUniform1i; public static DU1f glUniform1f; public static DUfv glUniform3fv; public static DUiv glUniform1iv; public static DUm glUniformMatrix4fv;
+        public static DAttr glVertexAttribPointer; public static DFbTex glFramebufferTexture; public static DFbLayer glFramebufferTextureLayer; public static DCheck glCheckFramebufferStatus; public static DBufs glDrawBuffers; public static DInst glDrawElementsInstanced; public static DSt2 glTexStorage2D; public static DSt3 glTexStorage3D; public static DSwap wglSwapIntervalEXT;
+
+        [DllImport("opengl32.dll")] private static extern IntPtr wglGetProcAddress(string name);
+        [DllImport("opengl32.dll")] public static extern IntPtr wglCreateContext(IntPtr dc);
+        [DllImport("opengl32.dll")] public static extern bool wglMakeCurrent(IntPtr dc, IntPtr rc);
+        [DllImport("opengl32.dll")] public static extern bool wglDeleteContext(IntPtr rc);
+        [DllImport("opengl32.dll")] public static extern void glViewport(int x, int y, int w, int h);
+        [DllImport("opengl32.dll")] public static extern void glClear(uint mask);
+        [DllImport("opengl32.dll")] public static extern void glClearColor(float r, float g, float b, float a);
+        [DllImport("opengl32.dll")] public static extern void glEnable(uint cap);
+        [DllImport("opengl32.dll")] public static extern void glDisable(uint cap);
+        [DllImport("opengl32.dll")] public static extern void glDepthFunc(uint f);
+        [DllImport("opengl32.dll")] public static extern void glDepthMask(byte on);
+        [DllImport("opengl32.dll")] public static extern void glBlendFunc(uint s, uint d);
+        [DllImport("opengl32.dll")] public static extern void glPolygonOffset(float f, float u);
+        [DllImport("opengl32.dll")] public static extern void glGenTextures(int n, out uint t);
+        [DllImport("opengl32.dll")] public static extern void glBindTexture(uint target, uint t);
+        [DllImport("opengl32.dll")] public static extern void glTexParameteri(uint target, uint name, int v);
+        [DllImport("opengl32.dll")] public static extern void glTexSubImage2D(uint t, int lv, int x, int y, int w, int h, uint fmt, uint type, IntPtr data);
+        [DllImport("opengl32.dll")] public static extern void glDrawArrays(uint mode, int first, int n);
+        [DllImport("opengl32.dll")] public static extern void glReadPixels(int x, int y, int w, int h, uint fmt, uint type, IntPtr data);
+        [DllImport("opengl32.dll")] public static extern void glFinish();
+        [DllImport("opengl32.dll")] public static extern uint glGetError();
+        [DllImport("opengl32.dll")] public static extern IntPtr glGetString(uint name);
+
+        public static void Load()
+        {
+            foreach (FieldInfo f in typeof(Gl).GetFields(BindingFlags.Static | BindingFlags.Public))
+            {
+                IntPtr p = wglGetProcAddress(f.Name); if (p == IntPtr.Zero) throw new InvalidOperationException("this graphics driver has no " + f.Name);
+                f.SetValue(null, Marshal.GetDelegateForFunctionPointer(p, f.FieldType));
+            }
+        }
+    }
+#pragma warning restore 649
+
+    /// <summary>How much work the game scene does per pixel.</summary>
+    internal sealed class GameQuality
+    {
+        public int TexLayers = 3, AoSamples = 32, ShadowTaps = 8, FogSteps = 8, SsrRays = 4, SsrSteps = 64, ShadowSize = 2048;
+        public string Fill(string src)
+        {
+            return src.Replace("TEXLAYERS", TexLayers.ToString()).Replace("AOSAMPLES", AoSamples.ToString()).Replace("SHADOWTAPS", ShadowTaps.ToString()).Replace("FOGSTEPS", FogSteps.ToString()).Replace("SSRRAYS", SsrRays.ToString()).Replace("SSRSTEPS", SsrSteps.ToString());
+        }
+    }
+
+    /// <summary>
+    /// The game scene: a live 3D film of a graphics card, drawn the way a game draws (geometry, shadows, materials, lights, reflections,
+    /// bloom), at a fixed picture size whatever the window is, so its frames per second compare between PCs. Needs a current OpenGL context.
+    /// </summary>
+    internal sealed class GameScene
+    {
+        public readonly int W, H; private readonly GameQuality _q;
+        private const uint T2 = 0x0DE1, TA = 0x8C1A, FB = 0x8D40, C0 = 0x8CE0, DEPTH = 0x8D00;
+        private const int Bloom = 6;
+
+        private sealed class Prog
+        {
+            public uint Id; private readonly Dictionary<string, int> _loc = new Dictionary<string, int>();
+            public int L(string n) { int l; if (!_loc.TryGetValue(n, out l)) _loc[n] = l = Gl.glGetUniformLocation(Id, n); return l; }
+            public Prog Use() { Gl.glUseProgram(Id); return this; }
+            public Prog F(string n, float v) { Gl.glUniform1f(L(n), v); return this; }
+            public Prog V(string n, float[] v) { Gl.glUniform3fv(L(n), v.Length / 3, v); return this; }
+            public Prog M(string n, float[] v) { Gl.glUniformMatrix4fv(L(n), v.Length / 16, 0, v); return this; }
+            public Prog T(string n, int unit, uint tex, uint target = T2) { Gl.glActiveTexture(0x84C0 + (uint)unit); Gl.glBindTexture(target, tex); Gl.glUniform1i(L(n), unit); return this; }
+        }
+        private struct Buf { public uint Vao; public int Count; }
+
+        private readonly Prog _mesh, _shadow, _ao, _light, _reflect, _smooth, _down, _up, _final, _show;
+        private readonly Buf _card, _rotor, _table; private readonly uint _empty;
+        private readonly uint[] _tx = new uint[4], _shadowFb = new uint[4], _hist = new uint[2], _histFb = new uint[2], _glow = new uint[Bloom], _glowFb = new uint[Bloom];
+        private readonly uint _alb, _nrm, _emi, _vel, _dep, _gFb, _aoT, _aoFb, _col, _colFb, _ref, _refFb, _out, _outFb, _shadowT;
+        private readonly float[] _cards = new float[9 * 16], _lp, _lc, _lvp = new float[64], _rings = new float[81];
+        private float[] _fans, _fansWas, _vpWas; private int _n;
+        public int Triangles { get; private set; }
+
+        private static uint Shader(uint type, string src)
+        {
+            uint s = Gl.glCreateShader(type); Gl.glShaderSource(s, 1, new[] { src }, null); Gl.glCompileShader(s); int ok; Gl.glGetShaderiv(s, 0x8B81, out ok); if (ok != 0) return s;
+            var sb = new StringBuilder(4096); int len; Gl.glGetShaderInfoLog(s, 4096, out len, sb); throw new InvalidOperationException("shader: " + sb);
+        }
+        private Prog Make(string vs, string fs)
+        {
+            var p = new Prog { Id = Gl.glCreateProgram() }; uint a = Shader(0x8B31, vs), b = Shader(0x8B30, _q.Fill(fs)); Gl.glAttachShader(p.Id, a); Gl.glAttachShader(p.Id, b); Gl.glLinkProgram(p.Id);
+            int ok; Gl.glGetProgramiv(p.Id, 0x8B82, out ok); Gl.glDeleteShader(a); Gl.glDeleteShader(b); if (ok != 0) return p;
+            var sb = new StringBuilder(4096); int len; Gl.glGetProgramInfoLog(p.Id, 4096, out len, sb); throw new InvalidOperationException("shader link: " + sb);
+        }
+        private Buf Upload(MeshBuilder m, int instances)
+        {
+            var r = new Buf { Count = m.Index.Count }; uint vb, ib; Gl.glGenVertexArrays(1, out r.Vao); Gl.glBindVertexArray(r.Vao); Gl.glGenBuffers(1, out vb); Gl.glGenBuffers(1, out ib);
+            Gl.glBindBuffer(0x8892, vb); Pin(m.Verts.ToArray(), p => Gl.glBufferData(0x8892, new IntPtr(m.Verts.Count * 4L), p, 0x88E4)); Gl.glBindBuffer(0x8893, ib); Pin(m.Index.ToArray(), p => Gl.glBufferData(0x8893, new IntPtr(m.Index.Count * 4L), p, 0x88E4));
+            for (uint i = 0; i < 3; i++) { Gl.glEnableVertexAttribArray(i); Gl.glVertexAttribPointer(i, i < 2 ? 3 : 1, 0x1406, 0, 28, new IntPtr(i * 12)); }
+            Triangles += m.Index.Count / 3 * instances; return r;
+        }
+        private static void Pin(Array a, Action<IntPtr> use) { GCHandle h = GCHandle.Alloc(a, GCHandleType.Pinned); try { use(h.AddrOfPinnedObject()); } finally { h.Free(); } }
+        private static uint Tex(int w, int h, uint fmt, bool smooth, int levels = 1, bool repeat = false)
+        {
+            uint t; Gl.glGenTextures(1, out t); Gl.glBindTexture(T2, t); Gl.glTexStorage2D(T2, levels, fmt, w, h);
+            Gl.glTexParameteri(T2, 0x2801, levels > 1 ? 0x2703 : smooth ? 0x2601 : 0x2600); Gl.glTexParameteri(T2, 0x2800, smooth ? 0x2601 : 0x2600);
+            if (!repeat) { Gl.glTexParameteri(T2, 0x2802, 0x812F); Gl.glTexParameteri(T2, 0x2803, 0x812F); } else Gl.glTexParameteri(T2, 0x84FE, 16);
+            return t;
+        }
+        private static uint Target(uint depth, params uint[] tex)
+        {
+            uint f; Gl.glGenFramebuffers(1, out f); Gl.glBindFramebuffer(FB, f); var b = new uint[tex.Length];
+            for (int i = 0; i < tex.Length; i++) { b[i] = C0 + (uint)i; Gl.glFramebufferTexture(FB, b[i], tex[i], 0); }
+            if (depth != 0) Gl.glFramebufferTexture(FB, DEPTH, depth, 0); Gl.glDrawBuffers(b.Length, b);
+            if (Gl.glCheckFramebufferStatus(FB) != 0x8CD5) throw new InvalidOperationException("the picture buffers were refused"); return f;
+        }
+        private static void Put(float[] to, int i, float[] m) { Array.Copy(m, 0, to, i * 16, 16); }
+
+        public GameScene(int w, int h, GameQuality q)
+        {
+            W = w; H = h; _q = q;
+            _mesh = Make(GameShaders.Mesh, GameShaders.Material); _shadow = Make(GameShaders.Shadow, GameShaders.Nothing); _ao = Make(GameShaders.Full, GameShaders.Occlusion); _light = Make(GameShaders.Full, GameShaders.Light); _reflect = Make(GameShaders.Full, GameShaders.Reflect);
+            _smooth = Make(GameShaders.Full, GameShaders.Smooth); _down = Make(GameShaders.Full, GameShaders.Down); _up = Make(GameShaders.Full, GameShaders.Up); _final = Make(GameShaders.Full, GameShaders.Final); _show = Make(GameShaders.Full, GameShaders.Show);
+            _card = Upload(MeshBuilder.Card(), 9); _rotor = Upload(MeshBuilder.Rotor(), 27); _table = Upload(MeshBuilder.Table(), 1); Gl.glGenVertexArrays(1, out _empty);
+
+            _alb = Tex(w, h, 0x8058, false); _nrm = Tex(w, h, 0x881A, false); _emi = Tex(w, h, 0x8C3A, false); _vel = Tex(w, h, 0x822F, false); _dep = Tex(w, h, 0x8CAC, false); _gFb = Target(_dep, _alb, _nrm, _emi, _vel);
+            _aoT = Tex(w, h, 0x8229, true); _aoFb = Target(0, _aoT); _col = Tex(w, h, 0x881A, true); _colFb = Target(0, _col); _ref = Tex(w, h, 0x881A, true); _refFb = Target(0, _ref); _out = Tex(w, h, 0x8058, true); _outFb = Target(0, _out);
+            for (int i = 0; i < 2; i++) { _hist[i] = Tex(w, h, 0x881A, true); _histFb[i] = Target(0, _hist[i]); }
+            for (int i = 0; i < Bloom; i++) { _glow[i] = Tex(Math.Max(1, w >> (i + 1)), Math.Max(1, h >> (i + 1)), 0x881A, true); _glowFb[i] = Target(0, _glow[i]); }
+            Gl.glGenTextures(1, out _shadowT); Gl.glBindTexture(TA, _shadowT); Gl.glTexStorage3D(TA, 1, 0x8CAC, q.ShadowSize, q.ShadowSize, 4);
+            Gl.glTexParameteri(TA, 0x2801, 0x2601); Gl.glTexParameteri(TA, 0x2800, 0x2601); Gl.glTexParameteri(TA, 0x2802, 0x812F); Gl.glTexParameteri(TA, 0x2803, 0x812F); Gl.glTexParameteri(TA, 0x884C, 0x884E); Gl.glTexParameteri(TA, 0x884D, 0x0203);
+            for (int i = 0; i < 4; i++) { Gl.glGenFramebuffers(1, out _shadowFb[i]); Gl.glBindFramebuffer(FB, _shadowFb[i]); Gl.glFramebufferTextureLayer(FB, DEPTH, _shadowT, 0, i); Gl.glDrawBuffers(0, new uint[1]); }
+
+            Gl.glDisable(0x0B71); Prog bake = Make(GameShaders.Full, GameShaders.Bake); const int S = 4096;
+            for (int i = 0; i < 3; i++) { _tx[i] = Tex(S, S, 0x8058, true, 13, true); Target(0, _tx[i]); Gl.glViewport(0, 0, S, S); bake.Use(); Gl.glUniform1i(bake.L("kind"), i); Screen(); Gl.glBindTexture(T2, _tx[i]); Gl.glGenerateMipmap(T2); }
+
+            using (Bitmap b = GameBoard.Draw())
+            {
+                _tx[3] = Tex(b.Width, b.Height, 0x8058, true, 13, true); BitmapData d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                Gl.glTexSubImage2D(T2, 0, 0, 0, b.Width, b.Height, 0x80E1, 0x1401, d.Scan0); b.UnlockBits(d); Gl.glGenerateMipmap(T2);
+            }
+
+            double[,] at = { { 0, 0, 0, 0, 0 }, { -21, 27, 6, 1.25, .35 }, { 21, 27, 6, 1.25, -.35 }, { 0, 40, 9, 1.35, 0 }, { -42, 6, 2, .5, .9 }, { 42, 6, 2, .5, -.9 }, { -16, -27, 0, 0, .25 }, { 18, -27, 0, 0, -.3 }, { 0, -46, 2, .3, Math.PI } };
+            for (int i = 0; i < 9; i++)
+            {
+                float[] m = M4.Mul(M4.Move(at[i, 0], at[i, 1], at[i, 2]), M4.Mul(M4.RotZ(at[i, 4]), M4.RotX(at[i, 3]))); Put(_cards, i, m);
+                for (int k = 0; k < 3; k++) { float[] r = M4.Mul(m, M4.Move(MeshBuilder.Fans[k], 0, 5.2)); for (int e = 0; e < 3; e++) _rings[(i * 3 + k) * 3 + e] = r[12 + e]; }
+            }
+            _lp = new float[] { -18, -14, 24, 22, 8, 20, 0, 26, 26, 4, -30, 9 }; _lc = new float[] { 3400, 2900, 2350, 1500, 1950, 2500, 2100, 2100, 2100, 850, 510, 300 };
+            for (int i = 0; i < 4; i++) Put(_lvp, i, M4.Mul(M4.Lens(1.75, 1, 4, 160), M4.Look(new V3(_lp[i * 3], _lp[i * 3 + 1], _lp[i * 3 + 2]), new V3(0, i == 2 ? 6 : 0, 0))));
+        }
+
+        private void Screen() { Gl.glBindVertexArray(_empty); Gl.glDrawArrays(4, 0, 3); }
+        private static void Draw(Buf b, int n) { Gl.glBindVertexArray(b.Vao); Gl.glDrawElementsInstanced(4, b.Count, 0x1405, IntPtr.Zero, n); }
+        private static double Halton(int i, int b) { double f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i /= b; } return r; }
+
+        /// <summary>Draws the film's picture at t seconds into the scene's own buffer (Present shows it).</summary>
+        public void Render(double t)
+        {
+            var fans = new float[27 * 16];
+            for (int i = 0; i < 9; i++) { var m = new float[16]; Array.Copy(_cards, i * 16, m, 0, 16); for (int k = 0; k < 3; k++) Put(fans, i * 3 + k, M4.Mul(M4.Mul(m, M4.Move(MeshBuilder.Fans[k], 0, 3.85)), M4.RotZ(t * (7 + .4 * k)))); }
+            _fansWas = _fans ?? fans; _fans = fans;
+            double c = -1.9 + .16 * t, R = 25 + 6 * Math.Sin(t * .23); var eye = new V3(R * Math.Cos(c), .8 * R * Math.Sin(c), 14 + 5 * Math.Sin(t * .31));
+            float[] view = M4.Look(eye, new V3(0, 0, 1.6)), lens = M4.Lens(.66, (double)W / H, .5, 700), nvp = M4.Mul(lens, view), pvp = _vpWas ?? nvp; _vpWas = nvp;
+            var jl = (float[])lens.Clone(); int hi = _n % 16 + 1; jl[8] += (float)((Halton(hi, 2) - .5) * 2 / W); jl[9] += (float)((Halton(hi, 3) - .5) * 2 / H); float[] vp = M4.Mul(jl, view), ivp = M4.Inverse(vp), e = { (float)eye.X, (float)eye.Y, (float)eye.Z };
+
+            Gl.glEnable(0x0B71); Gl.glDepthFunc(0x0201); Gl.glDepthMask(1); Gl.glDisable(0x0BE2);
+            Gl.glEnable(0x8037); Gl.glPolygonOffset(1.5f, 2); Gl.glViewport(0, 0, _q.ShadowSize, _q.ShadowSize);
+            for (int i = 0; i < 4; i++)
+            {
+                Gl.glBindFramebuffer(FB, _shadowFb[i]); Gl.glClear(0x100); var l = new float[16]; Array.Copy(_lvp, i * 16, l, 0, 16);
+                _shadow.Use().M("VP", l).M("M", _cards); Draw(_card, 9); _shadow.M("M", fans); Draw(_rotor, 27);
+            }
+            Gl.glDisable(0x8037); Gl.glViewport(0, 0, W, H); Gl.glBindFramebuffer(FB, _gFb); Gl.glClearColor(0, 0, 0, 0); Gl.glClear(0x4100);
+            _mesh.Use().M("VP", vp).M("NVP", nvp).M("PVP", pvp).M("IVP", M4.Inverse(nvp)).V("eye", e); for (int i = 0; i < 4; i++) { Gl.glActiveTexture(0x84C0 + (uint)i); Gl.glBindTexture(T2, _tx[i]); } Gl.glUniform1iv(_mesh.L("tx"), 4, new[] { 0, 1, 2, 3 });
+            _mesh.M("M", _cards).M("PM", _cards); Draw(_card, 9); _mesh.M("M", fans).M("PM", _fansWas); Draw(_rotor, 27); _mesh.M("M", M4.Move(0, 0, 0)).M("PM", M4.Move(0, 0, 0)); Draw(_table, 1);
+
+            Gl.glDisable(0x0B71); Common(_ao, _aoFb, vp, ivp, e); Screen();
+            Common(_light, _colFb, vp, ivp, e).T("ao", 3, _aoT).T("emi", 4, _emi).T("shw", 5, _shadowT, TA).M("LVP", _lvp).V("rings", _rings); Screen();
+            Common(_reflect, _refFb, vp, ivp, e).T("col", 3, _col).T("ao", 4, _aoT); Screen();
+            int now = _n & 1; Gl.glBindFramebuffer(FB, _histFb[now]); _smooth.Use().T("col", 0, _ref).T("hist", 1, _hist[1 - now]).T("vel", 2, _vel).F("fresh", _n == 0 ? 1 : 0); Screen();
+            for (int i = 0; i < Bloom; i++) { Gl.glViewport(0, 0, Math.Max(1, W >> (i + 1)), Math.Max(1, H >> (i + 1))); Gl.glBindFramebuffer(FB, _glowFb[i]); _down.Use().T("col", 0, i == 0 ? _hist[now] : _glow[i - 1]).F("first", i == 0 ? 1 : 0); Screen(); }
+            Gl.glEnable(0x0BE2); Gl.glBlendFunc(1, 1);
+            for (int i = Bloom - 2; i >= 0; i--) { Gl.glViewport(0, 0, Math.Max(1, W >> (i + 1)), Math.Max(1, H >> (i + 1))); Gl.glBindFramebuffer(FB, _glowFb[i]); _up.Use().T("col", 0, _glow[i + 1]); Screen(); }
+            Gl.glDisable(0x0BE2); Gl.glViewport(0, 0, W, H); Gl.glBindFramebuffer(FB, _outFb); _final.Use().T("col", 0, _hist[now]).T("glow", 1, _glow[0]); Screen(); _n++;
+        }
+        private Prog Common(Prog p, uint fb, float[] vp, float[] ivp, float[] eye)
+        {
+            Gl.glBindFramebuffer(FB, fb); return p.Use().T("dep", 0, _dep).T("nrm", 1, _nrm).T("alb", 2, _alb).M("IVP", ivp).M("NVP", vp).V("eye", eye).V("LP", _lp).V("LC", _lc).F("frame", _n);
+        }
+
+        /// <summary>Shows the last picture in a window of this size, black bars where the shapes differ.</summary>
+        public void Present(int w, int h)
+        {
+            Gl.glBindFramebuffer(FB, 0); Gl.glViewport(0, 0, w, h); Gl.glClearColor(0, 0, 0, 1); Gl.glClear(0x4000); double k = Math.Min((double)w / W, (double)h / H); int a = (int)(W * k), b = (int)(H * k);
+            Gl.glViewport((w - a) / 2, (h - b) / 2, a, b); _show.Use().T("col", 0, _out); Screen();
+        }
+        public void Save(string file)
+        {
+            Gl.glBindFramebuffer(FB, _outFb);
+            using (var bmp = new Bitmap(W, H, PixelFormat.Format32bppRgb))
+            {
+                BitmapData d = bmp.LockBits(new Rectangle(0, 0, W, H), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb); Gl.glReadPixels(0, 0, W, H, 0x80E1, 0x1401, d.Scan0); bmp.UnlockBits(d);
+                bmp.RotateFlip(RotateFlipType.RotateNoneFlipY); bmp.Save(file, ImageFormat.Png);
+            }
+        }
+    }
+
+    /// <summary>A window with the game scene in it. The caller draws: Frame() as fast as the GPU goes.</summary>
+    internal sealed class GameForm : Form
+    {
+        [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+        [DllImport("gdi32.dll")] private static extern int ChoosePixelFormat(IntPtr dc, ref PFD pfd);
+        [DllImport("gdi32.dll")] private static extern bool SetPixelFormat(IntPtr dc, int fmt, ref PFD pfd);
+        [DllImport("gdi32.dll")] private static extern bool SwapBuffers(IntPtr dc);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PFD { public ushort nSize, nVersion; public uint dwFlags; public byte a0, cColorBits, a1, a2, a3, a4, a5, a6, a7, a8, a9, b0, b1, b2, b3, cDepthBits, b4, b5, b6, b7; public uint c0, c1, c2; }
+        private IntPtr _dc, _rc; public GameScene Scene; public string Renderer;
+
+        public GameForm(bool full)
+        {
+            Text = "GPU Curve Lab game load · Esc to stop"; BackColor = Color.Black; ClientSize = new Size(1280, 720); StartPosition = FormStartPosition.CenterScreen; KeyPreview = true;
+            if (full) { FormBorderStyle = FormBorderStyle.None; WindowState = FormWindowState.Maximized; }
+            SetStyle(ControlStyles.Opaque | ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true); KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+        }
+        public void Start(int w, int h, GameQuality q)
+        {
+            _dc = GetDC(Handle); var p = new PFD { nSize = (ushort)Marshal.SizeOf(typeof(PFD)), nVersion = 1, dwFlags = 0x4 | 0x20 | 0x1, cColorBits = 32 }; SetPixelFormat(_dc, ChoosePixelFormat(_dc, ref p), ref p);
+            _rc = Gl.wglCreateContext(_dc); Gl.wglMakeCurrent(_dc, _rc); Renderer = Marshal.PtrToStringAnsi(Gl.glGetString(0x1F01)); Gl.Load(); Gl.wglSwapIntervalEXT(0); Scene = new GameScene(w, h, q);
+        }
+        public void Frame(double t) { Scene.Render(t); Scene.Present(ClientSize.Width, ClientSize.Height); SwapBuffers(_dc); }
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (_rc != IntPtr.Zero) { Gl.wglMakeCurrent(IntPtr.Zero, IntPtr.Zero); Gl.wglDeleteContext(_rc); _rc = IntPtr.Zero; }
+            if (_dc != IntPtr.Zero) { ReleaseDC(Handle, _dc); _dc = IntPtr.Zero; }
+            base.OnFormClosed(e);
+        }
+    }
+}
