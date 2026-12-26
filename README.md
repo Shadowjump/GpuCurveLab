@@ -12,7 +12,7 @@ power for the same speed (the app's estimate).*
 ![The scan's load: a 3D graphics card with the test's live numbers](docs/screenshots/scan-load.jpg)
 
 *The load the scan and the profile run: a 3D scene about as heavy as a demanding game, which says what is being tested, the live
-numbers and whether an error was found (numbers from a scan of an RTX 5070 desktop card).*
+numbers and whether an error was found. Screenshot of a scan on an RTX 5070 Ti laptop.*
 
 It opens in the **Simple** view: three steps and three results to pick from. **Advanced** (top right) is the full lab:
 the chart, the tables, the manual flat curve, power limit, the point editor and memory overclock (beta).
@@ -139,6 +139,8 @@ brings them back, so there is no need to scan again. For the same graphics card 
 as unstable, opens the 3D window again with red lights and the reason, and goes on lower by itself.
 
 ![After a GPU crash: red lights, the reason, and the scan goes on lower](docs/screenshots/scan-crash.jpg)
+
+*Screenshot of a scan on an RTX 5070 desktop card, seconds after the GPU crashed at 3090 MHz.*
 
 Each step is also written to disk before it runs. If the whole PC crashes during a step, that clock counts as
 unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds
