@@ -9,6 +9,11 @@ it proved stable. One small exe, nothing to install, free and open source (GPL-3
 *An RTX 5070 Ti Laptop GPU after a scan: the same 2722 MHz at **885 mV instead of 1010 mV**, roughly 23 % less GPU
 power for the same speed (the app's estimate).*
 
+![The scan's load: a 3D graphics card with the test's live numbers](docs/screenshots/scan-load.jpg)
+
+*The load the scan and the profile run: a 3D scene about as heavy as a demanding game, which says what is being tested, the live
+numbers and whether an error was found (numbers from a scan of an RTX 5070 desktop card).*
+
 It opens in the **Simple** view: three steps and three results to pick from. **Advanced** (top right) is the full lab:
 the chart, the tables, the manual flat curve, power limit, the point editor and memory overclock (beta).
 
@@ -17,7 +22,7 @@ the chart, the tables, the manual flat curve, power limit, the point editor and 
   voltage for the same clock means less heat, less fan noise, and more clock inside the same watts. Desktop RTX
   cards work too.
 - **Which GPUs:** NVIDIA **RTX 20, 30, 40 and 50 series**, laptop and desktop. Tested so far on an RTX 5070 Ti Laptop
-  GPU and an RTX 5080 desktop card; every other model is expected to work but unconfirmed. If your driver doesn't
+  GPU and on RTX 5070 and RTX 5080 desktop cards; every other model is expected to work but unconfirmed. If your driver doesn't
   let it read the curve, it says so on the first screen and changes nothing.
 - **Windows 10 / 11 (64-bit)**, the normal NVIDIA driver, administrator rights (writing the curve needs them).
 
@@ -33,9 +38,9 @@ Get **`GpuCurveLab.exe`** from [Releases](../../releases/latest), put it in a fo
 - Windows SmartScreen may warn the first time because the exe is not code-signed: *More info → Run anyway*. The
   release lists the file's SHA-256, and all the source is here (it builds with the C# compiler that ships with
   Windows).
-- **Reapply at startup / wake** is the one thing that adds a file elsewhere: the startup task runs with full system rights,
-  so it starts its own copy of the exe in `C:\Program Files\GpuCurveLab Reapply`, where only administrators can change it.
-  The lab keeps that copy up to date when you open it, and deletes it when you untick the box.
+- **Reapply at startup / wake** and **Start with Windows, in the tray** are the two things that add a file elsewhere: their startup tasks run with
+  administrator or system rights, so they start their own copy of the exe in `C:\Program Files\GpuCurveLab Reapply`, where only administrators can change it.
+  The lab keeps that copy up to date when you open it, and deletes it when you untick both boxes.
   For the same reason only administrators can change the lab's data in `C:\ProgramData\GpuCurveLab`; other programs can read it.
 - Updates (0.2.1+): at start the lab checks this page's latest release. When there is a newer one, a card in the
   chart (Advanced) or a small window over the lab (Simple) offers **Update and restart**: it downloads the exe, checks its SHA-256 against the release, swaps it in
@@ -67,11 +72,22 @@ Changed your mind? **Reset to stock** puts the GPU back to factory settings at o
 
 *A desktop RTX 5080: its usual 2632 MHz at 835 mV instead of 955 mV, roughly 24 % less power (the app's estimate).*
 
+What a scan found on a desktop RTX 5070, **measured** by the lab at the end of the scan with its game-like 3D load at full power:
+
+| Setting | Clock | GPU power |
+| :--- | :--- | :--- |
+| Stock | 2827 MHz | 243 W |
+| Same speed, less power (2805 MHz @ 885 mV) | 2827 MHz | **163 W** (33 % less) |
+| Best efficiency (2910 MHz @ 910 mV) | 2917 MHz | 179 W (26 % less) |
+| Most performance (3090 MHz @ 1050 mV, scan limit raised to +500 MHz) | **3045 MHz** | 261 W (7 % more) |
+
+One card, one scan: every chip is different, which is why the lab tests yours.
+
 1. **Learn your GPU.** Runs its own 3D load (light → medium → full → heavy, about 7 minutes) and records the clock, voltage,
    power and temperature your GPU really settles at, and what holds it back (power limit, temperature, voltage).
    Everything after is planned around these measured numbers, not guesses.
 2. **Auto-tuner.** For every voltage from 200 mV below your full-load voltage up to it (or the range you set), it raises the clock one step
-   at a time and runs a CUDA load whose results are checked bit for bit, plus the 3D scene of the load test, so the GPU works as in a game. One wrong bit or one wrong pixel is a failure,
+   at a time and runs two checks at once: calculations (CUDA) checked bit for bit, and a 3D scene as heavy as a demanding game, whose picture must match the stock curve's to the pixel. One wrong bit or one wrong pixel is a failure,
    so it catches instability before it turns into a game crash. The load is turned up at every step until just before
    the power limit, the temperature or the clock gives way, so a voltage is proven at the current a heavy game draws there. The best clock at each voltage is then confirmed
    with a 2-minute run, plus 40 seconds in which the load climbs to its heaviest and the GPU slides down that curve as in a heavy game.
@@ -111,10 +127,20 @@ GPU simply sits on a lower, also-tested point.
 
 **The app doesn't need to stay open.** Apply writes the curve into the NVIDIA driver; it stays there after you close
 the app, until a reboot, sleep or driver reset. **Reapply at startup / wake** puts it back after those (a Windows
-scheduled task, no window), whichever Windows account signs in. Minimizing sends the window to the tray, e.g. to keep an eye on a long scan;
-it can also start there with Windows (Settings). **Export / Import results** (Settings) saves you a new scan after a Windows reinstall.
+scheduled task, no window), whichever Windows account signs in. Minimizing sends the window to the tray, e.g. to keep an eye on a long scan.
 
-**Crash safety.** Each step is written to disk before it runs. If the PC crashes during a step, that clock counts as
+**Start with Windows, in the tray** (Settings, off at first): opens the lab without a window when you sign in, for the overlay and the tray readings.
+Your curve doesn't need it.
+
+**Reinstalling Windows?** **Settings → Export results…** saves the profile, the scan results and your settings in one file, and **Import results…**
+brings them back, so there is no need to scan again. For the same graphics card only.
+
+**Crash safety.** When a clock is too high, the NVIDIA driver restarts. The lab survives that: it puts the curve back to stock, marks that clock
+as unstable, opens the 3D window again with red lights and the reason, and goes on lower by itself.
+
+![After a GPU crash: red lights, the reason, and the scan goes on lower](docs/screenshots/scan-crash.jpg)
+
+Each step is also written to disk before it runs. If the whole PC crashes during a step, that clock counts as
 unstable when you reopen the app. **Reapply at startup / wake** switches itself off if the PC dies within 60 seconds
 of a reapply, so a bad curve can't trap you in a crash loop.
 
@@ -168,7 +194,7 @@ Everything lives in `%ProgramData%\GpuCurveLab`: `profile.txt`, `scan-journal.tx
 `power-limit.txt`, `settings.txt`, `view.txt`, `gpu-id.txt`, `gpu-reapply.log`, `gpu-info.txt`,
 `profile.prev.txt` (the profile before the last one), `reapply-seen.txt`,
 `gpu-live.txt` (what the lab last set on the GPU, to notice changes from outside), `overlay.txt` (the game overlay's settings),
-`load-test.txt` (results of the load test).
+`load-test.txt` (results of the load test), `before-import-…` folders (what the lab had before an import).
 Nothing about you or your GPU is sent anywhere. The lab goes online for two things only. The update check: at start the lab asks
 GitHub for this repo's latest release (and downloads it only when you click **Update and restart**); start it with
 `--noupdate` to skip the check. And **Install PawnIO** in the overlay options, when you click it.

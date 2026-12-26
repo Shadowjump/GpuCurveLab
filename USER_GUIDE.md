@@ -289,6 +289,8 @@ in the top left or top right corner of the game, only while the game is in front
 
 ## 4. During a scan
 
+![The scan's load window](docs/screenshots/scan-load.jpg)
+
 - A window with a 3D graphics card opens: that's the test load, the same scene as in the load test. **Closing it stops the scan.**
   It shares the GPU with the error check, so it can get choppy: that's a full GPU, not a fault.
 - **The text in that window** says what is being tested and why, the time left, the clock, voltage, power and temperature right now,
