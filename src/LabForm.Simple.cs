@@ -205,9 +205,12 @@ namespace GpuLab
                 points.CheckedChanged += delegate { _chkPoints.Checked = points.Checked; };
 
                 Button close = SBtn("Close", Accent); SizeButton(close);
-                close.Margin = new Padding(0, S(12), 0, 0);
+                close.Margin = new Padding(0, S(4), S(8), 0);
                 close.DialogResult = DialogResult.OK;
-                col.Controls.Add(close);
+                // in one row with Close: the window is as tall as a 300 % screen allows
+                Button exp = SBtn("Export results…", Line), imp = SBtn("Import results…", Line); SizeButton(exp); SizeButton(imp); exp.Margin = close.Margin; imp.Margin = close.Margin;
+                exp.Click += delegate { ExportResults(f); }; imp.Click += delegate { ImportResults(f); };
+                row(new Control[] { close, exp, imp });
                 f.AcceptButton = close; f.CancelButton = close;
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--opensettings") > 0)   // debug: picture of the window, then close it
                     f.Shown += delegate

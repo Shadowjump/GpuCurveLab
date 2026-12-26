@@ -181,6 +181,35 @@ namespace GpuLab
             Is("  a scan runs in the open one: it stays", Said(b2), "asked 1.2.0.0 said The open lab ended"); Is("  the open one does not answer", Said(h2), "said GPU Curve La ended"); busy.Kill(); hung.Kill(); busy.Dispose(); hung.Dispose();
             Is("  previews and debug starts are left alone", OneLab.Plain(new[] { "--shot" }) + " " + OneLab.Plain(new string[0]) + " " + OneLab.Plain(new[] { "--tray" }), "False True True");
         }
+        // ----- export / import (a temp folder) -----
+        private static void Backup()
+        {
+            string top = Path.Combine(Path.GetTempPath(), "GpuCurveLab-backup-" + Guid.NewGuid().ToString("N")), root = LabPaths.Root; LabPaths.Root = top; string d = LabPaths.Dir;
+            Func<string, string> has = f => File.Exists(Path.Combine(d, f)) ? File.ReadAllText(Path.Combine(d, f)) : "(none)"; Action<string, string> put = (f, t) => File.WriteAllText(Path.Combine(d, f), t);
+            Func<string, string> why = t => { try { LabBackup.Parse(t); return "fine"; } catch (InvalidOperationException e) { return e.Message; } };
+            Func<string> apply = () => { try { return LabBackup.Apply() == null ? "nothing" : "in"; } catch (Exception e) { return e.Message; } };
+            try
+            {
+                string no; try { LabBackup.Export("x"); no = "exported"; } catch (InvalidOperationException e) { no = e.Message; } Is("export: nothing there yet", no.StartsWith("The lab doesn't know"), true);
+                put("gpu-id.txt", "RTX GPU-1"); put("settings.txt", "maxabove=500\r\n"); try { LabBackup.Export("x"); no = "exported"; } catch (InvalidOperationException e) { no = e.Message; } Is("export: settings but no results", no, "There are no results to export yet.");
+                put("profile.txt", "typical 1030 2805\r\n"); put("scan-journal.txt", "a TEST 1\nb == end\n== end\n== profile.txt 9\n"); put("gpu-curve.txt", "mv=1050"); put("power-limit.txt", "mw=9");
+                string made = LabBackup.Export("NVIDIA RTX"); Is("export: what is applied is not in it", made.Contains("gpu-curve") || made.Contains("power-limit"), false);
+                // a new Windows: the same card, some other results
+                put("profile.txt", "other"); put("scan-journal.txt", "other"); put("mem-journal.txt", "other"); put("settings.txt", "other"); put("view.txt", "simple");
+                Is("import: nothing staged", apply(), "nothing"); put(LabBackup.Staged, made); Is("import", apply(), "in");
+                Is("  results and settings", has("profile.txt") + has("scan-journal.txt") + has("settings.txt"), "typical 1030 2805\r\na TEST 1\r\nb == end\r\n== end\r\n== profile.txt 9\r\nmaxabove=500\r\n");
+                Is("  results the file doesn't have are gone, settings and the applied curve stay", has("mem-journal.txt") + " " + has("view.txt") + " " + has("gpu-curve.txt") + " " + has(LabBackup.Staged), "(none) simple mv=1050 (none)");
+                string keep = Directory.GetDirectories(d, "before-import-*").Single(); Is("  what was there is kept", File.ReadAllText(Path.Combine(keep, "mem-journal.txt")) + File.ReadAllText(Path.Combine(keep, "profile.txt")), "otherother"); Directory.Delete(keep, true);
+                Is("  exported again: the same", LabBackup.Export("NVIDIA RTX").Replace("== view.txt 1\r\nsimple\r\n", ""), made);
+                put("gpu-id.txt", "RTX GPU-2"); put(LabBackup.Staged, made); Is("another card: refused", apply() + " " + has(LabBackup.Staged) + " " + Directory.GetDirectories(d).Length, "The results are from another graphics card. (none) 0"); put("gpu-id.txt", "RTX GPU-1");
+                put(LabBackup.Staged, made); using (File.Open(Path.Combine(d, "scan-journal.txt"), FileMode.Open, FileAccess.Read, FileShare.Read)) { put("profile.txt", "mine"); Is("a file that can't be written: all put back", apply() != "in" && has("profile.txt") == "mine" && has("scan-journal.txt").StartsWith("a TEST 1"), true); }
+                Is("cut off", why(made.Substring(0, made.Length - 30)), "The file is damaged or incomplete."); Is("cut to its first line", why(LabBackup.Head), "The file is damaged or incomplete."); Is("something else", why("hello"), "This is not a GPU Curve Lab export."); Is("empty", why(""), "This is not a GPU Curve Lab export.");
+                Is("from a newer lab", why(made.Replace("backup 1", "backup 2")), "This file is from a newer GPU Curve Lab. Update the lab first."); Is("a wrong line count", why(made.Replace("== profile.txt 1", "== profile.txt 999999")), "The file is damaged or incomplete.");
+                put(LabBackup.Staged, made.Replace("== end\r\n", "== ..\\..\\evil.txt 1\r\nx\r\n== gpu-curve.txt 1\r\nmv=1\r\n== end\r\n").Replace("b == ..", "b ==")); string took = apply();
+                Is("other names in it: not taken", (took == "in" || took.StartsWith("The file")) + " " + has("gpu-curve.txt") + " " + Directory.GetFiles(top, "evil*", SearchOption.AllDirectories).Length, "True mv=1050 0");
+            }
+            finally { LabPaths.Root = root; try { Directory.Delete(top, true); } catch { } }
+        }
         private static void TrayXml()
         {
             var d = new XmlDocument(); d.LoadXml(TrayTask.BuildXml(@"C:\Tom & Co\GpuCurveLab.exe", "S-1-5-21-1-2-3-1001")); var ns = new XmlNamespaceManager(d.NameTable); ns.AddNamespace("t", "http://schemas.microsoft.com/windows/2004/02/mit/task");
@@ -252,7 +281,7 @@ namespace GpuLab
             Is("crash, start, then a normal shutdown", CurveStore.FirstIsShutdown(new[] { 12, 13 }), false);
             Is("nothing in the log", CurveStore.FirstIsShutdown(new int[0]), false);
             Is("this PC's log, from now on", CurveStore.StartsAndStops(DateTime.UtcNow).Count, 0);
-            Looks(); TrayXml(); One(); Copy();
+            Looks(); Backup(); TrayXml(); One(); Copy();
             Console.WriteLine(_bad == 0 ? "REAPPLY OK" : _bad + " BAD");
             return _bad == 0 ? 0 : 1;
         }

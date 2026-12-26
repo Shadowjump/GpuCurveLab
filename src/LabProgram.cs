@@ -28,11 +28,12 @@ namespace GpuLab
             if (Array.IndexOf(args, "--shot") < 0) LabPaths.Secure();   // if it can't be: the startup task says so (Install), the lab itself works
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            if (Array.IndexOf(args, "--updated") >= 0) Updater.WaitForOld(args);   // it is closing: not "a lab that is open"
+            Updater.WaitForOld(args);   // it is closing: not "a lab that is open"
             bool tray = Array.IndexOf(args, TrayTask.Arg) >= 0;
             if (OneLab.Plain(args) && OneLab.Elsewhere(tray, Updater.Current,
                 v => MessageBox.Show("GPU Curve Lab " + Updater.Text(v) + " is still open (see the tray). Close it and open " + Updater.Text(Updater.Current) + "?", LabPaths.AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes,
                 t => MessageBox.Show(t, LabPaths.AppName, MessageBoxButtons.OK, MessageBoxIcon.Information))) return 0;
+            if (Array.IndexOf(args, LabBackup.Arg) >= 0) LabBackup.AtStart();
             Updater.AfterUpdate(args);   // started by an update: let the old instance close, delete what it left
             // First start from an early build's folder: bring its data over, and keep "Reapply at startup / wake" on
             // (early builds reapplied from their host app, so no task exists yet and the form would switch it off).

@@ -345,6 +345,15 @@ the scan, not damage. Still: experimental software, your own risk.
 until a reboot, sleep or driver reset; **Reapply at startup / wake** brings it back after those. Minimize sends the
 window to the tray (click the tray icon to bring it back).
 
+**Can it start with Windows?** Yes: **Settings > Start with Windows, in the tray**. It opens without a window about 40 seconds after you
+sign in, for the overlay and the tray readings. Opening the app again then shows that window. Your curve doesn't need this: *Reapply at
+startup / wake* works without the app open. The two are separate, and both use the protected copy in `C:\Program Files\GpuCurveLab Reapply`.
+
+**I'm going to reinstall Windows. Do I have to scan again?** No. **Settings > Export results…** saves the profile, the scan results and
+your settings in one file. Copy it to another drive before you format, then use **Import results…** in the new Windows and press Apply.
+The file works for the same graphics card only: every card is different, even two of the same model. What the lab had before an
+import is kept in a folder `before-import-…` in `C:\ProgramData\GpuCurveLab`.
+
 **Does it change the power limit or fans?** Fans: no. Power limit: only if you change it yourself, on cards that
 allow it.
 
@@ -357,7 +366,7 @@ curve card says so; Simple: no result card shows **Active**), reapply or reboot.
 **Different power modes on my laptop?** One curve covers them all: with fewer watts the GPU sits on a lower point of
 the same tested curve. Profile in the mode you game in.
 
-**How do I remove it completely?** Untick **Reapply at startup / wake** (this also deletes the task and its copy of the app), press **Reset to stock**, close the app,
+**How do I remove it completely?** Untick **Reapply at startup / wake** and **Start with Windows, in the tray** (this also deletes the tasks and their copy of the app), press **Reset to stock**, close the app,
 delete `GpuCurveLab.exe` and the folder `C:\ProgramData\GpuCurveLab`. If `C:\Program Files` has a folder whose name starts with
 `GpuCurveLab Reapply (not used`, delete that too: the lab found it open to other accounts and put it aside.
 

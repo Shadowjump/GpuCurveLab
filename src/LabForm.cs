@@ -148,7 +148,7 @@ namespace GpuLab
                 StartUpdateCheck();
                 InitOverlay();
                 if (_toTray) { _tray.Start(); Opacity = 1; }
-                OneLab.Listen(this, () => _tray.Restore(), () => { if (LabBusy || MemScanRunning) _tray.Restore(); else Close(); });
+                OneLab.Listen(this, () => { _tray.Restore(); TopMost = true; TopMost = false; }, () => { if (LabBusy || MemScanRunning) _tray.Restore(); else Close(); });
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--profile") > 0) StartProfile();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);
                 int oo = Array.IndexOf(Environment.GetCommandLineArgs(), "--openoptions");   // debug: pictures of both options windows

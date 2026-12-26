@@ -82,7 +82,7 @@ namespace GpuLab
         [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int pid);
 
         /// <summary>Only a normal start counts: previews and debug starts open beside a running lab, as always.</summary>
-        internal static bool Plain(string[] args) { return args.Length == 0 || args[0] == TrayTask.Arg || args[0] == "--updated"; }
+        internal static bool Plain(string[] args) { return args.Length == 0 || args[0] == TrayTask.Arg || args[0] == "--updated" || args[0] == "--waitpid"; }
 
         private static bool Claim(Version me)
         {
