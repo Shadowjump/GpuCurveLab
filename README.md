@@ -15,7 +15,7 @@ power for the same speed (the app's estimate).*
 numbers and whether an error was found. Screenshot of a scan on an RTX 5070 Ti laptop.*
 
 It opens in the **Simple** view: three steps and three results to pick from. **Advanced** (top right) is the full lab:
-the chart, the tables, the manual flat curve, power limit, the point editor and memory overclock (beta).
+the chart, the tables, the flat curve you type in, power limit, the point editor and memory overclock (beta).
 
 - **Who it's for:** gaming laptops with an NVIDIA RTX GPU (MSI, ASUS, Lenovo, Dell, HP, Razer, Acer, …). On a laptop
   the GPU's power limit is set by the firmware and can't be raised, so the voltage is the one lever left: less
@@ -113,6 +113,9 @@ One card, one scan: every chip is different, which is why the lab tests yours.
    on GDDR6X / GDDR7 a too-high clock also shows up as *lower* bandwidth (the memory repeats bad transfers), so it
    recommends where the speed stops rising, not the highest clock that doesn't crash. Only an offset confirmed with a
    5-minute run, which also switches the memory clock down and up where the driver allows it, can be applied; Apply uses one 50 MHz step under it.
+
+6. **Manual overclock** (optional, new in 0.3.17): your own core and memory offset, like MSI Afterburner's two sliders, without a scan. It replaces
+   whatever the lab had applied, and it is not tested for you: run the built-in stress test after each step.
 
 **Voltage range and step**: *Voltages 755 to 955 mV, every 25 mV* sets which voltages the auto-tuner tests. Until you
 change it, it follows your GPU (200 mV under its full-load voltage up to it). Step 12 also tests the voltages between, 5

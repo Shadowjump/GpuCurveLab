@@ -81,12 +81,12 @@ namespace GpuLab
             if (LabBusy || Blocked()) return;
             LabMark mark = LabMark.Load(); SavedCurve c = CurveStore.Load();
             if (mark == null) return;
-            int mem = mark.Mem; bool curve = mark.Core.Count > 0 && c.Mv > 0 && c.Mhz > 0;
-            string what = (curve ? string.Format("{0} MHz @ {1} mV", c.Mhz, c.Mv) : "") + (mem != 0 ? (curve ? " + " : "") + "memory " + mem.ToString("+0;-0") + " MHz" : "");
+            int mem = mark.Mem; bool curve = mark.Core.Count > 0 && c.HasCore; SavedCurve again = c.Copy(); again.MemMhz = mem; if (!curve) again.Mv = again.Core = 0;
+            string what = SettingText(again);
             if (what.Length == 0) { HideOutside(); NoteLive(); return; }
             if (MessageBox.Show(this, "Set this again: " + what + "?\n\nIf a game or the driver crashed just before, these settings may be too high for your GPU: press Cancel and apply a lower one, or use a bigger safety margin." +
                     OtherTuners.Hint(), "Apply again", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-            if (curve && !ApplyCurve(c.WithFlat(c.Mv, c.Mhz, c.Margin, c.Lowered), this)) return;
+            if (curve && !ApplyCurve(c.Copy(), this)) return;
             int now, mn, mx, bs;
             if (mark.MemKnown && NvCurve.MemOffset(out now, out mn, out mx, out bs) && now != mem)
             {

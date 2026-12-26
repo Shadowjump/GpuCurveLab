@@ -43,6 +43,7 @@ namespace GpuLab
         private void GameButtons()
         {
             bool on = !LabBusy && !MemScanRunning && _blocked == null;
+            ManualButtons();
             foreach (Button b in new[] { _btnGame, _s3Stress, _s3Bench, _s3Compare }) if (b != null && b.Enabled != on) b.Enabled = on;
         }
 
@@ -57,14 +58,14 @@ namespace GpuLab
                 CurvePoint at = _curve == null ? null : Smart.Anchor(_curve, picks[i].Mv); if (at == null) continue;
                 l.Add(new KeyValuePair<string, SavedCurve>(names[i], saved.WithFlat(picks[i].Mv, picks[i].Mhz, _margin, KeptLowered(saved, at.VoltageMv))));
             }
-            if (on != null && appliedName == null) appliedName = "Your curve"; return l;
+            if (on != null && appliedName == null) appliedName = "Your curve"; if (AppliedManual() != null) appliedName = "Manual overclock"; return l;
         }
 
         /// <summary>A setting is applied: that one against stock. Stock is applied: a menu of the scan's results.</summary>
         private void CompareWithStock(Control under)
         {
             if (!GameAllowed(true)) return; ReadCurve(); ReadMemory();
-            string name; List<KeyValuePair<string, SavedCurve>> modes = GameModes(out name); SavedCurve on = AppliedLabCurve(); int mem = _memOk ? _memNow : 0;
+            string name; List<KeyValuePair<string, SavedCurve>> modes = GameModes(out name); SavedCurve on = AppliedLabCurve() ?? AppliedManual(); int mem = _memOk ? _memNow : 0;
             bool edited = _curve != null && _curve.Any(p => p.OffsetMhz != 0);
             if (on != null) { on.MemMhz = mem; Compare(name, on, true); return; }
             if (edited || mem != 0) { MessageBox.Show(this, edited ? "The curve on the GPU was set by another program, so the lab could not put it back after the comparison.\n\nApply one of the lab's settings first." : "Only the memory clock is changed right now.\n\nApply one of the lab's curves first; the memory setting is compared with it.", "Compare with stock"); return; }
@@ -76,7 +77,7 @@ namespace GpuLab
 
         private void Compare(string name, SavedCurve c, bool applied)
         {
-            string what = name + " (" + c.Mhz + " MHz @ " + c.Mv + " mV" + (c.MemMhz != 0 ? ", memory " + c.MemMhz.ToString("+0;-0") + " MHz" : "") + ")";
+            string what = name + " (" + SettingText(c) + ")";
             if (MessageBox.Show(this, "Compare stock with " + what + "?\n\nThe 3D scene runs full screen for about 5 minutes. The lab switches the GPU between the two by itself and measures each one twice. Afterwards the GPU is back on " + (applied ? "your setting" : "stock") + ".\n\nClose games first, don't use the PC meanwhile, and press Esc to stop.", "Compare with stock", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             var sw = new CurveSwitch(c, new List<ScanPoint>(_plan)); RunGame(new GameRun { Kind = GameKind.Compare, Switch = sw.To, StartsWithMode = applied, HoldSeconds = -1 }, name, sw);
         }

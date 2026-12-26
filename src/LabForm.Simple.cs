@@ -350,6 +350,7 @@ namespace GpuLab
             _sCard3 = SCard("STEP 3", "Choose a setting");
             _s3Note = SNote("After the scan, three proven settings appear here: pick one, switch or go back to stock any time.");
             _sCard3.Controls.Add(_s3Note);
+            _s3Manual = ManualButton(SBtn(ManualOn, Line)); _sCard3.Controls.Add(_s3Manual);
             string[] names = { "Same speed, less power", "Best efficiency", "Most performance" };
             for (int i = 0; i < 3; i++)
             {
@@ -459,6 +460,8 @@ namespace GpuLab
             y = LayCard(_sCard3, y, pad, inner, cpad, delegate(int cy)
             {
                 bool any = _sOpt.Any(o => o.Pick != null);
+                string mt = _s3Manual.Text; _s3Manual.Text = ManualOn; SizeButton(_s3Manual); _s3Manual.Text = mt;   // always the longer name's width
+                _s3Manual.Location = new Point(cpad + cw - _s3Manual.Width, cpad - S(2));
                 _s3Note.Visible = !any;
                 foreach (SimpleOption o in _sOpt) o.Box.Visible = any;
                 if (!any) { Fit(_s3Note, cw, 1); _s3Note.Location = new Point(cpad, cy); cy = _s3Note.Bottom + gap; }
@@ -608,7 +611,8 @@ namespace GpuLab
             }
             _s3Reset.Enabled = _btnReset.Enabled && !scanning;
             // a raised safety margin is a choice made in Settings: show it where the options are
-            string foot = S3FootText + (MarginMhz != Search.DefaultMarginMhz ? " Safety margin: " + MarginMhz + " MHz (Settings)." : "")
+            SavedCurve hand = AppliedManual();
+            string foot = (hand != null ? "Manual overclock on: " + SettingText(hand) + ". " : "") + S3FootText + (MarginMhz != Search.DefaultMarginMhz ? " Safety margin: " + MarginMhz + " MHz (Settings)." : "")
                 + (picks.Any(p => p != null) ? Game(null) != null ? string.Format(" At stock: light games {0} MHz @ {1} mV, heavy games {2} MHz @ {3} mV.", Game(null).LightMhz, Game(null).LightMv, Game(null).HeavyMhz, Game(null).HeavyMv) : CompareNote(picks[2]) : "") + LastCompare();
             if (_s3Foot.Text != foot) { _s3Foot.Text = foot; relayout = true; }
             if (_s3Auto.Checked != _chkAuto.Checked) _s3Auto.Checked = _chkAuto.Checked;

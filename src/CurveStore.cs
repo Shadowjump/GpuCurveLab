@@ -20,6 +20,18 @@ namespace GpuLab
         public int Margin = Search.DefaultMarginMhz;   // safety margin the curve was applied with (missing = the old fixed 15)
         public SortedDictionary<int, int> Lowered = new SortedDictionary<int, int>();   // point editor: mV → MHz, lower only
 
+        /// <summary>Manual overclock (LabForm.Manual.cs): Core MHz at every voltage + MemMhz, no lab curve (Mv = 0).</summary>
+        public bool Manual; public int Core;
+        /// <summary>For the file's mv / mhz while Core is on: M-Helper and older labs take mv &gt; 0 as "the lab has the GPU". The top of the curve.</summary>
+        public int StandMv, StandMhz;
+        /// <summary>The core is not stock: a lab curve or a manual offset. CurveApply.Write can write it.</summary>
+        public bool HasCore { get { return Mv > 0 || Core != 0; } }
+
+        public SavedCurve Copy()
+        {
+            SavedCurve c = WithFlat(Mv, Mhz, Margin, Lowered); c.Manual = Manual; c.Core = Core; c.StandMv = StandMv; c.StandMhz = StandMhz; return c;
+        }
+
         /// <summary>A copy of the curve part (what CurveApply.Write builds from), for a new Apply.</summary>
         public SavedCurve WithFlat(int mv, int mhz, int margin, IDictionary<int, int> lowered)
         {
@@ -63,6 +75,8 @@ namespace GpuLab
                     else if (k == "pendingat") { DateTime t; if (DateTime.TryParseExact(v, "o", CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out t)) c.PendingAt = t.ToUniversalTime(); }
                     else if (k == "note") c.Note = v;
                     else if (k == "memmhz") Inv.TryInt(v, out c.MemMhz);
+                    else if (k == "manual") { if (bool.TryParse(v, out b)) c.Manual = b; }
+                    else if (k == "coremhz") Inv.TryInt(v, out c.Core);
                     else if (k == "margin") { int m; if (Inv.TryInt(v, out m)) c.Margin = Search.ClampMargin(m); }
                     else if (k == "lowered")
                         foreach (string e in v.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
@@ -73,6 +87,7 @@ namespace GpuLab
                 }
             }
             catch { }
+            if (!c.Manual) c.Core = 0; else { c.StandMv = c.Mv; c.StandMhz = c.Mhz; c.Mv = c.Mhz = 0; }
             return c;
         }
 
@@ -92,9 +107,9 @@ namespace GpuLab
         internal static string Text(SavedCurve c)
         {
             Func<int, string> n = v => v.ToString(CultureInfo.InvariantCulture);   // read back invariant too (audit F-15)
-            return "mv=" + n(c.Mv) + "\r\nmhz=" + n(c.Mhz) + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + n(c.MemMhz) +
+            return "mv=" + n(c.Manual ? c.StandMv : c.Mv) + "\r\nmhz=" + n(c.Manual ? c.StandMhz : c.Mhz) + "\r\nauto=" + c.Auto + "\r\npending=" + c.Pending + "\r\nnote=" + (c.Note ?? "") + "\r\nmemmhz=" + n(c.MemMhz) +
                 "\r\nmargin=" + n(c.Margin) + "\r\nlowered=" + string.Join(",", c.Lowered.Select(e => n(e.Key) + ":" + n(e.Value)).ToArray()) + "\r\n" +
-                (c.PendingAt != DateTime.MinValue ? "pendingat=" + c.PendingAt.ToString("o", CultureInfo.InvariantCulture) + "\r\n" : "");
+                (c.Manual ? "manual=True\r\ncoremhz=" + n(c.Core) + "\r\n" : "") + (c.PendingAt != DateTime.MinValue ? "pendingat=" + c.PendingAt.ToString("o", CultureInfo.InvariantCulture) + "\r\n" : "");
         }
 
         /// <summary>Ends the guard window (clean close, shutdown, or 60 s passed).</summary>
@@ -217,6 +232,7 @@ namespace GpuLab
 
         public static bool Write(SavedCurve c, List<ScanPoint> plan, out string problem)
         {
+            if (c.Core != 0) return WriteCore(c.Core, out problem);
             int mv = c.Mv, mhz = c.Mhz;
             problem = null;
             if (!NvCurve.ResetToStock()) { problem = "could not write the curve: " + NvCurve.LastError; return false; }
@@ -248,6 +264,21 @@ namespace GpuLab
             }
             LabMark.Note();
             return true;
+        }
+
+        /// <summary>Manual overclock: the same offset at every voltage, no clock cap. Read back and checked. False = the curve is stock.</summary>
+        private static bool WriteCore(int mhz, out string problem)
+        {
+            problem = null; LowBy = 0; int min, max; NvCurve.CoreRange(out min, out max);
+            if (max > 0 && (mhz < min || mhz > max)) { problem = string.Format("the driver allows {0:+0;-0} to {1:+0;-0} MHz", min, max); NvCurve.ResetToStock(); return false; }
+            if (!NvCurve.ResetToStock()) { problem = "could not write the curve: " + NvCurve.LastError; return false; }
+            Thread.Sleep(300);
+            List<CurvePoint> stock = NvCurve.Read(); if (stock == null || stock.Count == 0) { problem = "could not read the stock curve back: " + NvCurve.LastError; return false; }
+            if (!NvCurve.WriteOffsets(stock.ToDictionary(p => p.Slot, p => mhz), true)) { problem = NvCurve.LastError; NvCurve.ResetToStock(); return false; }
+            Thread.Sleep(200);
+            List<CurvePoint> back = NvCurve.Read(); CurvePoint bad = back == null ? null : back.FirstOrDefault(p => Math.Abs(p.OffsetMhz - mhz) > 1);
+            if (back == null || back.Count == 0 || bad != null) { problem = bad == null ? "could not read the curve back" : string.Format("the driver did not accept the offset (asked {0:+0;-0}, it shows {1:+0;-0;0} MHz at {2} mV)", mhz, bad.OffsetMhz, bad.VoltageMv); NvCurve.ResetToStock(); return false; }
+            LabMark.Note(); return true;
         }
 
         /// <summary>

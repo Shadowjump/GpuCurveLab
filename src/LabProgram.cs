@@ -85,7 +85,7 @@ namespace GpuLab
                         memNew = memOpen != null && !seen.Contains("memory " + memOpen + "\n");
                     }
                     catch { coreNew = memNew = false; }
-                    if (c.Mv <= 0 && plMw <= 0 && c.MemMhz == 0 && !coreNew && !memNew) return 0;
+                    if (!c.HasCore && plMw <= 0 && c.MemMhz == 0 && !coreNew && !memNew) return 0;
                     if (c.Pending && GuardSignal.HeldElsewhere())
                     {
                         // The marker is the open lab window's own: it applied something less than 60 s ago and is alive.
@@ -102,7 +102,7 @@ namespace GpuLab
                     {
                         c.Auto = false; c.Pending = false;
                         c.Note = string.Format("the PC went down within {0} s of applying {1}{2} ({3:yyyy-MM-dd HH:mm}).", CurveStore.GuardSeconds,
-                            c.Mv > 0 ? string.Format("{0} MHz @ {1} mV", c.Mhz, c.Mv) : "", c.MemMhz != 0 ? (c.Mv > 0 ? " + " : "") + string.Format("memory {0:+0;-0} MHz", c.MemMhz) : "", DateTime.Now);
+                            LabForm.SettingText(c), "", DateTime.Now);
                         CurveStore.Save(c);
                         // Off means off: the task goes too, or it keeps starting (and exiting) at every logon and wake (audit N-06).
                         // Ticking "Reapply at startup / wake" again installs it again.
@@ -165,7 +165,7 @@ namespace GpuLab
                     }
                     catch (Exception ex) { say("could not deal with a cut-off scan: " + ex.Message); }
                     bool needCore = false, needMem = false; int memBefore = 0;
-                    if (c.Mv > 0)
+                    if (c.HasCore)
                     {
                         List<CurvePoint> cur = NvCurve.Read();
                         if (cur == null || cur.Count == 0) { say("could not read the curve (GPU off?): " + NvCurve.LastError); return 1; }
@@ -176,7 +176,7 @@ namespace GpuLab
                             else
                             {
                                 say("a curve is already applied: nothing to do");
-                                if (mark != null) CurveApply.Cap(cur, c.Mv, c.Mhz, false, out ce);   // the curve can outlive its clock cap
+                                if (mark != null && c.Mv > 0) CurveApply.Cap(cur, c.Mv, c.Mhz, false, out ce);   // the curve can outlive its clock cap
                             }
                         }
                         else needCore = true;
@@ -209,7 +209,7 @@ namespace GpuLab
                     }
                     if (needCore)
                     {
-                        if (CurveApply.Write(c, null, out problem)) { any = true; say(string.Format("applied {0} MHz @ {1} mV (margin {2} MHz{3}){4}", c.Mhz, c.Mv, c.Margin, c.Lowered.Count > 0 ? ", " + c.Lowered.Count + " point(s) lowered by hand" : "",
+                        if (CurveApply.Write(c, null, out problem)) { any = true; if (c.Core != 0) say("applied the manual overclock: core " + c.Core.ToString("+0;-0") + " MHz"); else say(string.Format("applied {0} MHz @ {1} mV (margin {2} MHz{3}){4}", c.Mhz, c.Mv, c.Margin, c.Lowered.Count > 0 ? ", " + c.Lowered.Count + " point(s) lowered by hand" : "",
                             CurveApply.LowBy > 0 ? "; the stock curve read " + CurveApply.LowBy + " MHz too low, corrected" : "")); }
                         else say("curve NOT applied: " + problem);
                         int mo2, mn2, mx2, mb2;

@@ -34,7 +34,7 @@ The lab has two views, switched at the top right (it remembers your choice):
 
 - **Simple** (the default): live clock, temperature, power and what limits the clock (**Limited by**; the temperature
   tile also shows the memory temperature when the GPU reports it), then three steps: **1 Learn your GPU**, **2 Find your
-  best settings**, **3 Choose a setting** (three result cards with **Apply**), plus **Reset to stock** and **Reapply at
+  best settings**, **3 Choose a setting** (three result cards with **Apply**, and **Manual overclock…** at the top right of that step), plus **Reset to stock** and **Reapply at
   startup / wake**. **Settings** holds the scan options, the safety margin, the point editor switch and the game overlay. Important messages (a crash that was
   cleaned up, reapply switched off) and the update offer open as small windows here.
 - **Advanced**: the full lab described below: chart, profile and scan tables, the manual flat curve, power limit,
@@ -118,6 +118,7 @@ frame-rate cap and profile again.
   and are kept by a later Apply while the editor is on; with it off, the next Apply drops them.
 - **Reset to stock**: back to NVIDIA's factory curve and memory clock, immediately. The saved curve and memory setting are
   forgotten.
+- **Manual overclock…**: your own core and memory offset instead of a lab curve (see *Manual overclock* below).
 - **Re-read**: reads the curve from the GPU again (e.g. after another tool changed it).
 - **"Your GPU settings were changed"**: while the lab is open it checks every few seconds that the GPU still has the curve and
   memory offset the lab set. If not (another tuning tool, sleep, a driver restart), it says what is different and offers
@@ -201,6 +202,22 @@ full load, as in the profile (laptops: the scan's own error check, the profile's
 A heavy game hits the power limit first, so it runs lower than the ceiling, at stock as well; the very heaviest go lower still. An
 error during this counts like any other: that voltage is searched again lower. A scan finished with 0.3.13.3 or older gets the
 numbers with **Continue scan** (about 2 minutes); changing the margin asks for it again.
+
+### Manual overclock
+
+New in 0.3.17. **Manual overclock…** (step 3 in Simple, **2. Curve** in Advanced) sets one **core clock** offset and one **memory clock**
+offset, like the two sliders of MSI Afterburner. No profile or scan is needed.
+
+![Manual overclock window](docs/screenshots/manual-overclock.png)
+
+- **Apply** replaces everything the lab had applied: the curve, its clock limit and the memory offset. The core offset is added at every
+  voltage. The power limit stays as it is. The button is green while a manual overclock is on.
+- Applying one of the lab's results later replaces the manual overclock again, its memory offset included.
+- **Reapply at startup / wake** brings it back after a reboot or sleep, with the same protection as a curve: if the PC crashes within
+  60 seconds of applying, it is not applied again.
+- **Nothing here is tested for you.** Go up in small steps (15 MHz core, 50 MHz memory) and run the **Stress test** after each. Above +300 MHz
+  core the lab asks first. Too much memory offset can also cost speed without any crash; **Compare with stock** shows it.
+- Where the driver doesn't allow a memory offset, that part is greyed out.
 
 ### Memory overclock (beta)
 

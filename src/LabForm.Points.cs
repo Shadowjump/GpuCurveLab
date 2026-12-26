@@ -93,12 +93,15 @@ namespace GpuLab
             // previous file back.
             if (_blocked != null || LabBusy) return false;   // every caller checks too; this is the last line (audit F-03)
             SavedCurve prev = CurveStore.Load();
+            // A manual overclock is one setting: its memory clock goes with it. The memory window's own (tested) offset stays with a curve.
+            bool dropMem = prev.Manual && !want.Manual && want.MemMhz != 0; if (dropMem) want.MemMhz = 0;
             GuardSignal.Hold();   // up before the marker: a wake reapply that reads the marker now knows the lab is alive (audit FB-02)
             want.Auto = _chkAuto.Checked; want.Pending = true; want.Note = "";
             if (!CurveStore.Save(want)) { GuardSignal.Release(); MessageBox.Show(owner, "Could not write gpu-curve.txt (the crash guard needs it).\n\nNothing was applied.", "Apply curve"); return false; }
             string problem;
-            bool ok = CurveApply.Write(want, _plan, out problem);
-            ReadCurve();
+            bool ok = !dropMem || NvCurve.SetMemOffset(0);
+            if (ok) ok = CurveApply.Write(want, _plan, out problem); else { problem = "the memory clock could not be set to stock: " + NvCurve.LastError; NvCurve.ResetToStock(); }
+            ReadCurve(); if (dropMem) ReadMemory();
             if (!ok)
             {
                 prev.Pending = false; CurveStore.Save(prev);
@@ -108,8 +111,8 @@ namespace GpuLab
                 return false;
             }
             _guard.Stop(); _guard.Start();
-            CurvePoint at = _curve == null ? null : Smart.Anchor(_curve, want.Mv);
-            _lblCurve.Text = string.Format("Applied {0} MHz @ {1} mV, margin {2} MHz{3}.{4}", want.Mhz, at != null ? at.VoltageMv : want.Mv, want.Margin,
+            CurvePoint at = _curve == null || want.Mv <= 0 ? null : Smart.Anchor(_curve, want.Mv);
+            if (!want.Manual) _lblCurve.Text = string.Format("Applied {0} MHz @ {1} mV, margin {2} MHz{3}.{4}", want.Mhz, at != null ? at.VoltageMv : want.Mv, want.Margin,
                 want.Lowered.Count > 0 ? ", " + want.Lowered.Count + " point(s) lowered by hand" : "",
                 _chkAuto.Checked ? " It comes back after a reboot or wake." : " It is gone after a reboot.");
             RefreshScanList();   // moves the "applied" mark

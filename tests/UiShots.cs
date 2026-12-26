@@ -119,7 +119,7 @@ namespace GpuLab
                     Call("SetView", false); Shot(_lab, "simple");
                     ((Label)Get("_updTitle")).Text = "Version 9.9.9 is available"; ((Label)Get("_updText")).Text = "You have this version. The lab closes, updates itself and opens again; the curve on your GPU stays as it is.";
                     typeof(LabForm).GetField("_updOn", Any).SetValue(_lab, true); Call("PlaceUpdCard"); Shot((Form)Get("_updPop"), "update");
-                    Modal("ShowSettings", "settings");
+                    Modal("ShowSettings", "settings"); Modal("ShowManual", "manual");
                     Modal("ShowScanOptions", "options", _lab);
                     Modal("ShowOverlayOptions", "overlay", _lab);
                     Call("OpenMemory");

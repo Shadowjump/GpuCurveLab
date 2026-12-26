@@ -304,9 +304,9 @@ namespace GpuLab
                 bool ok = NvCurve.ResetToStock(); problem = ok ? null : NvCurve.LastError; if (_mem != 0 && !NvCurve.SetMemOffset(0)) problem = problem ?? "memory clock: " + NvCurve.LastError;
                 CurveStore.Save(_before); LabMark.Note(); return problem;
             }
-            GuardSignal.Hold(); SavedCurve c = _mode.WithFlat(_mode.Mv, _mode.Mhz, _mode.Margin, _mode.Lowered); c.MemMhz = _mem; c.Auto = _before.Auto; c.Pending = true;
+            GuardSignal.Hold(); SavedCurve c = _mode.Copy(); c.MemMhz = _mem; c.Auto = _before.Auto; c.Pending = true;
             if (!CurveStore.Save(c)) return "gpu-curve.txt could not be written (the crash guard needs it)";
-            if (!CurveApply.Write(c, _plan, out problem)) { NvCurve.ResetToStock(); CurveStore.Save(_before); LabMark.Note(); return problem; }
+            if (c.HasCore && !CurveApply.Write(c, _plan, out problem)) { NvCurve.ResetToStock(); CurveStore.Save(_before); LabMark.Note(); return problem; }
             if (_mem != 0 && !NvCurve.SetMemOffset(_mem)) return "memory clock: " + NvCurve.LastError;
             LabMark.Note(); return null;
         }

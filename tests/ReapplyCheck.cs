@@ -275,6 +275,19 @@ namespace GpuLab
             Is("file of 0.3.13: marker without a time", old.Pending + " " + (old.PendingAt == DateTime.MinValue), "True True");
             Is("  counts as a crash, as before", CurveStore.EndedByShutdown(old), false);
             Is("no file", CurveStore.Parse(null).Auto, false);
+            // manual overclock: one core and one memory offset instead of a lab curve
+            SavedCurve hand = back(new SavedCurve { Manual = true, Core = 150, MemMhz = 500, StandMv = 1240, StandMhz = 3240, Auto = true });
+            Is("manual: kept", hand.Manual + " " + hand.Core + " " + hand.MemMhz + " " + hand.Auto + " " + hand.HasCore, "True 150 500 True True"); Is("  no lab curve", hand.Mv + " " + hand.Mhz, "0 0");
+            Is("  M-Helper and older labs still see the GPU is taken", CurveStore.Text(hand).StartsWith("mv=1240\r\nmhz=3240\r\n") && CurveStore.Text(back(hand)) == CurveStore.Text(hand), true);
+            Is("  a copy is the same", CurveStore.Text(hand.Copy()), CurveStore.Text(hand)); Is("  its name", LabForm.SettingText(hand), "core +150 MHz, memory +500 MHz");
+            SavedCurve flat = back(hand.WithFlat(885, 2805, 15, null)); Is("  a lab curve takes its place", flat.Manual + " " + flat.Core + " " + LabForm.SettingText(flat), "False 0 2805 MHz @ 885 mV, memory +500 MHz");
+            SavedCurve mem = back(new SavedCurve { Manual = true, MemMhz = -200 }); Is("  memory only", mem.HasCore + " " + mem.StandMv + " " + LabForm.SettingText(mem), "False 0 memory -200 MHz");
+            Is("  an offset without the word is not one", CurveStore.Parse(new[] { "mv=885", "mhz=2805", "coremhz=300" }).Core, 0); Is("  a lab curve's file has no new lines", CurveStore.Text(back(new SavedCurve { Mv = 885, Mhz = 2805 })).Contains("manual"), false);
+            using (var bar = new DarkSlider { Minimum = -500, Maximum = 500, Step = 15, Width = 320, Height = 28 })
+            {
+                int told = 0; bar.ValueChanged += delegate { told++; }; bar.Value = 900; bar.Value = 500; Is("slider: stays in its range, tells once", bar.Value + " " + told, "500 1");
+                Is("  the ends and the middle", bar.At(-50) + " " + bar.At(400) + " " + bar.At(160), "-500 500 0"); Is("  on whole steps", Enumerable.Range(14, 290).All(x => bar.At(x) % 15 == 0 || Math.Abs(bar.At(x)) == 500), true);
+            }
 
             Is("shutdown, start", CurveStore.FirstIsShutdown(new[] { 13, 12 }), true);
             Is("crash, start", CurveStore.FirstIsShutdown(new[] { 12 }), false);

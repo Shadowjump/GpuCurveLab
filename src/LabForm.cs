@@ -283,6 +283,7 @@ namespace GpuLab
                 catch (Exception ex) { MessageBox.Show(this, "Could not write the report: " + ex.Message, LabPaths.AppName); }
             };
             cur.Controls.Add(_btnApply); cur.Controls.Add(_btnReset); cur.Controls.Add(_btnRead); cur.Controls.Add(_btnInfo);
+            _btnManual = ManualButton(Btn(ManualOn, new Point(12, 160), 140, Line)); cur.Controls.Add(_btnManual);
             BuildMemoryRow(cur); BuildGameButton(cur);
             BuildPointsControls(cur);   // safety margin (flat-curve row) + point editor (LabForm.Points.cs)
             _lblUndo = Note("", new Point(320, 124), 130, 20); _lblUndo.Visible = false; cur.Controls.Add(_lblUndo);
@@ -411,7 +412,7 @@ namespace GpuLab
             }
             y = _numMv.Bottom + gap;
             x = pad;
-            foreach (Control c in new Control[] { _btnApply, _btnReset, _btnRead, _btnInfo }) { c.Top = y; c.Left = x; x = c.Right + gap; }
+            foreach (Control c in new Control[] { _btnApply, _btnReset, _btnManual, _btnRead }) { c.Top = y; c.Left = x; x = c.Right + gap; }
             // last row: power limit (when the card allows it), then the reapply tick box
             // memory row (button + what is applied), then the power limit, then the tick box; a group that doesn't fit
             // starts a new row
@@ -423,6 +424,7 @@ namespace GpuLab
             // useful only on scan results, takes its place then. Same row count as before the editor existed.
             if (_autoInScan) groups.Add(_chkPoints.Checked ? new Control[] { _chkPoints, _btnPoints } : new Control[] { _chkPoints });
             else groups.Add(new Control[] { _chkAuto });
+            groups.Add(new Control[] { _btnInfo });
             _chkPoints.Visible = _autoInScan; _btnPoints.Visible = _autoInScan && _chkPoints.Checked;
             foreach (Control[] grp in groups)
             {
@@ -1001,7 +1003,7 @@ namespace GpuLab
             SavedCurve applied = AppliedLabCurve();
             _lblCurve.Text = string.Format("{0} points, {1}–{2} mV, top {3} MHz. {4}{5}", _curve.Count, _curve[0].VoltageMv, top.VoltageMv, top.FreqMhz,
                 applied != null ? string.Format("Applied by the lab: {0} MHz @ {1} mV{2}{3}. ", applied.Mhz, applied.Mv, applied.Margin != Search.DefaultMarginMhz ? ", margin " + applied.Margin + " MHz" : "", applied.Lowered.Count > 0 ? ", " + applied.Lowered.Count + " point(s) lowered by hand" : "")
-                : edited > 0 ? edited + " points edited (curve is not stock, not by the lab). " : "Stock curve. ",
+                : edited > 0 && AppliedManual() != null ? "Manual overclock: " + SettingText(AppliedManual()) + ". " : edited > 0 ? edited + " points edited (curve is not stock, not by the lab). " : "Stock curve. ",
                 _lowBy > 0 ? LowReadText : knee != null ? "Knee ≈ " + knee.VoltageMv + " mV / " + knee.BaseMhz + " MHz: above it, extra MHz cost much more voltage." : "");
         }
 
@@ -1073,16 +1075,26 @@ namespace GpuLab
         /// <summary>The lab curve in effect: saved by Apply and the live curve is edited. Null = stock, or edited by something else.</summary>
         private SavedCurve AppliedLabCurve()
         {
-            if (_curve == null || !_curve.Any(p => p.OffsetMhz != 0)) return null;
+            SavedCurve c = SavedNow();
+            return c.Mv > 0 && c.Mhz > 0 && OursOnGpu() ? c.WithFlat(c.Mv, c.Mhz, c.Margin, c.Lowered) : null;
+        }
+
+        /// <summary>The core is not stock, and it is what the lab wrote last.</summary>
+        private bool OursOnGpu()
+        {
+            if (_curve == null || !_curve.Any(p => p.OffsetMhz != 0)) return false;
+            LabMark mark = LabMark.Load();
+            return mark == null || mark.SameCore(_curve.ToDictionary(p => p.Slot, p => p.OffsetMhz));
+        }
+
+        /// <summary>gpu-curve.txt. Never change what comes back: copy it.</summary>
+        private SavedCurve SavedNow()
+        {
             // Asked twice a second while a curve is applied: the file is read again only when it changed (audit FB-13).
-            // A copy goes out, so no caller can change what the next one gets.
             DateTime stamp;
             try { stamp = File.GetLastWriteTimeUtc(CurveStore.FilePath); } catch { stamp = DateTime.MinValue; }
             if (_appliedRead == null || stamp != _appliedStamp || stamp == DateTime.MinValue) { _appliedRead = CurveStore.Load(); _appliedStamp = stamp; }
-            SavedCurve c = _appliedRead;
-            LabMark mark = LabMark.Load();   // a curve is on, but is it the lab's?
-            if (mark != null && !mark.SameCore(_curve.ToDictionary(p => p.Slot, p => p.OffsetMhz))) return null;
-            return c.Mv > 0 && c.Mhz > 0 ? c.WithFlat(c.Mv, c.Mhz, c.Margin, c.Lowered) : null;
+            return _appliedRead;
         }
         private SavedCurve _appliedRead; private DateTime _appliedStamp;
 
@@ -1120,7 +1132,7 @@ namespace GpuLab
                 : tested ? "TESTED: the auto-tuner ran this clock for 2 minutes at this voltage (or a lower one)."
                 : "NOT TESTED by the auto-tuner. Too low a voltage for the clock can crash games or the driver (screen goes black for a few seconds).";
             if (MessageBox.Show(this, string.Format("Set the GPU to {0} MHz at {1} mV and never higher?\n\nStock at {1} mV is {2} MHz, so this is {3:+0;-0} MHz for the same voltage.\n{4}\n{5}\n\nReset to stock undoes it.",
-                    mhz, at.VoltageMv, at.BaseMhz, over, risk, under),
+                    mhz, at.VoltageMv, at.BaseMhz, over, risk, under) + (AppliedManual() != null ? "\n\nThis replaces your manual overclock (" + SettingText(AppliedManual()) + ")." : ""),
                 "Apply curve", MessageBoxButtons.OKCancel, over > 0 && !tested ? MessageBoxIcon.Warning : MessageBoxIcon.Question) != DialogResult.OK) return;
 
             // Remembered for the startup / wake reapply with its margin and the points lowered by hand (ApplyCurve).
