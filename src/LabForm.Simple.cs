@@ -182,6 +182,20 @@ namespace GpuLab
                 ovl.Click += delegate { ShowOverlayOptions(f); };
                 col.Controls.Add(ovl);
 
+                Label headW = text("WINDOWS", Dim, SStep); headW.Margin = new Padding(0, S(14), 0, 0); col.Controls.Add(headW);
+                var start = new CheckBox { Text = "Start with Windows, in the tray", Checked = TrayTask.On, AutoSize = true, ForeColor = Txt, Font = SFont, BackColor = Color.Transparent, Margin = new Padding(0, S(6), 0, 0) };
+                bool undo = false;
+                start.CheckedChanged += delegate
+                {
+                    if (undo) return;
+                    string err;
+                    if (!start.Checked) { TrayTask.Remove(); return; }
+                    if (TrayTask.Install(out err)) return;
+                    MessageBox.Show(f, "Could not switch it on: " + err, start.Text); undo = true; start.Checked = false; undo = false;
+                };
+                col.Controls.Add(start);
+                note("For the overlay and the tray readings. Your applied curve doesn't need it: that is \"Reapply at startup / wake\".");
+
                 max.ValueChanged += delegate { _numMax.Value = max.Value; };
                 // one end can push the other (never an empty range): show what the card's boxes ended up with
                 from.ValueChanged += delegate { _numFrom.Value = from.Value; if (to.Value != _numTo.Value) to.Value = _numTo.Value; };

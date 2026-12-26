@@ -77,7 +77,7 @@ namespace GpuLab
             return sb.ToString();
         }
 
-        private static int Run(string args, out string output)
+        internal static int Run(string args, out string output)
         {
             output = "";
             if (FakeSchtasks != null) { KeyValuePair<int, string> r = FakeSchtasks(args); output = r.Value; return r.Key; }
@@ -138,9 +138,12 @@ namespace GpuLab
             bool unsure; string xml, err;
             string exe = InstalledExe(out unsure, out xml);
             if (exe == null) return false;
-            if (Same(exe, TaskExe) && ForEveryone(xml) && Locked() && (CopyIsCurrent() || Version(TaskExe) > Version(ExePath))) return true;
+            if (Same(exe, TaskExe) && ForEveryone(xml) && CopyOk()) return true;
             return Install(out err) || (Same(exe, TaskExe) || Same(exe, ExePath)) && File.Exists(exe);
         }
+
+        /// <summary>The copy is protected and this exe, or a newer one.</summary>
+        internal static bool CopyOk() { return Locked() && (CopyIsCurrent() || Version(TaskExe) > Version(ExePath)); }
 
         private static byte[] Bytes(string path)
         {
@@ -232,14 +235,17 @@ namespace GpuLab
             {
                 if (!Directory.Exists(Dir) || Same(ExePath, TaskExe)) return;
                 bool unsure;
-                if (InstalledExe(out unsure) != null || unsure) return;
+                if (InstalledExe(out unsure) != null || unsure || TrayTask.Any()) return;
                 foreach (string f in Directory.GetFiles(Dir, "GpuCurveLab.exe*")) try { File.Delete(f); } catch { }
                 Directory.Delete(Dir, false);
             }
             catch { }
         }
 
-        public static bool Install(out string error)
+        public static bool Install(out string error) { return Create(Name, BuildXml(TaskExe), out error); }
+
+        /// <summary>Makes a task that starts the copy, and the copy. Also for TrayTask.</summary>
+        internal static bool Create(string name, string xml, out string error)
         {
             error = null;
             string tmp = Path.Combine(Path.GetTempPath(), "GpuCurveLab-task-" + Guid.NewGuid().ToString("N") + ".xml");
@@ -247,7 +253,6 @@ namespace GpuLab
             {
                 error = LabPaths.Secure(); if (error != null) return false;   // the task works with what is in there
                 if (!CopyIsCurrent() || !Locked()) PutCopy();   // first, so the task never points at nothing
-                string xml = BuildXml(TaskExe);
                 File.WriteAllText(tmp, xml, Encoding.Unicode);
                 // %TEMP% can be written by this user's programs that are NOT elevated, and schtasks registers what it reads
                 // there to run with highest privileges. So the file is held open against writing, deleting and renaming
@@ -260,7 +265,7 @@ namespace GpuLab
                     while (n < got.Length && (r = hold.Read(got, n, got.Length - n)) > 0) n += r;
                     if (n != want.Length || !want.SequenceEqual(got.Take(n))) { error = "the task file was changed by another program"; return false; }
                     string o;
-                    if (Run("/Create /TN \"" + Name + "\" /XML \"" + tmp + "\" /F", out o) != 0) { error = o.Trim(); return false; }
+                    if (Run("/Create /TN \"" + name + "\" /XML \"" + tmp + "\" /F", out o) != 0) { error = o.Trim(); return false; }
                 }
                 return true;
             }

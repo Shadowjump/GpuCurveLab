@@ -86,6 +86,9 @@ namespace GpuLab
 
         public bool Hidden { get { return _icon.Visible && !_form.Visible; } }
 
+        /// <summary>Opened by Windows at sign-in: straight to the tray, without the hint.</summary>
+        public void Start() { _hinted = true; _icon.Visible = true; _form.Hide(); }
+
         public void Restore()
         {
             if (_form.IsDisposed) return;

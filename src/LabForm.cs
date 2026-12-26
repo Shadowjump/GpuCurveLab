@@ -93,8 +93,12 @@ namespace GpuLab
         private Button _btnRead, _btnInfo;
         private ListView _lvPhases, _lvScan;
 
-        public LabForm()
+        private readonly bool _toTray;   // opened by Windows at sign-in (TrayTask): laid out and filled unseen, then only the tray icon
+        protected override bool ShowWithoutActivation { get { return _toTray; } }
+
+        public LabForm(bool toTray = false)
         {
+            _toTray = toTray; if (toTray) Opacity = 0;
             Text = LabPaths.AppName;
             // Everything stored is tied to one physical GPU: check before any of it is read (BuildUi loads the saved curve).
             if (!_nvml.Ok) _blocked = "The NVIDIA sensors (NVML) can't be read on this PC, so nothing can be measured or checked. Is an NVIDIA GPU with its driver installed?";
@@ -143,6 +147,8 @@ namespace GpuLab
                 else if (!string.IsNullOrEmpty(_nvml.Name)) Text = LabPaths.AppName + " " + Updater.Text(Updater.Current) + " — " + _nvml.Name;
                 StartUpdateCheck();
                 InitOverlay();
+                if (_toTray) { _tray.Start(); Opacity = 1; }
+                OneLab.Listen(this, () => _tray.Restore(), () => { if (LabBusy || MemScanRunning) _tray.Restore(); else Close(); });
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--profile") > 0) StartProfile();
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), "--autoscan") > 0) StartScan(false);
                 int oo = Array.IndexOf(Environment.GetCommandLineArgs(), "--openoptions");   // debug: pictures of both options windows

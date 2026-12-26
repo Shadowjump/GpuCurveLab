@@ -165,12 +165,17 @@ namespace GpuLab
             catch { try { File.Delete(exe); File.Move(old, exe); } catch { } throw; }
         }
 
-        /// <summary>At start: wait for the instance that updated us to finish closing, then remove what it left.</summary>
-        public static void AfterUpdate(string[] args)
+        /// <summary>At start: wait for the instance that updated us to finish closing...</summary>
+        public static void WaitForOld(string[] args)
         {
             int i = Array.IndexOf(args, "--waitpid"); int pid;
             if (i >= 0 && i + 1 < args.Length && Inv.TryInt(args[i + 1], out pid))
                 try { using (Process old = Process.GetProcessById(pid)) old.WaitForExit(20000); } catch { }   // already gone: fine
+        }
+
+        /// <summary>...then remove what it left.</summary>
+        public static void AfterUpdate(string[] args)
+        {
             try
             {
                 string exe = ExePath, dir = Path.GetDirectoryName(exe), name = Path.GetFileName(exe);

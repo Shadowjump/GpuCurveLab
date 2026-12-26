@@ -29,6 +29,12 @@ namespace GpuLab
 
         private static KeyValuePair<int, string> Sch(string args)
         {
+            if (args.Contains(TrayTask.Prefix))   // the "start in the tray" task: its file is what the lab looks at
+            {
+                int q = args.IndexOf('"') + 1; string file = Path.Combine(TrayTask.TasksDir, args.Substring(q, args.IndexOf('"', q) - q));
+                if (args.StartsWith("/Delete")) File.Delete(file); else if (_refuse) return new KeyValuePair<int, string>(1, "refused"); else File.WriteAllText(file, "");
+                return new KeyValuePair<int, string>(0, "");
+            }
             if (args.StartsWith("/Query")) return _task == null ? new KeyValuePair<int, string>(1, "no task") : new KeyValuePair<int, string>(0, _task);
             if (args.StartsWith("/Delete")) { _task = null; return new KeyValuePair<int, string>(0, ""); }
             if (_refuse) return new KeyValuePair<int, string>(1, "refused");
@@ -52,7 +58,7 @@ namespace GpuLab
             return string.Join(",", l.Where(x => !ok.Contains(x)).Distinct().ToArray());
         }
 
-        private static void Redirect(string top, string copy) { StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = Path.Combine(top, copy); LabPaths.Root = Path.Combine(top, "pd"); }
+        private static void Redirect(string top, string copy) { StartupTask.Name = "GpuCurveLab Reapply CHECK"; StartupTask.FakeSchtasks = Sch; StartupTask.Dir = Path.Combine(top, copy); LabPaths.Root = Path.Combine(top, "pd"); TrayTask.Prefix = "GpuCurveLab Tray CHECK "; TrayTask.TasksDir = Path.Combine(top, "tasks"); Directory.CreateDirectory(TrayTask.TasksDir); }
         private static void Link(string at, string to) { using (Process p = Process.Start(new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + at + "\" \"" + to + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) p.WaitForExit(); }
 
         /// <summary>Two that only look whether a scan is running must not take each other for one (0.5% of the looks did).</summary>
@@ -135,13 +141,58 @@ namespace GpuLab
                 StartupTask.Tidy(); Is("copy: kept while there is a task", Fresh(), true);
                 StartupTask.Remove(); Is("unticked: task and copy gone, only what runs is left", (_task == null) + " " + File.Exists(exe) + " " + Directory.GetFiles(StartupTask.Dir).Length, "True False 1");
                 run.Kill(); run.WaitForExit(); StartupTask.Tidy(); Is("  gone at the next start", Directory.Exists(StartupTask.Dir), false);
+                // "Start with Windows, in the tray": its own task, the same copy
+                Is("tray: off", TrayTask.On, false); Is("tray: ticked", TrayTask.Install(out err) + " " + err + " " + TrayTask.On + " " + Fresh() + " " + (_task == null), "True  True True True");
+                StartupTask.Tidy(); Is("  the copy stays without the reapply task", Fresh(), true); File.WriteAllText(exe, "older"); TrayTask.Refresh(); Is("  after an update", Fresh(), true);
+                make("9.0.0.0"); TrayTask.Refresh(); Is("  a newer copy stays", Fresh(), false); StartupTask.Install(out err); TrayTask.Remove(); Is("  unticked: the reapply task keeps the copy", TrayTask.On + " " + Fresh(), "False True");
+                TrayTask.Install(out err); StartupTask.Remove(); Is("  reapply unticked: the tray task keeps it", TrayTask.On + " " + Fresh(), "True True"); TrayTask.Remove(); Is("  both off: gone", Directory.Exists(StartupTask.Dir), false);
+                _refuse = true; Is("  can't be made", TrayTask.Install(out err) + " " + err + " " + TrayTask.On, "False refused False"); StartupTask.Tidy(); Is("  nothing left behind", Directory.Exists(StartupTask.Dir), false); _refuse = false;
                 _refuse = true; Is("copy: no task could be made", StartupTask.Install(out err) + " " + err, "False refused"); StartupTask.Tidy(); Is("  nothing left behind", Directory.Exists(StartupTask.Dir), false);
             }
             finally { try { if (run != null && !run.HasExited) { run.Kill(); run.WaitForExit(); } } catch { } try { Directory.Delete(top, true); } catch { } }
         }
 
+        // ----- one lab per sign-in: each "lab" is a process of this test -----
+        private static int Lab(string[] a)   // one <name> <version> <tray|-> <yes|no> <idle|busy>: prints what it does, ends when told to or after 20 s
+        {
+            OneLab.Name = a[1]; var o = Console.Out; string busy = a[5];
+            if (OneLab.Elsewhere(a[3] == "tray", new Version(a[2]), v => { o.Write("asked " + v + " "); return a[4] == "yes"; }, t => o.Write("said " + t.Substring(0, 12) + " "))) { o.Write("ended"); return 0; }
+            o.Write("open "); o.Flush();
+            using (var f = new System.Windows.Forms.Form { ShowInTaskbar = false, Opacity = 0, FormBorderStyle = System.Windows.Forms.FormBorderStyle.None })
+            {
+                IntPtr h = f.Handle; if (busy != "hung") OneLab.Listen(f, () => { o.Write("shown "); o.Flush(); }, () => { if (busy == "busy") { o.Write("busy "); o.Flush(); } else System.Windows.Forms.Application.ExitThread(); });
+                var t = new System.Windows.Forms.Timer { Interval = 60000 }; t.Tick += delegate { System.Windows.Forms.Application.ExitThread(); }; t.Start(); System.Windows.Forms.Application.Run();
+            }
+            o.Write("closed"); return 0;
+        }
+        private static Process Start(string name, string rest) { return Process.Start(new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName, "one " + name + " " + rest) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true }); }
+        private static string Said(Process p) { using (p) { string s = p.StandardOutput.ReadToEnd(); p.WaitForExit(); return s; } }
+        private static string Opened(Process p) { var b = new char[5]; p.StandardOutput.ReadBlock(b, 0, 5); return new string(b); }
+        private static void One()
+        {
+            string n = @"Local\GpuCurveLab.CHECK" + Guid.NewGuid().ToString("N");
+            Process first = Start(n + "a", "1.2.0.0 tray no idle"); Is("one lab: first start", Opened(first), "open ");
+            Is("  the same version again", Said(Start(n + "a", "1.2.0.0 - no idle")), "ended"); Is("  an older exe: the open one is shown", Said(Start(n + "a", "1.1.0.0 - yes idle")), "ended");
+            Is("  Windows starts it a second time: nothing", Said(Start(n + "a", "1.2.0.0 tray no idle")), "ended"); Is("  a newer exe, answer no", Said(Start(n + "a", "1.3.0.0 - no idle")), "asked 1.2.0.0 ended");
+            Process newer = Start(n + "a", "1.3.0.0 - yes idle"); Is("  a newer exe, answer yes: the old one", Said(first), "shown shown shown closed"); Is("  and the new one", Opened(newer), "asked"); newer.Kill(); newer.Dispose();
+            Process gone = Start(n + "a", "1.2.0.0 - no idle"); Is("  a killed one leaves nothing behind", Opened(gone), "open "); gone.Kill(); gone.Dispose();
+            Process busy = Start(n + "b", "1.2.0.0 - no busy"), hung = Start(n + "c", "1.2.0.0 - no hung"); Opened(busy); Opened(hung);
+            Process b2 = Start(n + "b", "1.3.0.0 - yes idle"), h2 = Start(n + "c", "1.2.0.0 - no idle");
+            Is("  a scan runs in the open one: it stays", Said(b2), "asked 1.2.0.0 said The open lab ended"); Is("  the open one does not answer", Said(h2), "said GPU Curve La ended"); busy.Kill(); hung.Kill(); busy.Dispose(); hung.Dispose();
+            Is("  previews and debug starts are left alone", OneLab.Plain(new[] { "--shot" }) + " " + OneLab.Plain(new string[0]) + " " + OneLab.Plain(new[] { "--tray" }), "False True True");
+        }
+        private static void TrayXml()
+        {
+            var d = new XmlDocument(); d.LoadXml(TrayTask.BuildXml(@"C:\Tom & Co\GpuCurveLab.exe", "S-1-5-21-1-2-3-1001")); var ns = new XmlNamespaceManager(d.NameTable); ns.AddNamespace("t", "http://schemas.microsoft.com/windows/2004/02/mit/task");
+            Func<string, string> at = x => { XmlNode k = d.SelectSingleNode("/t:Task/" + x, ns); return k == null ? "(none)" : k.InnerText; };
+            Is("tray task: starts", at("t:Actions/t:Exec/t:Command") + " " + at("t:Actions/t:Exec/t:Arguments"), @"C:\Tom & Co\GpuCurveLab.exe --tray");
+            Is("  only when its own account signs in", at("t:Triggers/t:LogonTrigger/t:UserId") + " " + at("t:Principals/t:Principal/t:UserId") + " " + at("t:Principals/t:Principal/t:LogonType"), "S-1-5-21-1-2-3-1001 S-1-5-21-1-2-3-1001 InteractiveToken");
+            Is("  as administrator, without a time limit", at("t:Principals/t:Principal/t:RunLevel") + " " + at("t:Settings/t:ExecutionTimeLimit"), "HighestAvailable PT0S");
+        }
+
         private static int Main(string[] a)
         {
+            if (a.Length == 6 && a[0] == "one") return Lab(a);
             if (a.Length == 2 && a[0] == "swap")   // started by Copy() too
             {
                 string e, me = Process.GetCurrentProcess().MainModule.FileName; Redirect(a[1], "swapped to");
@@ -201,7 +252,7 @@ namespace GpuLab
             Is("crash, start, then a normal shutdown", CurveStore.FirstIsShutdown(new[] { 12, 13 }), false);
             Is("nothing in the log", CurveStore.FirstIsShutdown(new int[0]), false);
             Is("this PC's log, from now on", CurveStore.StartsAndStops(DateTime.UtcNow).Count, 0);
-            Looks(); Copy();
+            Looks(); TrayXml(); One(); Copy();
             Console.WriteLine(_bad == 0 ? "REAPPLY OK" : _bad + " BAD");
             return _bad == 0 ? 0 : 1;
         }
