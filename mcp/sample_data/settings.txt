@@ -1,0 +1,8 @@
+margin=15
+maxabove=300
+belowusual=200
+stepmv=25
+corestep=60
+corebelow=300
+coretest=30
+coreconfirm=120

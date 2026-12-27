@@ -18,6 +18,7 @@ namespace GpuLab
             if (Array.IndexOf(args, "--writetest") >= 0) return WriteTest();
             if (Array.IndexOf(args, "--picktest") >= 0) return PickTest();
             if (Array.IndexOf(args, "--reapply") >= 0) return Reapply();
+            if (Array.IndexOf(args, "--cli") >= 0) return McpCli.Run(args);
             if (Array.IndexOf(args, "--info") >= 0) { try { LabInfo.Save(); return 0; } catch { return 1; } }   // read-only report, no window
             int tx = Array.IndexOf(args, "--taskxml");   // debug: write the startup task's XML to a file, register nothing
             if (tx >= 0 && tx + 1 < args.Length)
