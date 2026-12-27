@@ -166,6 +166,32 @@ class TestGpuCurveLabMCP(unittest.TestCase):
             apply_res = json.loads(resps[4]["result"]["content"][0]["text"])
             self.assertIn("ok", apply_res)
 
+    def test_progress_stop_pick_and_point_helpers(self):
+        resps = self._rpc_session([
+            {"jsonrpc": "2.0", "id": 50, "method": "tools/call", "params": {"name": "get_scan_progress", "arguments": {"kind": "all"}}},
+            {"jsonrpc": "2.0", "id": 51, "method": "tools/call", "params": {"name": "stop_scan", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 52, "method": "tools/call", "params": {"name": "apply_pick", "arguments": {"pick": "same_speed"}}},
+            {"jsonrpc": "2.0", "id": 53, "method": "tools/call", "params": {"name": "set_curve_point", "arguments": {"mv": 860, "max_mhz": 2580}}},
+            {"jsonrpc": "2.0", "id": 54, "method": "tools/call", "params": {"name": "clear_lowered_points", "arguments": {}}},
+        ])
+        prog = json.loads(resps[0]["result"]["content"][0]["text"])
+        self.assertTrue(prog["ok"])
+        self.assertTrue(prog["core"]["journal_exists"])
+        self.assertTrue(prog["memory"]["journal_exists"])
+
+        stop_res = json.loads(resps[1]["result"]["content"][0]["text"])
+        self.assertIn("ok", stop_res)
+
+        pick_res = json.loads(resps[2]["result"]["content"][0]["text"])
+        self.assertEqual(pick_res["pick"], "same_speed")
+        self.assertEqual(pick_res["chosen"]["mv"], 885)
+
+        pt_res = json.loads(resps[3]["result"]["content"][0]["text"])
+        self.assertIn("ok", pt_res)
+
+        clr_res = json.loads(resps[4]["result"]["content"][0]["text"])
+        self.assertIn("ok", clr_res)
+
 
 if __name__ == "__main__":
     unittest.main()

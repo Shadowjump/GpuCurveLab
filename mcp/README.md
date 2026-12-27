@@ -39,17 +39,20 @@ Zero-dependency Python 3 MCP server (`stdio`, JSON-RPC 2.0, MCP protocol `2024-1
 ### Live GPU & App Control (Windows, via `GpuCurveLab.exe --cli`)
 - `get_live_telemetry`, `read_gpu_curve`
 - `apply_curve` (proven-check by default; supports `lowered` point-editor overrides, `margin_mhz`, `auto_reapply`, `force`)
+- `apply_pick` (`same_speed` | `best_efficiency` | `max_oc`)
+- `set_curve_point`, `clear_lowered_points` (Point Editor helpers)
 - `apply_manual_oc`, `set_memory_offset`, `set_power_limit`, `reset_to_stock`
 - `set_reapply_task`, `set_tray_task`
 - `export_backup`, `import_backup`
-- `run_profile`, `run_scan`, `run_memory_scan` (supports `dry_run` and `background`)
+- `run_profile`, `run_scan`, `run_memory_scan` (supports `dry_run` and `background`, writes live status file)
+- `stop_scan`, `get_scan_progress`, `get_task_result`
 - `run_gpucurvelab` (`info`, `writetest`, `picktest`, `reapply`, `launch_gui`, `launch_dryscan`)
 
 ## Direct Headless CLI (`src/McpCli.cs`)
 
 `GpuCurveLab.exe --cli <command> [--out result.json] [options]`
 
-Commands: `live`, `curve-read`, `info`, `apply-curve`, `apply-manual`, `apply-memory`, `reset-stock`, `power-limit`, `reapply-task`, `tray-task`, `export`, `import`, `profile`, `scan`, `mem-scan`.
+Commands: `live`, `curve-read`, `info`, `apply-curve`, `apply-manual`, `apply-memory`, `reset-stock`, `power-limit`, `reapply-task`, `tray-task`, `export`, `import`, `profile`, `scan`, `mem-scan`, `stop-scan`.
 
 ## Resources & Prompts
 

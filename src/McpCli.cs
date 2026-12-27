@@ -16,6 +16,8 @@ namespace GpuLab
     /// </summary>
     internal static class McpCli
     {
+        private const string StopEventName = @"Global\GpuCurveLab.Stop";
+
         public static int Run(string[] args)
         {
             string outPath = ArgVal(args, "--out");
@@ -26,7 +28,7 @@ namespace GpuLab
 
             try
             {
-                if (cmd != "help" && cmd != "live" && cmd != "curve-read" && cmd != "info")
+                if (cmd != "help" && cmd != "live" && cmd != "curve-read" && cmd != "info" && cmd != "stop-scan")
                 {
                     LabPaths.Secure();
                 }
@@ -39,7 +41,7 @@ namespace GpuLab
                         res["commands"] = new[] {
                             "live", "curve-read", "info", "apply-curve", "apply-manual",
                             "apply-memory", "reset-stock", "power-limit", "reapply-task",
-                            "tray-task", "export", "import", "profile", "scan", "mem-scan"
+                            "tray-task", "export", "import", "profile", "scan", "mem-scan", "stop-scan"
                         };
                         break;
                     case "live":
@@ -86,6 +88,9 @@ namespace GpuLab
                         break;
                     case "mem-scan":
                         rc = CmdMemScan(args, res);
+                        break;
+                    case "stop-scan":
+                        rc = CmdStopScan(res);
                         break;
                     default:
                         res["ok"] = false;
@@ -762,12 +767,29 @@ namespace GpuLab
                 Usual = usual,
                 MarginMhz = LabSettings.LoadMarginMhz()
             };
+            bool stopRequested = false;
             engine.Status += note;
             engine.Start();
-            engine.Join(6 * 3600 * 1000);
+            using (var stopEv = new EventWaitHandle(false, EventResetMode.ManualReset, StopEventName))
+            {
+                stopEv.Reset();
+                DateTime deadline = DateTime.UtcNow.AddHours(6);
+                while (engine.Running && DateTime.UtcNow < deadline)
+                {
+                    if (stopEv.WaitOne(500))
+                    {
+                        stopRequested = true;
+                        note("Stop requested via MCP; finishing cleanly and resetting curve to stock…");
+                        engine.Stop();
+                        break;
+                    }
+                }
+                engine.Join(30000);
+            }
 
             res["ok"] = true;
             res["dry_run"] = dry;
+            res["stopped"] = stopRequested;
             res["journal"] = journal.Path;
             res["messages"] = log;
             return 0;
@@ -809,18 +831,57 @@ namespace GpuLab
             };
             string crashMsg = journal.Replay(scan.State, true);
             if (!string.IsNullOrEmpty(crashMsg)) note(crashMsg);
+            bool stopRequested = false;
             scan.Status += note;
             scan.Start();
-            scan.Join(4 * 3600 * 1000);
+            using (var stopEv = new EventWaitHandle(false, EventResetMode.ManualReset, StopEventName))
+            {
+                stopEv.Reset();
+                DateTime deadline = DateTime.UtcNow.AddHours(4);
+                while (scan.Running && DateTime.UtcNow < deadline)
+                {
+                    if (stopEv.WaitOne(500))
+                    {
+                        stopRequested = true;
+                        note("Stop requested via MCP; finishing cleanly and resetting memory offset…");
+                        scan.Stop();
+                        break;
+                    }
+                }
+                scan.Join(30000);
+            }
 
             res["ok"] = string.IsNullOrEmpty(scan.ResetProblem);
             res["dry_run"] = dry;
+            res["stopped"] = stopRequested;
             res["journal"] = journal.Path;
             res["confirmed_mhz"] = scan.State.ConfirmedMhz;
             res["best_mhz"] = scan.State.Best();
             if (!string.IsNullOrEmpty(scan.ResetProblem)) res["error"] = scan.ResetProblem;
             res["messages"] = log;
             return (bool)res["ok"] ? 0 : 1;
+        }
+
+        private static int CmdStopScan(Dictionary<string, object> res)
+        {
+            try
+            {
+                using (EventWaitHandle stopEv = EventWaitHandle.OpenExisting(StopEventName))
+                {
+                    stopEv.Set();
+                    res["ok"] = true;
+                    res["signaled"] = true;
+                    res["message"] = "Stop signal sent to running headless scan.";
+                    return 0;
+                }
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                res["ok"] = false;
+                res["signaled"] = false;
+                res["error"] = "No headless MCP scan is currently listening for stop signal.";
+                return 1;
+            }
         }
     }
 }

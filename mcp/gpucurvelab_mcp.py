@@ -1333,6 +1333,38 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "apply_pick",
+        "description": "Apply one of the 3 computed scan recommendations ('same_speed', 'best_efficiency', or 'max_oc') directly on Windows.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "pick": {"type": "string", "enum": ["same_speed", "best_efficiency", "max_oc"]},
+                "margin_mhz": {"type": "integer", "description": "Optional safety margin override (15-105 MHz)."},
+                "auto_reapply": {"type": "boolean", "description": "Optionally enable/disable startup reapply task."},
+            },
+            "required": ["pick"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "set_curve_point",
+        "description": "Point editor helper: lower a single voltage point (mV -> max MHz) on the currently active flat curve and re-apply it on Windows. Pass max_mhz=0 to remove that override.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mv": {"type": "integer"},
+                "max_mhz": {"type": "integer"},
+            },
+            "required": ["mv", "max_mhz"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "clear_lowered_points",
+        "description": "Remove all point-editor lowered overrides from the currently active flat curve and re-apply it on Windows.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "apply_manual_oc",
         "description": "Apply a manual core offset (and optional memory offset) on Windows (untested, like Afterburner sliders).",
         "inputSchema": {
@@ -1447,6 +1479,23 @@ TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "dry_run": {"type": "boolean", "default": False},
                 "background": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "stop_scan",
+        "description": "Cleanly stop a running headless core or memory scan started via MCP on Windows (writes STOP to the journal and resets to stock without marking the step as FAIL).",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "get_scan_progress",
+        "description": "Read live status files and latest journal open step for core and/or memory scans.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["all", "core", "memory"], "default": "all"},
+                "dry_run": {"type": "boolean", "default": False},
             },
             "additionalProperties": False,
         },
@@ -1615,6 +1664,55 @@ class GpuCurveLabMCPServer:
             if args.get("force"):
                 cli_args.append("--force")
             return run_cli(self.exe_path, "apply-curve", cli_args)
+        if name == "apply_pick":
+            pick_name = str(args.get("pick", ""))
+            if pick_name not in ("same_speed", "best_efficiency", "max_oc"):
+                return {"ok": False, "error": "pick must be 'same_speed', 'best_efficiency', or 'max_oc'."}
+            m_arg = args.get("margin_mhz")
+            rec = generate_recommendations(self.data_dir, margin_override=int(m_arg) if m_arg is not None else None)
+            chosen = (rec.get("picks") or {}).get(pick_name)
+            if not chosen:
+                return {"ok": False, "error": f"No proven '{pick_name}' pick is available yet for margin {rec.get('margin_used_mhz')} MHz."}
+            apply_args: Dict[str, Any] = {
+                "mv": chosen["mv"],
+                "mhz": chosen["mhz"],
+                "margin_mhz": rec["margin_used_mhz"],
+            }
+            if args.get("auto_reapply") is not None:
+                apply_args["auto_reapply"] = bool(args["auto_reapply"])
+            res = self._call_tool("apply_curve", apply_args)
+            res["pick"] = pick_name
+            res["chosen"] = chosen
+            return res
+        if name == "set_curve_point":
+            curve = parse_curve_store(self.data_dir)
+            if curve.get("mode") != "curve" or curve.get("mv", 0) <= 0 or curve.get("mhz", 0) <= 0:
+                return {"ok": False, "error": "No flat undervolt/OC curve is currently active in gpu-curve.txt."}
+            mv = _try_int(args.get("mv"))
+            max_mhz = _try_int(args.get("max_mhz"))
+            if mv <= 0:
+                return {"ok": False, "error": "mv must be a positive integer."}
+            lowered = dict(curve.get("lowered_points_mv_to_mhz") or {})
+            if max_mhz <= 0:
+                lowered.pop(mv, None)
+            else:
+                lowered[mv] = max_mhz
+            return self._call_tool("apply_curve", {
+                "mv": curve["mv"],
+                "mhz": curve["mhz"],
+                "margin_mhz": curve["margin_mhz"],
+                "lowered": lowered,
+            })
+        if name == "clear_lowered_points":
+            curve = parse_curve_store(self.data_dir)
+            if curve.get("mode") != "curve" or curve.get("mv", 0) <= 0 or curve.get("mhz", 0) <= 0:
+                return {"ok": False, "error": "No flat undervolt/OC curve is currently active in gpu-curve.txt."}
+            return self._call_tool("apply_curve", {
+                "mv": curve["mv"],
+                "mhz": curve["mhz"],
+                "margin_mhz": curve["margin_mhz"],
+                "lowered": {},
+            })
         if name == "apply_manual_oc":
             cli_args = ["--core-mhz", str(_try_int(args.get("core_offset_mhz")))]
             if args.get("mem_offset_mhz") is not None:
@@ -1653,13 +1751,52 @@ class GpuCurveLabMCPServer:
             bg = bool(args.get("background", True))
             return run_cli(self.exe_path, "profile", cli_args, timeout=900, background=bg)
         if name == "run_scan":
-            cli_args = ["--dryrun"] if args.get("dry_run") else []
+            status_file = self.data_dir / "mcp-scan-status.txt"
+            cli_args = ["--status-file", str(status_file)]
+            if args.get("dry_run"):
+                cli_args.append("--dryrun")
             bg = bool(args.get("background", True))
-            return run_cli(self.exe_path, "scan", cli_args, timeout=3600, background=bg)
+            res = run_cli(self.exe_path, "scan", cli_args, timeout=3600, background=bg)
+            if res.get("ok"):
+                res["status_file"] = str(status_file)
+            return res
         if name == "run_memory_scan":
-            cli_args = ["--dryrun"] if args.get("dry_run") else []
+            status_file = self.data_dir / "mcp-mem-status.txt"
+            cli_args = ["--status-file", str(status_file)]
+            if args.get("dry_run"):
+                cli_args.append("--dryrun")
             bg = bool(args.get("background", True))
-            return run_cli(self.exe_path, "mem-scan", cli_args, timeout=3600, background=bg)
+            res = run_cli(self.exe_path, "mem-scan", cli_args, timeout=3600, background=bg)
+            if res.get("ok"):
+                res["status_file"] = str(status_file)
+            return res
+        if name == "stop_scan":
+            return run_cli(self.exe_path, "stop-scan")
+        if name == "get_scan_progress":
+            kind = str(args.get("kind", "all"))
+            dry = bool(args.get("dry_run", False))
+            out: Dict[str, Any] = {"ok": True}
+            if kind in ("all", "core"):
+                sf = self.data_dir / "mcp-scan-status.txt"
+                scan = parse_scan_journal(self.data_dir, dry_run=dry)
+                out["core"] = {
+                    "status_text": (_read_text(sf) or "").strip(),
+                    "status_file_exists": sf.is_file(),
+                    "journal_exists": scan.get("exists", False),
+                    "open_step": scan.get("open_step"),
+                    "line_count": scan.get("line_count", 0),
+                }
+            if kind in ("all", "memory"):
+                mf = self.data_dir / "mcp-mem-status.txt"
+                mem = parse_mem_journal(self.data_dir, dry_run=dry)
+                out["memory"] = {
+                    "status_text": (_read_text(mf) or "").strip(),
+                    "status_file_exists": mf.is_file(),
+                    "journal_exists": mem.get("exists", False),
+                    "open_step": mem.get("open_step"),
+                    "line_count": mem.get("line_count", 0),
+                }
+            return out
         if name == "get_task_result":
             rf = Path(str(args.get("result_file", "")))
             if not rf.is_file():
