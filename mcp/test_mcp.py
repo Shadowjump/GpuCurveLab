@@ -118,7 +118,7 @@ class TestGpuCurveLabMCP(unittest.TestCase):
                     "jsonrpc": "2.0",
                     "id": 40,
                     "method": "tools/call",
-                    "params": {"name": "update_settings", "arguments": {"margin_mhz": 32, "step_mv": 12}},
+                    "params": {"name": "update_settings", "arguments": {"margin_mhz": 32, "step_mv": 12, "max_above_stock_mhz": None}},
                 },
                 {
                     "jsonrpc": "2.0",
@@ -149,6 +149,7 @@ class TestGpuCurveLabMCP(unittest.TestCase):
             self.assertTrue(s_res["ok"])
             self.assertEqual(s_res["settings"]["margin_mhz"], 30)  # clamped to 15 MHz bin
             self.assertEqual(s_res["settings"]["step_mv"], 12)
+            self.assertEqual(s_res["settings"]["max_above_stock_mhz"], 300)  # None did not overwrite
 
             ov_res = json.loads(resps[1]["result"]["content"][0]["text"])
             self.assertTrue(ov_res["ok"])

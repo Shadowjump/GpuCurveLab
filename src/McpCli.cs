@@ -289,6 +289,14 @@ namespace GpuLab
             c.Mhz = mhz;
             c.Margin = margin;
             c.Lowered = lowered;
+
+            string problem;
+            if (!CurveApply.Write(c, plan, out problem))
+            {
+                res["ok"] = false;
+                res["error"] = problem;
+                return 1;
+            }
             if (HasFlag(args, "--auto"))
             {
                 string terr;
@@ -297,19 +305,11 @@ namespace GpuLab
                 res["reapply_task_ok"] = tok;
                 if (!tok) res["reapply_task_error"] = terr;
             }
-            if (HasFlag(args, "--no-auto"))
+            else if (HasFlag(args, "--no-auto"))
             {
                 StartupTask.Remove();
                 c.Auto = false;
                 res["reapply_task_ok"] = true;
-            }
-
-            string problem;
-            if (!CurveApply.Write(c, plan, out problem))
-            {
-                res["ok"] = false;
-                res["error"] = problem;
-                return 1;
             }
             c.Pending = false;
             c.Note = "";
@@ -342,6 +342,9 @@ namespace GpuLab
             int standMv = (cur != null && cur.Count > 0) ? cur.Last().VoltageMv : 0;
             int standMhz = (cur != null && cur.Count > 0) ? cur.Last().BaseMhz : 0;
 
+            int prevMem = 0, mmin = 0, mmax = 0, mbase = 0;
+            bool hadPrevMem = NvCurve.MemOffset(out prevMem, out mmin, out mmax, out mbase);
+
             SavedCurve c = CurveStore.Load();
             c.Manual = true;
             c.Core = coreMhz;
@@ -350,20 +353,6 @@ namespace GpuLab
             c.Mv = 0;
             c.Mhz = 0;
             if (hasMem) c.MemMhz = memMhz;
-            if (HasFlag(args, "--auto"))
-            {
-                string terr;
-                bool tok = StartupTask.Install(out terr);
-                c.Auto = tok;
-                res["reapply_task_ok"] = tok;
-                if (!tok) res["reapply_task_error"] = terr;
-            }
-            if (HasFlag(args, "--no-auto"))
-            {
-                StartupTask.Remove();
-                c.Auto = false;
-                res["reapply_task_ok"] = true;
-            }
 
             if (hasMem)
             {
@@ -380,6 +369,7 @@ namespace GpuLab
                 string problem;
                 if (!CurveApply.Write(c, null, out problem))
                 {
+                    if (hasMem && hadPrevMem) NvCurve.SetMemOffset(prevMem);
                     res["ok"] = false;
                     res["error"] = problem;
                     return 1;
@@ -389,6 +379,21 @@ namespace GpuLab
             {
                 NvCurve.ResetToStock();
                 LabMark.Note();
+            }
+
+            if (HasFlag(args, "--auto"))
+            {
+                string terr;
+                bool tok = StartupTask.Install(out terr);
+                c.Auto = tok;
+                res["reapply_task_ok"] = tok;
+                if (!tok) res["reapply_task_error"] = terr;
+            }
+            else if (HasFlag(args, "--no-auto"))
+            {
+                StartupTask.Remove();
+                c.Auto = false;
+                res["reapply_task_ok"] = true;
             }
 
             c.Pending = false;
@@ -637,7 +642,7 @@ namespace GpuLab
                             s.Time = DateTime.Now;
                             p.Samples.Add(s);
                             // Save stock curve only while GPU is actually under full load (not idle).
-                            if (!dry && !savedStockUnderLoad && p.Name == Profile.Full && (Mono.Now - start).TotalSeconds >= 10)
+                            if (!dry && !savedStockUnderLoad && p.Name == Profile.Full && (Mono.Now - start).TotalSeconds >= 20 && s.LoadPct >= 80)
                             {
                                 List<CurvePoint> loadedCurve = NvCurve.Read();
                                 if (loadedCurve != null && loadedCurve.Count > 0 && StockRef.Save(loadedCurve))
@@ -695,6 +700,7 @@ namespace GpuLab
 
         private static int CmdScan(string[] args, Dictionary<string, object> res)
         {
+            if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
             bool dry = HasFlag(args, "--dryrun");
             string statusFile = ArgVal(args, "--status-file");
             var log = new List<string>();
@@ -717,8 +723,18 @@ namespace GpuLab
             }
 
             string pf = Path.Combine(LabPaths.Dir, "profile.txt");
-            UsualLoad usual = UsualLoad.Parse(File.Exists(pf) ? File.ReadAllLines(pf) : null);
+            string[] profLines = File.Exists(pf) ? File.ReadAllLines(pf) : null;
+            UsualLoad usual = UsualLoad.Parse(profLines);
             if (usual.Mv <= 0) { res["ok"] = false; res["error"] = "Profile the GPU first (profile.txt missing or empty)."; return 1; }
+            int idleTempC = 0;
+            if (profLines != null)
+            {
+                foreach (string pl in profLines)
+                {
+                    string[] f = pl.Split(' ');
+                    if (f.Length >= 6 && f[0] == "phase" && f[1] == "Idle") Inv.TryInt(f[5], out idleTempC);
+                }
+            }
 
             List<CurvePoint> stock = StockRef.Read();
             if (stock == null || stock.Count == 0) { res["ok"] = false; res["error"] = "Could not read curve: " + NvCurve.LastError; return 1; }
@@ -729,6 +745,7 @@ namespace GpuLab
             var journal = new Journal(LabPaths.Dir, dry);
             string crashMsg = journal.Replay(plan, true);
             if (!string.IsNullOrEmpty(crashMsg)) note(crashMsg);
+            plan = Smart.Visible(plan);
 
             var engine = new ScanEngine(journal, plan)
             {
@@ -739,6 +756,8 @@ namespace GpuLab
                 MaxBelowMhz = tuning.MaxBelowMhz,
                 TypicalMv = usual.Mv,
                 TypicalMhz = usual.Mhz,
+                IdleTempC = idleTempC,
+                RangeText = (range.FromMv > 0 ? range.FromMv + " mV" : "usual - " + range.BelowUsualMv + " mV") + " to " + (range.ToMv > 0 ? range.ToMv + " mV" : "usual") + ", every " + range.StepMv + " mV",
                 MaxAboveStockMhz = LabSettings.LoadMaxAboveStockMhz(),
                 Usual = usual,
                 MarginMhz = LabSettings.LoadMarginMhz()
@@ -756,6 +775,7 @@ namespace GpuLab
 
         private static int CmdMemScan(string[] args, Dictionary<string, object> res)
         {
+            if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
             bool dry = HasFlag(args, "--dryrun");
             string statusFile = ArgVal(args, "--status-file");
             var log = new List<string>();
@@ -787,6 +807,8 @@ namespace GpuLab
                 StepSeconds = dry ? MemScan.DryStepSeconds : tuning.StepSeconds,
                 ConfirmSeconds = dry ? MemScan.DryConfirmSeconds : tuning.ConfirmSeconds
             };
+            string crashMsg = journal.Replay(scan.State, true);
+            if (!string.IsNullOrEmpty(crashMsg)) note(crashMsg);
             scan.Status += note;
             scan.Start();
             scan.Join(4 * 3600 * 1000);

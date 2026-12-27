@@ -206,48 +206,48 @@ def parse_settings(data_dir: Path) -> Dict[str, Any]:
 
 def update_settings(data_dir: Path, args: Dict[str, Any]) -> Dict[str, Any]:
     updates: Dict[str, Any] = {}
-    if "margin_mhz" in args:
+    if args.get("margin_mhz") is not None:
         updates["margin"] = clamp_margin(_try_int(args["margin_mhz"], DEFAULT_MARGIN_MHZ))
-    if "max_above_stock_mhz" in args:
+    if args.get("max_above_stock_mhz") is not None:
         updates["maxabove"] = max(0, min(1000, _try_int(args["max_above_stock_mhz"], 300)))
-    if "below_usual_mv" in args:
+    if args.get("below_usual_mv") is not None:
         updates["belowusual"] = max(25, min(200, _try_int(args["below_usual_mv"], 200)))
-    if "scan_from_mv" in args:
+    if args.get("scan_from_mv") is not None:
         v = _try_int(args["scan_from_mv"], 0)
         updates["scanfrom"] = 0 if v <= 0 else max(400, min(1500, v))
-    if "scan_to_mv" in args:
+    if args.get("scan_to_mv") is not None:
         v = _try_int(args["scan_to_mv"], 0)
         updates["scanto"] = 0 if v <= 0 else max(400, min(1500, v))
-    if "step_mv" in args:
+    if args.get("step_mv") is not None:
         updates["stepmv"] = max(5, min(50, _try_int(args["step_mv"], 25)))
-    if "point_editor_enabled" in args:
+    if args.get("point_editor_enabled") is not None:
         updates["pointedit"] = 1 if bool(args["point_editor_enabled"]) else 0
 
-    if "core_step_mhz" in args:
+    if args.get("core_step_mhz") is not None:
         updates["corestep"] = _round_grid(_try_int(args["core_step_mhz"], 60), 15, 60, 15)
-    if "core_max_below_mhz" in args:
+    if args.get("core_max_below_mhz") is not None:
         updates["corebelow"] = _round_grid(_try_int(args["core_max_below_mhz"], 300), 60, 900, 15)
-    if "core_step_seconds" in args:
+    if args.get("core_step_seconds") is not None:
         updates["coretest"] = max(30, min(600, _try_int(args["core_step_seconds"], 30)))
-    if "core_confirm_seconds" in args:
+    if args.get("core_confirm_seconds") is not None:
         updates["coreconfirm"] = max(120, min(3600, _try_int(args["core_confirm_seconds"], 120)))
 
-    if "mem_start_mhz" in args:
+    if args.get("mem_start_mhz") is not None:
         updates["memstart"] = _round_grid(_try_int(args["mem_start_mhz"], 200), 25, 1000, 25)
-    if "mem_max_mhz" in args:
+    if args.get("mem_max_mhz") is not None:
         v = _try_int(args["mem_max_mhz"], 0)
         updates["memmax"] = 0 if v <= 0 else _round_grid(v, 25, 6000, 25)
-    if "mem_coarse_mhz" in args:
+    if args.get("mem_coarse_mhz") is not None:
         updates["memstep"] = _round_grid(_try_int(args["mem_coarse_mhz"], 200), 50, 200, 25)
-    if "mem_fine_mhz" in args:
+    if args.get("mem_fine_mhz") is not None:
         updates["memfine"] = _round_grid(_try_int(args["mem_fine_mhz"], 50), 25, 50, 25)
-    if "mem_margin_mhz" in args:
+    if args.get("mem_margin_mhz") is not None:
         updates["memmargin"] = _round_grid(_try_int(args["mem_margin_mhz"], 50), 50, 300, 25)
-    if "mem_coarse_seconds" in args:
+    if args.get("mem_coarse_seconds") is not None:
         updates["memclimb"] = max(30, min(300, _try_int(args["mem_coarse_seconds"], 30)))
-    if "mem_step_seconds" in args:
+    if args.get("mem_step_seconds") is not None:
         updates["memtest"] = max(60, min(600, _try_int(args["mem_step_seconds"], 60)))
-    if "mem_confirm_seconds" in args:
+    if args.get("mem_confirm_seconds") is not None:
         updates["memconfirm"] = max(300, min(3600, _try_int(args["mem_confirm_seconds"], 300)))
 
     if not updates:
@@ -1595,7 +1595,11 @@ class GpuCurveLabMCPServer:
         if name == "read_gpu_curve":
             return run_cli(self.exe_path, "curve-read")
         if name == "apply_curve":
-            cli_args = ["--mv", str(_try_int(args.get("mv"))), "--mhz", str(_try_int(args.get("mhz")))]
+            mv = _try_int(args.get("mv"))
+            mhz = _try_int(args.get("mhz"))
+            if mv <= 0 or mhz <= 0:
+                return {"ok": False, "command": "apply-curve", "error": "mv and mhz must be positive integers."}
+            cli_args = ["--mv", str(mv), "--mhz", str(mhz)]
             if args.get("margin_mhz") is not None:
                 cli_args += ["--margin", str(clamp_margin(_try_int(args["margin_mhz"])))]
             lowered = args.get("lowered")
