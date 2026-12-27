@@ -28,7 +28,7 @@ namespace GpuLab
 
             try
             {
-                if (cmd != "help" && cmd != "live" && cmd != "curve-read" && cmd != "info" && cmd != "stop-scan")
+                if (cmd != "help" && cmd != "live" && cmd != "curve-read" && cmd != "info" && cmd != "stop-scan" && cmd != "check-updates" && cmd != "pawnio-status")
                 {
                     LabPaths.Secure();
                 }
@@ -41,7 +41,8 @@ namespace GpuLab
                         res["commands"] = new[] {
                             "live", "curve-read", "info", "apply-curve", "apply-manual",
                             "apply-memory", "reset-stock", "power-limit", "reapply-task",
-                            "tray-task", "export", "import", "profile", "scan", "mem-scan", "stop-scan"
+                            "tray-task", "export", "import", "profile", "scan", "mem-scan",
+                            "stop-scan", "load-test", "check-updates", "pawnio-status", "pawnio-install"
                         };
                         break;
                     case "live":
@@ -91,6 +92,18 @@ namespace GpuLab
                         break;
                     case "stop-scan":
                         rc = CmdStopScan(res);
+                        break;
+                    case "load-test":
+                        rc = CmdLoadTest(args, res);
+                        break;
+                    case "check-updates":
+                        rc = CmdCheckUpdates(res);
+                        break;
+                    case "pawnio-status":
+                        rc = CmdPawnIoStatus(res);
+                        break;
+                    case "pawnio-install":
+                        rc = CmdPawnIoInstall(res);
                         break;
                     default:
                         res["ok"] = false;
@@ -882,6 +895,116 @@ namespace GpuLab
                 res["error"] = "No headless MCP scan is currently listening for stop signal.";
                 return 1;
             }
+        }
+
+        private static Dictionary<string, object> SerializeSide(GameSide s)
+        {
+            var d = new Dictionary<string, object>();
+            d["name"] = s.Name;
+            d["fps"] = Math.Round(s.Fps, 1);
+            d["low1_fps"] = Math.Round(s.Low1, 1);
+            d["avg_mhz"] = Math.Round(s.Avg(x => x.CoreMhz), 0);
+            d["avg_mv"] = Math.Round(s.Avg(x => x.VoltageMv), 0);
+            d["avg_w"] = Math.Round(s.Avg(x => x.PowerW), 1);
+            d["max_temp_c"] = s.MaxTemp;
+            d["limits"] = s.Limits;
+            return d;
+        }
+
+        private static int CmdLoadTest(string[] args, Dictionary<string, object> res)
+        {
+            if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
+            string kindStr = (ArgVal(args, "--kind") ?? "benchmark").ToLowerInvariant();
+            GameKind kind = GameKind.Benchmark;
+            if (kindStr == "stress") kind = GameKind.Stress;
+            else if (kindStr == "compare") kind = GameKind.Compare;
+            int seconds;
+            if (!TryArgInt(args, "--seconds", out seconds) || seconds < 0) seconds = 60;
+            bool windowed = HasFlag(args, "--windowed");
+
+            using (var nv = new Nvml())
+            {
+                if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
+                var run = new GameRun
+                {
+                    Kind = kind,
+                    Full = !windowed,
+                    HoldSeconds = 0,
+                    StressSeconds = kind == GameKind.Stress ? seconds : 0
+                };
+                if (kind == GameKind.Compare)
+                {
+                    SavedCurve c = CurveStore.Load();
+                    if (!c.HasCore && c.MemMhz == 0)
+                    {
+                        res["ok"] = false;
+                        res["error"] = "No curve or memory offset is saved to compare against stock.";
+                        return 1;
+                    }
+                    List<CurvePoint> stock = StockRef.Read();
+                    List<ScanPoint> plan = stock != null ? CurveApply.LoadPlan(stock) : new List<ScanPoint>();
+                    var sw = new CurveSwitch(c, plan);
+                    run.Switch = sw.To;
+                    run.StartsWithMode = true;
+                }
+                run.Run(nv);
+
+                res["ok"] = run.Finished && run.BadChecks == 0 && !run.Dropped;
+                res["kind"] = kindStr;
+                res["finished"] = run.Finished;
+                res["stopped"] = run.Stopped;
+                res["score"] = run.Score;
+                res["ran_seconds"] = Math.Round(run.RanSeconds, 1);
+                res["checks"] = run.Checks;
+                res["wrong_pixels"] = run.WrongPixels;
+                res["bad_checks"] = run.BadChecks;
+                res["dropped"] = run.Dropped;
+                res["restore_problem"] = run.RestoreProblem ?? "";
+                res["mode"] = SerializeSide(run.Mode);
+                if (kind == GameKind.Compare) res["stock"] = SerializeSide(run.Stock);
+                return (bool)res["ok"] ? 0 : 1;
+            }
+        }
+
+        private static int CmdCheckUpdates(Dictionary<string, object> res)
+        {
+            UpdateInfo u = Updater.Check();
+            res["ok"] = true;
+            res["current_version"] = Updater.Text(Updater.Current);
+            res["releases_page"] = Updater.ReleasesPage;
+            if (u == null)
+            {
+                res["update_available"] = false;
+                return 0;
+            }
+            res["update_available"] = u.Version > Updater.Current;
+            res["latest_version"] = Updater.Text(u.Version);
+            res["tag"] = u.Tag ?? "";
+            res["page_url"] = u.PageUrl ?? "";
+            res["asset_url"] = u.AssetUrl ?? "";
+            res["sha256"] = u.Sha256 ?? "";
+            res["size_bytes"] = u.Size;
+            return 0;
+        }
+
+        private static int CmdPawnIoStatus(Dictionary<string, object> res)
+        {
+            bool missing = PawnIoSetup.Missing;
+            res["ok"] = true;
+            res["installed"] = !missing;
+            res["missing"] = missing;
+            return 0;
+        }
+
+        private static int CmdPawnIoInstall(Dictionary<string, object> res)
+        {
+            var msgs = new List<string>();
+            string err = PawnIoSetup.Install(s => { lock (msgs) msgs.Add(s); });
+            res["ok"] = string.IsNullOrEmpty(err);
+            res["installed"] = !PawnIoSetup.Missing;
+            res["messages"] = msgs;
+            if (!string.IsNullOrEmpty(err)) res["error"] = err;
+            return (bool)res["ok"] ? 0 : 1;
         }
     }
 }

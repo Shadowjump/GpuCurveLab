@@ -192,6 +192,25 @@ class TestGpuCurveLabMCP(unittest.TestCase):
         clr_res = json.loads(resps[4]["result"]["content"][0]["text"])
         self.assertIn("ok", clr_res)
 
+    def test_loadtest_updates_pawnio_and_overlay_toggle(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "data"
+            shutil.copytree(SAMPLE_DATA, dst)
+            resps = self._rpc_session([
+                {"jsonrpc": "2.0", "id": 60, "method": "tools/call", "params": {"name": "toggle_overlay", "arguments": {"enabled": True}}},
+                {"jsonrpc": "2.0", "id": 61, "method": "tools/call", "params": {"name": "run_load_test", "arguments": {"kind": "benchmark"}}},
+                {"jsonrpc": "2.0", "id": 62, "method": "tools/call", "params": {"name": "check_updates", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 63, "method": "tools/call", "params": {"name": "get_pawnio_status", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 64, "method": "tools/call", "params": {"name": "install_pawnio", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 65, "method": "tools/call", "params": {"name": "run_gpucurvelab", "arguments": {"action": "launch_tray"}}},
+            ], data_dir=dst)
+            ov = json.loads(resps[0]["result"]["content"][0]["text"])
+            self.assertTrue(ov["ok"])
+            self.assertEqual(ov["overlay"]["settings"]["enabled"], "true")
+            for idx in range(1, 6):
+                payload = json.loads(resps[idx]["result"]["content"][0]["text"])
+                self.assertIn("ok", payload)
+
 
 if __name__ == "__main__":
     unittest.main()

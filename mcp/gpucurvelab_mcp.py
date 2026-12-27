@@ -1108,6 +1108,7 @@ def run_gpucurvelab_legacy(action: str, exe_path: Optional[Path]) -> Dict[str, A
         "picktest": ["--picktest"],
         "reapply": ["--reapply"],
         "launch_gui": ["--noupdate"],
+        "launch_tray": ["--tray", "--noupdate"],
         "launch_dryscan": ["--dryscan", "--noupdate"],
     }
     if action not in allowed:
@@ -1511,14 +1512,53 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "toggle_overlay",
+        "description": "Quickly turn the in-game overlay on or off in overlay.txt (the overlay renders while GpuCurveLab is open in GUI or tray mode).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"enabled": {"type": "boolean"}},
+            "required": ["enabled"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "run_load_test",
+        "description": "Run GpuCurveLab's 3D load test headlessly on Windows: 'benchmark', 'stress' (timed), or 'compare' (stock vs applied setting).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["benchmark", "stress", "compare"], "default": "benchmark"},
+                "seconds": {"type": "integer", "default": 60, "description": "Duration for stress test in seconds."},
+                "windowed": {"type": "boolean", "default": True},
+                "background": {"type": "boolean", "default": True},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "check_updates",
+        "description": "Check GitHub for newer releases of GpuCurveLab via GpuCurveLab.exe --cli check-updates.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "get_pawnio_status",
+        "description": "Check whether PawnIO (CPU sensor driver for the overlay) is installed on Windows.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
+        "name": "install_pawnio",
+        "description": "Download and install PawnIO on Windows for CPU temperature/power readings in the overlay.",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "run_gpucurvelab",
-        "description": "Run built-in GpuCurveLab.exe flags on Windows: info, writetest, picktest, reapply, launch_gui, launch_dryscan.",
+        "description": "Run built-in GpuCurveLab.exe flags on Windows: info, writetest, picktest, reapply, launch_gui, launch_tray, launch_dryscan.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["info", "writetest", "picktest", "reapply", "launch_gui", "launch_dryscan"],
+                    "enum": ["info", "writetest", "picktest", "reapply", "launch_gui", "launch_tray", "launch_dryscan"],
                 },
             },
             "required": ["action"],
@@ -1808,6 +1848,23 @@ class GpuCurveLabMCPServer:
                 return {"ok": True, "finished": True, "result": json.loads(raw)}
             except json.JSONDecodeError:
                 return {"ok": False, "finished": True, "raw": raw}
+        if name == "toggle_overlay":
+            return update_overlay_settings(self.data_dir, {"enabled": bool(args.get("enabled", False))})
+        if name == "run_load_test":
+            kind = str(args.get("kind", "benchmark"))
+            if kind not in ("benchmark", "stress", "compare"):
+                return {"ok": False, "error": "kind must be 'benchmark', 'stress', or 'compare'."}
+            cli_args = ["--kind", kind, "--seconds", str(max(10, _try_int(args.get("seconds"), 60)))]
+            if args.get("windowed", True):
+                cli_args.append("--windowed")
+            bg = bool(args.get("background", True))
+            return run_cli(self.exe_path, "load-test", cli_args, timeout=1800, background=bg)
+        if name == "check_updates":
+            return run_cli(self.exe_path, "check-updates")
+        if name == "get_pawnio_status":
+            return run_cli(self.exe_path, "pawnio-status")
+        if name == "install_pawnio":
+            return run_cli(self.exe_path, "pawnio-install", timeout=300)
         if name == "run_gpucurvelab":
             return run_gpucurvelab_legacy(str(args.get("action", "")), self.exe_path)
 
