@@ -733,46 +733,95 @@ def compute_picks(
 
 
 def parse_mem_journal(data_dir: Path, dry_run: bool = False) -> Dict[str, Any]:
+    """Parse mem-journal.txt matching src/MemScan.cs MemJournal.Write format:
+    '{yyyy-MM-dd} {HH:mm:ss} {KIND} {mhz} {gbps:F1} {note}'
+    """
     fname = "mem-journal-dry.txt" if dry_run else "mem-journal.txt"
     text = _read_text(data_dir / fname)
     if text is None:
         return {"exists": False, "file": fname}
 
+    # Ignore incomplete trailing line like JournalFile.ReadCompleteLines
+    last_nl = text.rfind("\n")
+    complete = text[: last_nl + 1] if last_nl >= 0 else ""
+    lines = [ln.strip() for ln in complete.splitlines() if ln.strip()]
+
     base_gbps = 0.0
     pass_mhz = 0
     fail_mhz = 0
     slow_mhz = 0
+    limit_mhz = 0
     confirmed_mhz = 0
     results: Dict[int, Dict[str, Any]] = {}
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    open_step: Optional[Dict[str, Any]] = None
+
     for raw in lines:
         f = raw.split()
         if len(f) < 4:
             continue
+        ts = f"{f[0]} {f[1]}"
         kind = f[2]
         if kind == "RESET":
             base_gbps = 0.0
-            pass_mhz = fail_mhz = slow_mhz = confirmed_mhz = 0
+            pass_mhz = fail_mhz = slow_mhz = limit_mhz = confirmed_mhz = 0
             results.clear()
+            open_step = None
             continue
+        if kind in ("OPTIONS", "STOP", "PAUSE"):
+            open_step = None
+            continue
+
         offset = _try_int(f[3], 0)
-        note = " ".join(f[4:])
-        gbps_m = re.search(r"(\d+(?:\.\d+)?)\s*GB/s", note)
-        gbps = float(gbps_m.group(1)) if gbps_m else 0.0
+        # Real MemJournal format stores gbps as bare float in field f[4]
+        gbps = 0.0
+        note_start = 4
+        if len(f) >= 5:
+            try:
+                gbps = float(f[4])
+                note_start = 5
+            except ValueError:
+                gbps = 0.0
+                note_start = 4
+        note = " ".join(f[note_start:])
+        if gbps <= 0.0:
+            gbps_m = re.search(r"(\d+(?:\.\d+)?)\s*GB/s", note)
+            if gbps_m:
+                gbps = float(gbps_m.group(1))
+
+        if kind in ("TEST", "CONFIRM"):
+            open_step = {"timestamp": ts, "kind": kind, "offset_mhz": offset}
+            continue
+        open_step = None
+
+        w_match = re.search(r"\bW=(\d+(?:\.\d+)?)", note)
+        watts = float(w_match.group(1)) if w_match else 0.0
+
         if kind == "BASE" and gbps > 0:
             base_gbps = gbps
         elif kind == "PASS":
             if offset > pass_mhz:
                 pass_mhz = offset
-            results[offset] = {"status": "pass", "gbps": gbps, "note": note}
-            if "confirm" in note.lower():
-                confirmed_mhz = offset
+            entry: Dict[str, Any] = {"status": "pass", "gbps": gbps, "note": note}
+            if watts > 0:
+                entry["watts"] = watts
+            results[offset] = entry
+        elif kind == "CONFIRMED":
+            if offset > pass_mhz:
+                pass_mhz = offset
+            confirmed_mhz = offset
+            entry = {"status": "confirmed", "gbps": gbps, "note": note}
+            if watts > 0:
+                entry["watts"] = watts
+            results[offset] = entry
         elif kind == "FAIL":
             fail_mhz = _min_nz(fail_mhz, offset)
             results[offset] = {"status": "fail", "gbps": gbps, "note": note}
         elif kind == "SLOW":
             slow_mhz = _min_nz(slow_mhz, offset)
             results[offset] = {"status": "slow", "gbps": gbps, "note": note}
+        elif kind == "LIMIT":
+            limit_mhz = _min_nz(limit_mhz, offset)
+            results[offset] = {"status": "limit", "gbps": gbps, "note": note}
 
     return {
         "exists": True,
@@ -782,7 +831,9 @@ def parse_mem_journal(data_dir: Path, dry_run: bool = False) -> Dict[str, Any]:
         "highest_pass_mhz": pass_mhz,
         "lowest_fail_mhz": fail_mhz,
         "lowest_slow_mhz": slow_mhz,
+        "lowest_limit_mhz": limit_mhz,
         "confirmed_mhz": confirmed_mhz,
+        "open_step": open_step,
         "results": [{"offset_mhz": k, **v} for k, v in sorted(results.items())],
     }
 
@@ -1006,7 +1057,14 @@ def run_cli(
 
     try:
         if background:
-            proc = subprocess.Popen(full_args)
+            # Detach stdio pipes so the child never corrupts the MCP JSON-RPC stream.
+            proc = subprocess.Popen(
+                full_args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
             return {
                 "ok": True,
                 "command": cli_cmd,
@@ -1070,7 +1128,13 @@ def run_gpucurvelab_legacy(action: str, exe_path: Optional[Path]) -> Dict[str, A
     args = [str(exe_path)] + allowed[action]
     try:
         if action.startswith("launch_"):
-            subprocess.Popen(args)
+            subprocess.Popen(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
             return {"ok": True, "action": action, "command": args, "launched": True}
         proc = subprocess.run(args, capture_output=True, text=True, timeout=120)
         return {
@@ -1387,6 +1451,16 @@ TOOLS: List[Dict[str, Any]] = [
         },
     },
     {
+        "name": "get_task_result",
+        "description": "Check the JSON result file returned by a background run_profile, run_scan, or run_memory_scan call.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"result_file": {"type": "string"}},
+            "required": ["result_file"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "run_gpucurvelab",
         "description": "Run built-in GpuCurveLab.exe flags on Windows: info, writetest, picktest, reapply, launch_gui, launch_dryscan.",
         "inputSchema": {
@@ -1581,6 +1655,17 @@ class GpuCurveLabMCPServer:
             cli_args = ["--dryrun"] if args.get("dry_run") else []
             bg = bool(args.get("background", True))
             return run_cli(self.exe_path, "mem-scan", cli_args, timeout=3600, background=bg)
+        if name == "get_task_result":
+            rf = Path(str(args.get("result_file", "")))
+            if not rf.is_file():
+                return {"ok": False, "finished": False, "error": f"Result file not found: {rf}"}
+            raw = _read_text(rf) or ""
+            if not raw.strip():
+                return {"ok": True, "finished": False, "result_file": str(rf)}
+            try:
+                return {"ok": True, "finished": True, "result": json.loads(raw)}
+            except json.JSONDecodeError:
+                return {"ok": False, "finished": True, "raw": raw}
         if name == "run_gpucurvelab":
             return run_gpucurvelab_legacy(str(args.get("action", "")), self.exe_path)
 

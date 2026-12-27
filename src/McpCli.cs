@@ -289,8 +289,20 @@ namespace GpuLab
             c.Mhz = mhz;
             c.Margin = margin;
             c.Lowered = lowered;
-            if (HasFlag(args, "--auto")) c.Auto = true;
-            if (HasFlag(args, "--no-auto")) c.Auto = false;
+            if (HasFlag(args, "--auto"))
+            {
+                string terr;
+                bool tok = StartupTask.Install(out terr);
+                c.Auto = tok;
+                res["reapply_task_ok"] = tok;
+                if (!tok) res["reapply_task_error"] = terr;
+            }
+            if (HasFlag(args, "--no-auto"))
+            {
+                StartupTask.Remove();
+                c.Auto = false;
+                res["reapply_task_ok"] = true;
+            }
 
             string problem;
             if (!CurveApply.Write(c, plan, out problem))
@@ -338,8 +350,20 @@ namespace GpuLab
             c.Mv = 0;
             c.Mhz = 0;
             if (hasMem) c.MemMhz = memMhz;
-            if (HasFlag(args, "--auto")) c.Auto = true;
-            if (HasFlag(args, "--no-auto")) c.Auto = false;
+            if (HasFlag(args, "--auto"))
+            {
+                string terr;
+                bool tok = StartupTask.Install(out terr);
+                c.Auto = tok;
+                res["reapply_task_ok"] = tok;
+                if (!tok) res["reapply_task_error"] = terr;
+            }
+            if (HasFlag(args, "--no-auto"))
+            {
+                StartupTask.Remove();
+                c.Auto = false;
+                res["reapply_task_ok"] = true;
+            }
 
             if (hasMem)
             {
@@ -398,17 +422,20 @@ namespace GpuLab
 
             SavedCurve c = CurveStore.Load();
             c.MemMhz = memMhz;
+            bool coreOk = true;
             if (c.HasCore)
             {
                 string problem;
-                CurveApply.Write(c, null, out problem);
+                coreOk = CurveApply.Write(c, null, out problem);
+                res["core_reapply_ok"] = coreOk;
+                if (!coreOk) res["core_reapply_error"] = problem;
             }
             CurveStore.Save(c);
             LabMark.Note();
 
-            res["ok"] = true;
+            res["ok"] = coreOk;
             res["mem_offset_mhz"] = memMhz;
-            return 0;
+            return coreOk ? 0 : 1;
         }
 
         private static int CmdResetStock(string[] args, Dictionary<string, object> res)
@@ -418,7 +445,12 @@ namespace GpuLab
             bool coreOk = NvCurve.ResetToStock();
             Nvml.UnlockClocks();
             Nvml.UnlockMemClock();
-            bool memOk = NvCurve.SetMemOffset(0);
+            bool memOk = true;
+            int mo, mmin, mmax, mbase;
+            if (NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) && mo != 0)
+            {
+                memOk = NvCurve.SetMemOffset(0);
+            }
             SavedCurve c = CurveStore.Load();
             c.Mv = 0; c.Mhz = 0; c.Core = 0; c.Manual = false; c.MemMhz = 0; c.Pending = false; c.Note = "";
             c.Lowered.Clear();
@@ -577,11 +609,12 @@ namespace GpuLab
                 if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
                 LabPaths.BindGpu(nv.Identity);
                 if (!dry) NvCurve.ResetToStock();
-                List<CurvePoint> stock = NvCurve.Read();
-                if (stock != null && stock.Count > 0 && !dry) StockRef.Save(stock);
 
                 List<Phase> phases = Profile.Plan();
                 GlLoad gl = null;
+                bool aborted = false;
+                string abortReason = null;
+                bool savedStockUnderLoad = false;
                 try
                 {
                     KeepAwake.On();
@@ -589,17 +622,33 @@ namespace GpuLab
                     foreach (Phase p in phases)
                     {
                         gl.Intensity = p.Intensity;
-                        DateTime end = Mono.Now.AddSeconds(dry ? 2 : p.Seconds);
+                        DateTime start = Mono.Now;
+                        DateTime end = start.AddSeconds(dry ? 2 : p.Seconds);
                         while (Mono.Now < end)
                         {
-                            if (gl.Closed || gl.Crashed || gl.Error != null) break;
+                            if (gl.Closed || gl.Crashed || gl.Error != null)
+                            {
+                                aborted = true;
+                                abortReason = gl.Error ?? (gl.Crashed ? "3D load crashed" : "3D load window closed");
+                                break;
+                            }
                             Sample s = nv.Read();
                             s.VoltageMv = NvCurve.VoltageMv();
                             s.Time = DateTime.Now;
                             p.Samples.Add(s);
+                            // Save stock curve only while GPU is actually under full load (not idle).
+                            if (!dry && !savedStockUnderLoad && p.Name == Profile.Full && (Mono.Now - start).TotalSeconds >= 10)
+                            {
+                                List<CurvePoint> loadedCurve = NvCurve.Read();
+                                if (loadedCurve != null && loadedCurve.Count > 0 && StockRef.Save(loadedCurve))
+                                {
+                                    savedStockUnderLoad = true;
+                                }
+                            }
                             Thread.Sleep(500);
                         }
-                        Profile.Summarize(p);
+                        if (aborted) break;
+                        if (p.Samples.Count > 0) Profile.Summarize(p);
                     }
                 }
                 finally
@@ -608,9 +657,22 @@ namespace GpuLab
                     KeepAwake.Off();
                 }
 
+                if (aborted)
+                {
+                    res["ok"] = false;
+                    res["error"] = "Profile aborted: " + abortReason;
+                    return 1;
+                }
+
                 Phase full = phases.FirstOrDefault(x => x.Name == Profile.Full);
                 int typMv = full != null ? full.MedMv : 0;
                 int typMhz = full != null ? full.MedMhz : 0;
+                if (!dry && (typMv <= 0 || typMhz <= 0))
+                {
+                    res["ok"] = false;
+                    res["error"] = "Profile failed to measure valid full-load voltage/clock; profile.txt was not overwritten.";
+                    return 1;
+                }
                 var sb = new StringBuilder();
                 sb.AppendLine("typical " + typMv + " " + typMhz + " " + DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
                 foreach (Phase p in phases)
@@ -647,6 +709,12 @@ namespace GpuLab
                     }
                 }
             };
+
+            using (var nv = new Nvml())
+            {
+                if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
+                LabPaths.BindGpu(nv.Identity);
+            }
 
             string pf = Path.Combine(LabPaths.Dir, "profile.txt");
             UsualLoad usual = UsualLoad.Parse(File.Exists(pf) ? File.ReadAllLines(pf) : null);
@@ -702,6 +770,12 @@ namespace GpuLab
                     }
                 }
             };
+
+            using (var nv = new Nvml())
+            {
+                if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
+                LabPaths.BindGpu(nv.Identity);
+            }
 
             var journal = new MemJournal(LabPaths.Dir, dry);
             MemTuning tuning = LabSettings.LoadMemTuning();

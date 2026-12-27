@@ -1,11 +1,15 @@
-name: Build and Test GpuCurveLab
+name: Build and Release GpuCurveLab
 
 on:
   push:
     branches: [ main, "feat/**" ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-windows:
@@ -18,6 +22,13 @@ jobs:
         shell: pwsh
         run: .\build.ps1
 
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash GpuCurveLab.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  GpuCurveLab.exe" | Out-File -Encoding ascii GpuCurveLab.exe.sha256
+          Write-Host "SHA256: $hash"
+
       - name: Run C# test suite
         shell: pwsh
         continue-on-error: true
@@ -27,7 +38,20 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: GpuCurveLab-windows-x64
-          path: GpuCurveLab.exe
+          path: |
+            GpuCurveLab.exe
+            GpuCurveLab.exe.sha256
+
+      - name: Create GitHub Release (on tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            GpuCurveLab.exe
+            GpuCurveLab.exe.sha256
+            mcp/gpucurvelab_mcp.py
 
   test-mcp:
     runs-on: ubuntu-latest
