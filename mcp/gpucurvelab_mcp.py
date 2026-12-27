@@ -508,10 +508,11 @@ def parse_scan_journal(data_dir: Path, dry_run: bool = False) -> Dict[str, Any]:
             options_lines.append(" ".join(f[5:]) if len(f) > 5 else "")
             continue
         if kind == "RESET":
-            for q in points_map.values():
-                q.clear()
+            points_map.clear()
             game_clocks.clear()
             done_seen.clear()
+            crashes.clear()
+            options_lines.clear()
             open_step = None
             continue
         if kind == "WARMUP":
