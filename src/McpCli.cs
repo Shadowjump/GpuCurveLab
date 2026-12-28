@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace GpuLab
 {
@@ -17,6 +20,9 @@ namespace GpuLab
     internal static class McpCli
     {
         private const string StopEventName = @"Global\GpuCurveLab.Stop";
+        private const int ManualCoreMhz = 500;
+        private const int ManualMemMinMhz = -1000;
+        private const int ManualMemMaxMhz = 3000;
 
         public static int Run(string[] args)
         {
@@ -28,7 +34,8 @@ namespace GpuLab
 
             try
             {
-                if (cmd != "help" && cmd != "live" && cmd != "curve-read" && cmd != "info" && cmd != "stop-scan" && cmd != "check-updates" && cmd != "pawnio-status")
+                if (cmd != "help" && cmd != "live" && cmd != "curve-read" && cmd != "info"
+                    && cmd != "stop-scan" && cmd != "check-updates" && cmd != "pawnio-status" && cmd != "guard-wait")
                 {
                     LabPaths.Secure();
                 }
@@ -41,10 +48,13 @@ namespace GpuLab
                         res["commands"] = new[] {
                             "live", "curve-read", "info", "apply-curve", "apply-manual",
                             "apply-memory", "reset-stock", "power-limit", "reapply-task",
-                            "tray-task", "export", "import", "profile", "scan", "mem-scan",
-                            "stop-scan", "load-test", "check-updates", "pawnio-status", "pawnio-install"
+                            "tray-task", "export", "import", "reset-journal", "profile",
+                            "scan", "mem-scan", "stop-scan", "load-test", "check-updates",
+                            "pawnio-status", "pawnio-install", "guard-wait"
                         };
                         break;
+                    case "guard-wait":
+                        return CmdGuardWait();
                     case "live":
                         rc = CmdLive(res);
                         break;
@@ -80,6 +90,9 @@ namespace GpuLab
                         break;
                     case "import":
                         rc = CmdImport(args, res);
+                        break;
+                    case "reset-journal":
+                        rc = CmdResetJournal(args, res);
                         break;
                     case "profile":
                         rc = CmdProfile(args, res);
@@ -155,6 +168,94 @@ namespace GpuLab
             val = 0;
             string s = ArgVal(args, flag);
             return s != null && Inv.TryInt(s, out val);
+        }
+
+        private static bool IsOnBattery()
+        {
+            return SystemInformation.PowerStatus.PowerLineStatus == PowerLineStatus.Offline;
+        }
+
+        /// <summary>
+        /// Runs the 60 s crash-guard window in a detached process so short-lived CLI calls keep GuardSignal held
+        /// while gpu-curve.txt has Pending=true (prevents a wake reapply from falsely treating an apply as a crash).
+        /// </summary>
+        private static int CmdGuardWait()
+        {
+            GuardSignal.Hold();
+            SessionEndingEventHandler onEnd = delegate { CurveStore.ClearPending(); };
+            try
+            {
+                SystemEvents.SessionEnding += onEnd;
+                using (var t = new System.Windows.Forms.Timer { Interval = CurveStore.GuardSeconds * 1000 })
+                {
+                    t.Tick += delegate { t.Stop(); Application.ExitThread(); };
+                    t.Start();
+                    Application.Run();
+                }
+                return 0;
+            }
+            finally
+            {
+                try { SystemEvents.SessionEnding -= onEnd; } catch { }
+                CurveStore.ClearPending();
+                GuardSignal.Release();
+            }
+        }
+
+        /// <summary>
+        /// Hands the active GuardSignal off to a detached `--cli guard-wait` process with no gap where
+        /// Pending=true without a held signal. Falls back to waiting inline if the child fails to start.
+        /// Caller must hold GuardSignal before calling and call GuardSignal.Release() after this returns.
+        /// </summary>
+        private static void StartDetachedGuard()
+        {
+            bool handedOff = false;
+            try
+            {
+                string exe = Process.GetCurrentProcess().MainModule.FileName;
+                var psi = new ProcessStartInfo(exe, "--cli guard-wait")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                Process child = Process.Start(psi);
+                if (child != null)
+                {
+                    DateTime waitUntil = DateTime.UtcNow.AddMilliseconds(2000);
+                    while (DateTime.UtcNow < waitUntil)
+                    {
+                        if (GuardSignal.HeldElsewhere()) { handedOff = true; break; }
+                        if (child.HasExited) break;
+                        Thread.Sleep(50);
+                    }
+                    child.Dispose();
+                }
+            }
+            catch
+            {
+                handedOff = false;
+            }
+
+            if (!handedOff)
+            {
+                // Safe fallback: hold GuardSignal and keep Pending=true inline for the guard window.
+                SessionEndingEventHandler onEnd = delegate { CurveStore.ClearPending(); };
+                try
+                {
+                    SystemEvents.SessionEnding += onEnd;
+                    using (var t = new System.Windows.Forms.Timer { Interval = CurveStore.GuardSeconds * 1000 })
+                    {
+                        t.Tick += delegate { t.Stop(); Application.ExitThread(); };
+                        t.Start();
+                        Application.Run();
+                    }
+                }
+                finally
+                {
+                    try { SystemEvents.SessionEnding -= onEnd; } catch { }
+                    CurveStore.ClearPending();
+                }
+            }
         }
 
         private static int CmdLive(Dictionary<string, object> res)
@@ -292,55 +393,91 @@ namespace GpuLab
             CurvePoint anchor = Smart.Anchor(stock, mv);
             if (anchor == null) { res["ok"] = false; res["error"] = "No curve point at or below " + mv + " mV"; return 1; }
             bool tested = Smart.IsTested(plan, anchor.VoltageMv, mhz);
-            if (!tested && !force)
+            if (!tested && (!force || !HasFlag(args, "--confirm")))
             {
                 res["ok"] = false;
                 res["tested"] = false;
-                res["error"] = string.Format("{0} MHz @ {1} mV is NOT proven by the scan. Pass --force to override.", mhz, mv);
+                res["error"] = string.Format(
+                    "{0} MHz @ {1} mV is NOT proven by the scan. An untested clock can crash the GPU or freeze the PC. Pass both --force and --confirm to override.",
+                    mhz, mv);
                 return 4;
             }
 
-            SavedCurve c = CurveStore.Load();
-            c.Manual = false;
-            c.Core = 0;
-            c.Mv = mv;
-            c.Mhz = mhz;
-            c.Margin = margin;
-            c.Lowered = lowered;
+            SavedCurve prev = CurveStore.Load();
+            SavedCurve want = prev.Copy();
+            want.Manual = false;
+            want.Core = 0;
+            want.Mv = mv;
+            want.Mhz = mhz;
+            want.Margin = margin;
+            want.Lowered = lowered;
+            want.Note = "";
+            // Mirror LabForm.Points.cs: a manual overclock's memory offset goes with it; memory window's offset stays.
+            bool dropMem = prev.Manual && want.MemMhz != 0;
+            if (dropMem) want.MemMhz = 0;
 
-            string problem;
-            if (!CurveApply.Write(c, plan, out problem))
+            bool holding = false;
+            try
             {
-                res["ok"] = false;
-                res["error"] = problem;
-                return 1;
-            }
-            if (HasFlag(args, "--auto"))
-            {
-                string terr;
-                bool tok = StartupTask.Install(out terr);
-                c.Auto = tok;
-                res["reapply_task_ok"] = tok;
-                if (!tok) res["reapply_task_error"] = terr;
-            }
-            else if (HasFlag(args, "--no-auto"))
-            {
-                StartupTask.Remove();
-                c.Auto = false;
-                res["reapply_task_ok"] = true;
-            }
-            c.Pending = false;
-            c.Note = "";
-            CurveStore.Save(c);
+                GuardSignal.Hold();
+                holding = true;
+                want.Pending = true;
+                if (!CurveStore.Save(want))
+                {
+                    res["ok"] = false;
+                    res["error"] = "Could not write gpu-curve.txt (the crash guard needs it). Nothing was applied.";
+                    return 1;
+                }
 
-            res["ok"] = true;
-            res["mv"] = mv;
-            res["mhz"] = mhz;
-            res["margin_mhz"] = margin;
-            res["tested"] = tested;
-            res["low_by_corrected_mhz"] = CurveApply.LowBy;
-            res["auto_reapply"] = c.Auto;
-            return 0;
+                string problem = null;
+                bool ok = !dropMem || NvCurve.SetMemOffset(0);
+                if (ok) ok = CurveApply.Write(want, plan, out problem);
+                else { problem = "the memory clock could not be set to stock: " + NvCurve.LastError; NvCurve.ResetToStock(); }
+
+                if (!ok)
+                {
+                    prev.Pending = false;
+                    CurveStore.Save(prev);
+                    LabMark.Note();
+                    res["ok"] = false;
+                    res["error"] = problem;
+                    return 1;
+                }
+
+                if (HasFlag(args, "--auto"))
+                {
+                    string terr;
+                    bool tok = StartupTask.Install(out terr);
+                    want.Auto = tok;
+                    res["reapply_task_ok"] = tok;
+                    if (!tok) res["reapply_task_error"] = terr;
+                }
+                else if (HasFlag(args, "--no-auto"))
+                {
+                    StartupTask.Remove();
+                    want.Auto = false;
+                    res["reapply_task_ok"] = true;
+                }
+
+                want.Pending = true;
+                want.Note = "";
+                CurveStore.Save(want);
+                StartDetachedGuard();
+
+                res["ok"] = true;
+                res["mv"] = mv;
+                res["mhz"] = mhz;
+                res["margin_mhz"] = margin;
+                res["tested"] = tested;
+                res["low_by_corrected_mhz"] = CurveApply.LowBy;
+                res["auto_reapply"] = want.Auto;
+                res["guard_seconds"] = CurveStore.GuardSeconds;
+                return 0;
+            }
+            finally
+            {
+                if (holding) GuardSignal.Release();
+            }
         }
 
         private static int CmdApplyManual(string[] args, Dictionary<string, object> res)
@@ -352,77 +489,145 @@ namespace GpuLab
                 res["error"] = "Required: --core-mhz <offset>";
                 return 2;
             }
-            int memMhz;
+            int memMhz = 0;
             bool hasMem = TryArgInt(args, "--mem-mhz", out memMhz);
             if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
 
-            List<CurvePoint> cur = NvCurve.Read();
-            int standMv = (cur != null && cur.Count > 0) ? cur.Last().VoltageMv : 0;
-            int standMhz = (cur != null && cur.Count > 0) ? cur.Last().BaseMhz : 0;
+            if (coreMhz == 0 && (!hasMem || memMhz == 0))
+            {
+                return CmdResetStock(args, res);
+            }
+
+            if (!HasFlag(args, "--confirm"))
+            {
+                res["ok"] = false;
+                res["error"] = "Manual overclocks are untested by the scan and can crash the GPU or freeze the PC. Pass --confirm to proceed.";
+                return 4;
+            }
+
+            if (coreMhz > Search.DefaultMaxAboveStockMhz && !HasFlag(args, "--confirm-high-oc"))
+            {
+                res["ok"] = false;
+                res["error"] = string.Format(
+                    "Set the core to +{0} MHz? Most GPUs crash far below +{1} MHz: the screen goes black or the PC freezes. Save your work first and pass --confirm-high-oc to proceed.",
+                    coreMhz, Search.DefaultMaxAboveStockMhz);
+                return 4;
+            }
+
+            int rmin = 0, rmax = 0;
+            NvCurve.CoreRange(out rmin, out rmax);
+            int cMin = Math.Max(-ManualCoreMhz, rmin < 0 ? rmin : -ManualCoreMhz);
+            int cMax = Math.Min(ManualCoreMhz, rmax > 0 ? rmax : ManualCoreMhz);
+            if (coreMhz < cMin || coreMhz > cMax)
+            {
+                res["ok"] = false;
+                res["error"] = string.Format("Core offset {0} MHz is outside allowed range ({1} .. +{2} MHz).", coreMhz, cMin, cMax);
+                return 2;
+            }
 
             int prevMem = 0, mmin = 0, mmax = 0, mbase = 0;
-            bool hadPrevMem = NvCurve.MemOffset(out prevMem, out mmin, out mmax, out mbase);
-
-            SavedCurve c = CurveStore.Load();
-            c.Manual = true;
-            c.Core = coreMhz;
-            c.StandMv = standMv;
-            c.StandMhz = standMhz;
-            c.Mv = 0;
-            c.Mhz = 0;
-            if (hasMem) c.MemMhz = memMhz;
-
+            bool memOk = NvCurve.MemOffset(out prevMem, out mmin, out mmax, out mbase);
             if (hasMem)
             {
-                if (!NvCurve.SetMemOffset(memMhz))
+                if (!memOk)
                 {
                     res["ok"] = false;
-                    res["error"] = "Memory offset failed: " + NvCurve.LastError;
+                    res["error"] = "Memory offset is not adjustable on this GPU.";
                     return 1;
+                }
+                int allowedMemMin = Math.Max(ManualMemMinMhz, mmin);
+                int allowedMemMax = Math.Min(ManualMemMaxMhz, mmax);
+                if (memMhz < allowedMemMin || memMhz > allowedMemMax)
+                {
+                    res["ok"] = false;
+                    res["error"] = string.Format("Memory offset {0} MHz is outside allowed range ({1} .. +{2} MHz).", memMhz, allowedMemMin, allowedMemMax);
+                    return 2;
                 }
             }
 
-            if (coreMhz != 0)
+            List<CurvePoint> cur = NvCurve.Read();
+            if (cur == null || cur.Count == 0)
             {
-                string problem;
-                if (!CurveApply.Write(c, null, out problem))
+                res["ok"] = false;
+                res["error"] = "Could not read curve: " + NvCurve.LastError;
+                return 1;
+            }
+            CurvePoint top = cur.Last();
+
+            SavedCurve prev = CurveStore.Load();
+            int targetMem = hasMem ? memMhz : prev.MemMhz;
+            var want = new SavedCurve
+            {
+                Manual = true,
+                Core = coreMhz,
+                MemMhz = targetMem,
+                StandMv = coreMhz != 0 ? top.VoltageMv : 0,
+                StandMhz = coreMhz != 0 ? top.BaseMhz + coreMhz : 0,
+                Auto = prev.Auto,
+                Pending = true,
+                Note = ""
+            };
+
+            bool holding = false;
+            try
+            {
+                GuardSignal.Hold();
+                holding = true;
+                if (!CurveStore.Save(want))
                 {
-                    if (hasMem && hadPrevMem) NvCurve.SetMemOffset(prevMem);
                     res["ok"] = false;
-                    res["error"] = problem;
+                    res["error"] = "Could not write gpu-curve.txt (the crash guard needs it). Nothing was changed.";
                     return 1;
                 }
-            }
-            else
-            {
-                NvCurve.ResetToStock();
+
+                // Mirror LabForm.Manual.cs: marker first, then stock, memory, core (memory write wipes core offsets).
+                string problem = NvCurve.ResetToStock() ? null : NvCurve.LastError;
+                if (problem == null && memOk && !NvCurve.SetMemOffset(targetMem)) problem = "memory clock: " + NvCurve.LastError;
+                if (problem == null && coreMhz != 0) CurveApply.Write(want, null, out problem);
+
+                if (problem != null)
+                {
+                    bool stock = NvCurve.ResetToStock() & (!memOk || NvCurve.SetMemOffset(0));
+                    prev.Pending = false;
+                    CurveStore.Save(prev);
+                    LabMark.Note();
+                    res["ok"] = false;
+                    res["error"] = problem + (stock ? " (GPU reset to stock)" : " (GPU could not be reset to stock: restart the PC)");
+                    return 1;
+                }
+
+                if (HasFlag(args, "--auto"))
+                {
+                    string terr;
+                    bool tok = StartupTask.Install(out terr);
+                    want.Auto = tok;
+                    res["reapply_task_ok"] = tok;
+                    if (!tok) res["reapply_task_error"] = terr;
+                }
+                else if (HasFlag(args, "--no-auto"))
+                {
+                    StartupTask.Remove();
+                    want.Auto = false;
+                    res["reapply_task_ok"] = true;
+                }
+
+                want.Pending = true;
+                want.Note = "";
+                CurveStore.Save(want);
                 LabMark.Note();
-            }
+                StartDetachedGuard();
 
-            if (HasFlag(args, "--auto"))
+                res["ok"] = true;
+                res["core_offset_mhz"] = coreMhz;
+                res["mem_offset_mhz"] = targetMem;
+                res["auto_reapply"] = want.Auto;
+                res["guard_seconds"] = CurveStore.GuardSeconds;
+                return 0;
+            }
+            finally
             {
-                string terr;
-                bool tok = StartupTask.Install(out terr);
-                c.Auto = tok;
-                res["reapply_task_ok"] = tok;
-                if (!tok) res["reapply_task_error"] = terr;
+                if (holding) GuardSignal.Release();
             }
-            else if (HasFlag(args, "--no-auto"))
-            {
-                StartupTask.Remove();
-                c.Auto = false;
-                res["reapply_task_ok"] = true;
-            }
-
-            c.Pending = false;
-            c.Note = "";
-            CurveStore.Save(c);
-
-            res["ok"] = true;
-            res["core_offset_mhz"] = coreMhz;
-            res["mem_offset_mhz"] = c.MemMhz;
-            res["auto_reapply"] = c.Auto;
-            return 0;
         }
 
         private static int CmdApplyMemory(string[] args, Dictionary<string, object> res)
@@ -436,29 +641,88 @@ namespace GpuLab
             }
             if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
 
-            if (!NvCurve.SetMemOffset(memMhz))
+            int before = 0, mmin = 0, mmax = 0, mbase = 0;
+            if (!NvCurve.MemOffset(out before, out mmin, out mmax, out mbase))
             {
                 res["ok"] = false;
-                res["error"] = "Memory offset failed: " + NvCurve.LastError;
+                res["error"] = "Memory offset is not adjustable on this GPU.";
                 return 1;
+            }
+            int allowedMemMin = Math.Max(ManualMemMinMhz, mmin);
+            int allowedMemMax = Math.Min(ManualMemMaxMhz, mmax);
+            if (memMhz < allowedMemMin || memMhz > allowedMemMax)
+            {
+                res["ok"] = false;
+                res["error"] = string.Format("Memory offset {0} MHz is outside allowed range ({1} .. +{2} MHz).", memMhz, allowedMemMin, allowedMemMax);
+                return 2;
             }
 
             SavedCurve c = CurveStore.Load();
-            c.MemMhz = memMhz;
-            bool coreOk = true;
-            if (c.HasCore)
-            {
-                string problem;
-                coreOk = CurveApply.Write(c, null, out problem);
-                res["core_reapply_ok"] = coreOk;
-                if (!coreOk) res["core_reapply_error"] = problem;
-            }
-            CurveStore.Save(c);
-            LabMark.Note();
+            int prevMem = c.MemMhz;
+            bool prevManual = c.Manual;
 
-            res["ok"] = coreOk;
-            res["mem_offset_mhz"] = memMhz;
-            return coreOk ? 0 : 1;
+            bool holding = false;
+            try
+            {
+                GuardSignal.Hold();
+                holding = true;
+                c.MemMhz = memMhz;
+                if (c.Core == 0) c.Manual = false;
+                c.Pending = true;
+                if (!CurveStore.Save(c))
+                {
+                    res["ok"] = false;
+                    res["error"] = "Could not write gpu-curve.txt (the crash guard needs it). Nothing was changed.";
+                    return 1;
+                }
+
+                if (!NvCurve.SetMemOffset(memMhz))
+                {
+                    string err = NvCurve.LastError;
+                    int now = 0, mn = 0, mx = 0, bs = 0;
+                    bool read = NvCurve.MemOffset(out now, out mn, out mx, out bs);
+                    bool same = read && now == before;
+                    if (read && !same)
+                    {
+                        // Mirror LabForm.Memory.cs: failed call still changed hardware clock -> keep guard up!
+                        if (now != memMhz) { c.MemMhz = prevMem; c.Manual = prevManual; }
+                        CurveStore.Save(c);
+                        LabMark.Note();
+                        StartDetachedGuard();
+                        res["ok"] = false;
+                        res["error"] = string.Format("The memory clock changed to {0:+0;-0;0} MHz, but the driver reported: {1}", now, err);
+                        return 1;
+                    }
+                    c.MemMhz = prevMem;
+                    c.Manual = prevManual;
+                    c.Pending = false;
+                    CurveStore.Save(c);
+                    LabMark.Note();
+                    res["ok"] = false;
+                    res["error"] = "Memory offset failed: " + err;
+                    return 1;
+                }
+
+                bool coreOk = true;
+                if (c.HasCore)
+                {
+                    string problem;
+                    coreOk = CurveApply.Write(c, null, out problem);
+                    res["core_reapply_ok"] = coreOk;
+                    if (!coreOk) res["core_reapply_error"] = problem;
+                }
+                LabMark.Note();
+                StartDetachedGuard();
+
+                res["ok"] = coreOk;
+                res["mem_offset_mhz"] = memMhz;
+                res["guard_seconds"] = CurveStore.GuardSeconds;
+                return coreOk ? 0 : 1;
+            }
+            finally
+            {
+                if (holding) GuardSignal.Release();
+            }
         }
 
         private static int CmdResetStock(string[] args, Dictionary<string, object> res)
@@ -611,6 +875,12 @@ namespace GpuLab
 
         private static int CmdImport(string[] args, Dictionary<string, object> res)
         {
+            if (ScanLock.HeldElsewhere())
+            {
+                res["ok"] = false;
+                res["error"] = "Finish or stop the profile, scan or load test first.";
+                return 3;
+            }
             string path = ArgVal(args, "--path");
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) { res["ok"] = false; res["error"] = "Required existing file: --path <file.gpulab>"; return 2; }
             string text = LabBackup.Read(path);
@@ -623,96 +893,313 @@ namespace GpuLab
             return 0;
         }
 
-        private static int CmdProfile(string[] args, Dictionary<string, object> res)
+        private static int CmdResetJournal(string[] args, Dictionary<string, object> res)
         {
-            if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
-            bool dry = HasFlag(args, "--dryrun");
-            using (var nv = new Nvml())
+            string kind = (ArgVal(args, "--kind") ?? "").ToLowerInvariant();
+            string filename;
+            if (kind == "scan") filename = "scan-journal.txt";
+            else if (kind == "memory") filename = "mem-journal.txt";
+            else
             {
-                if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
-                LabPaths.BindGpu(nv.Identity);
-                if (!dry) NvCurve.ResetToStock();
+                res["ok"] = false;
+                res["error"] = "Required: --kind <scan|memory>";
+                return 2;
+            }
 
-                List<Phase> phases = Profile.Plan();
-                GlLoad gl = null;
-                bool aborted = false;
-                string abortReason = null;
-                bool savedStockUnderLoad = false;
+            using (var gate = new Mutex(false, ScanLock.Name))
+            {
+                bool owned;
+                try { owned = gate.WaitOne(ScanLock.Wait); } catch (AbandonedMutexException) { owned = true; }
+                if (!owned)
+                {
+                    res["ok"] = false;
+                    res["error"] = "Finish or stop the profile, scan or load test first.";
+                    return 3;
+                }
                 try
                 {
-                    KeepAwake.On();
-                    gl = new GlLoad("GPU Profile · MCP headless", true);
-                    foreach (Phase p in phases)
+                    string path = Path.Combine(LabPaths.Dir, filename);
+                    if (!File.Exists(path))
                     {
-                        gl.Intensity = p.Intensity;
-                        DateTime start = Mono.Now;
-                        DateTime end = start.AddSeconds(dry ? 2 : p.Seconds);
-                        while (Mono.Now < end)
+                        res["ok"] = true;
+                        res["file"] = filename;
+                        res["message"] = "Journal did not exist; nothing to reset.";
+                        return 0;
+                    }
+                    string stem = Path.GetFileNameWithoutExtension(filename);
+                    string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+                    string backup = Path.Combine(LabPaths.Dir, stem + ".backup-" + stamp + ".txt");
+                    File.Copy(path, backup, true);
+                    File.Delete(path);
+                    res["ok"] = true;
+                    res["file"] = filename;
+                    res["backup"] = backup;
+                    return 0;
+                }
+                finally
+                {
+                    try { gate.ReleaseMutex(); } catch { }
+                }
+            }
+        }
+
+        private static int CmdProfile(string[] args, Dictionary<string, object> res)
+        {
+            bool dry = HasFlag(args, "--dryrun");
+            if (!dry && IsOnBattery())
+            {
+                res["ok"] = false;
+                res["error"] = "The PC is on battery: the GPU is held far below its normal speed, so the profile would be wrong. Plug it in first.";
+                return 3;
+            }
+
+            using (var gate = new Mutex(false, ScanLock.Name))
+            {
+                bool owned;
+                try { owned = gate.WaitOne(ScanLock.Wait); } catch (AbandonedMutexException) { owned = true; }
+                if (!owned)
+                {
+                    res["ok"] = false;
+                    res["error"] = "Another scan, profile or load test is currently running.";
+                    return 3;
+                }
+
+                int prevMem = 0;
+                bool restoreMem = false;
+                try
+                {
+                    using (var nv = new Nvml())
+                    {
+                        if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
+                        LabPaths.BindGpu(nv.Identity);
+                        int pauseAtC = nv.PauseAtC();
+
+                        if (!dry)
                         {
-                            if (gl.Closed || gl.Crashed || gl.Error != null)
+                            int mo, mmin, mmax, mbase;
+                            if (NvCurve.MemOffset(out mo, out mmin, out mmax, out mbase) && mo != 0)
                             {
-                                aborted = true;
-                                abortReason = gl.Error ?? (gl.Crashed ? "3D load crashed" : "3D load window closed");
-                                break;
-                            }
-                            Sample s = nv.Read();
-                            s.VoltageMv = NvCurve.VoltageMv();
-                            s.Time = DateTime.Now;
-                            p.Samples.Add(s);
-                            // Save stock curve only while GPU is actually under full load (not idle).
-                            if (!dry && !savedStockUnderLoad && p.Name == Profile.Full && (Mono.Now - start).TotalSeconds >= 20 && s.LoadPct >= 80)
-                            {
-                                List<CurvePoint> loadedCurve = NvCurve.Read();
-                                if (loadedCurve != null && loadedCurve.Count > 0 && StockRef.Save(loadedCurve))
+                                prevMem = mo;
+                                if (!NvCurve.SetMemOffset(0))
                                 {
-                                    savedStockUnderLoad = true;
+                                    res["ok"] = false;
+                                    res["error"] = "Could not reset memory offset before profiling: " + NvCurve.LastError;
+                                    return 1;
+                                }
+                                restoreMem = true;
+                            }
+                            if (!NvCurve.ResetToStock())
+                            {
+                                res["ok"] = false;
+                                res["error"] = "Could not reset curve to stock before profiling: " + NvCurve.LastError;
+                                return 1;
+                            }
+                        }
+
+                        List<Phase> phases = Profile.Plan();
+                        List<CurvePoint> loadedCurve = null;
+                        GlLoad gl = null;
+                        CudaLoad cuda = null;
+                        bool aborted = false;
+                        string abortReason = null;
+                        string heavySkipped = null;
+                        try
+                        {
+                            KeepAwake.On();
+                            for (int i = 0; i < phases.Count; i++)
+                            {
+                                Phase p = phases[i];
+                                if (p.Intensity <= 0)
+                                {
+                                    if (gl != null) { gl.Close(); gl = null; }
+                                }
+                                else if (p.Name == Profile.Heavy)
+                                {
+                                    if (gl != null) { gl.Close(); gl = null; }
+                                    string heavyErr = null;
+                                    try
+                                    {
+                                        cuda = new CudaLoad();
+                                        if (!cuda.Open() || !cuda.Prepare()) heavyErr = cuda.Error ?? cuda.LastCudaError ?? "the CUDA load would not start";
+                                        else
+                                        {
+                                            gl = new GlLoad("GPU load · MCP profile", true);
+                                            if (gl.Error != null || gl.Closed) heavyErr = gl.Error ?? "the 3D load would not start";
+                                            else if (!gl.OnNvidia) heavyErr = "the 3D load ran on \"" + gl.Renderer + "\", not the NVIDIA GPU";
+                                        }
+                                    }
+                                    catch (Exception ex) { heavyErr = ex.Message; }
+
+                                    if (heavyErr != null)
+                                    {
+                                        if (gl != null) { gl.Close(); gl = null; }
+                                        if (cuda != null) { cuda.Dispose(); cuda = null; }
+                                        heavySkipped = heavyErr;
+                                        phases.RemoveAt(i);
+                                        i--;
+                                        continue;
+                                    }
+                                    var share = new LoadFill();
+                                    cuda.Duty = share.CheckDuty;
+                                    gl.Intensity = share.Film;
+                                    cuda.Start();
+                                }
+                                else
+                                {
+                                    if (gl == null || gl.Closed)
+                                    {
+                                        gl = new GlLoad("GPU load · MCP profile");
+                                        if (gl.Error != null)
+                                        {
+                                            aborted = true;
+                                            abortReason = "3D load failed: " + gl.Error;
+                                            break;
+                                        }
+                                        if (!gl.OnNvidia)
+                                        {
+                                            aborted = true;
+                                            abortReason = "Stopped: the load ran on \"" + gl.Renderer + "\", not the NVIDIA GPU.";
+                                            break;
+                                        }
+                                    }
+                                    gl.Intensity = p.Intensity;
+                                }
+
+                                DateTime start = Mono.Now;
+                                DateTime end = start.AddSeconds(dry ? 2 : p.Seconds);
+                                while (Mono.Now < end)
+                                {
+                                    if (gl != null && (gl.Closed || gl.Crashed || gl.Error != null))
+                                    {
+                                        if (p.Name == Profile.Heavy)
+                                        {
+                                            heavySkipped = gl.Error ?? (gl.Crashed ? "3D load crashed" : "3D load window closed");
+                                            break;
+                                        }
+                                        aborted = true;
+                                        abortReason = gl.Error ?? (gl.Crashed ? "3D load crashed" : "3D load window closed");
+                                        break;
+                                    }
+                                    if (p.Name == Profile.Heavy && cuda != null && cuda.LastCudaError != null)
+                                    {
+                                        heavySkipped = cuda.LastCudaError;
+                                        break;
+                                    }
+
+                                    Sample s = nv.Read();
+                                    s.VoltageMv = NvCurve.VoltageMv();
+                                    s.Time = DateTime.Now;
+                                    s.Phase = p.Name;
+                                    p.Samples.Add(s);
+
+                                    if (!dry && p.Intensity > 0 && s.TempC >= pauseAtC)
+                                    {
+                                        if (p.Name == Profile.Heavy)
+                                        {
+                                            if ((Mono.Now - start).TotalSeconds >= p.SettleSeconds + 15) break;
+                                            heavySkipped = "the GPU got too hot (" + s.TempC + " °C)";
+                                            break;
+                                        }
+                                        aborted = true;
+                                        abortReason = "Stopped: the GPU got too hot (" + s.TempC + " °C, pause limit " + pauseAtC + " °C).";
+                                        break;
+                                    }
+                                    Thread.Sleep(500);
+                                }
+
+                                if (aborted) break;
+                                if (p.Name == Profile.Heavy && heavySkipped != null)
+                                {
+                                    if (gl != null) { gl.Close(); gl = null; }
+                                    if (cuda != null) { cuda.Dispose(); cuda = null; }
+                                    phases.RemoveAt(i);
+                                    i--;
+                                    continue;
+                                }
+                                if (p.Samples.Count > 0) Profile.Summarize(p);
+                                // Capture stock curve at the end of the Full phase while still under full load.
+                                if (!dry && p.Name == Profile.Full && p.Samples.Count > 0 && gl != null && !gl.Closed)
+                                {
+                                    loadedCurve = NvCurve.Read();
+                                }
+                                if (p.Name == Profile.Heavy && cuda != null)
+                                {
+                                    cuda.Dispose();
+                                    cuda = null;
                                 }
                             }
-                            Thread.Sleep(500);
                         }
-                        if (aborted) break;
-                        if (p.Samples.Count > 0) Profile.Summarize(p);
+                        finally
+                        {
+                            if (cuda != null) { cuda.Dispose(); cuda = null; }
+                            if (gl != null) { gl.Close(); gl = null; }
+                            KeepAwake.Off();
+                        }
+
+                        if (aborted)
+                        {
+                            res["ok"] = false;
+                            res["error"] = abortReason;
+                            return 1;
+                        }
+
+                        Phase full = phases.FirstOrDefault(x => x.Name == Profile.Full);
+                        int typMv = full != null ? full.MedMv : 0;
+                        int typMhz = full != null ? full.MedMhz : 0;
+                        if (!dry && (typMv <= 0 || typMhz <= 0))
+                        {
+                            res["ok"] = false;
+                            res["error"] = "Profile failed to measure valid full-load voltage/clock; profile.txt was not overwritten.";
+                            return 1;
+                        }
+
+                        if (!dry && loadedCurve != null && loadedCurve.Count > 0) StockRef.Save(loadedCurve);
+
+                        var sb = new StringBuilder();
+                        sb.AppendLine("typical " + typMv + " " + typMhz + " " + DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
+                        foreach (Phase p in phases)
+                        {
+                            sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "phase {0} {1} {2} {3:F1} {4} {5} {6} {7}",
+                                p.Name, p.MedMhz, p.MedMv, p.MedW, p.MedTempC, p.MaxTempC, (p.MainLimit ?? "none").Replace(' ', '_'), p.MedLoadPct));
+                        }
+                        string pf = Path.Combine(LabPaths.Dir, dry ? "profile-dry.txt" : "profile.txt");
+                        if (!dry && File.Exists(pf)) File.Copy(pf, Path.Combine(LabPaths.Dir, "profile.prev.txt"), true);
+                        LabPaths.WriteAtomic(pf, sb.ToString());
+
+                        res["ok"] = true;
+                        res["dry_run"] = dry;
+                        res["profile_file"] = pf;
+                        res["typical_mv"] = typMv;
+                        res["typical_mhz"] = typMhz;
+                        if (!string.IsNullOrEmpty(heavySkipped)) res["heavy_skipped"] = heavySkipped;
+                        return 0;
                     }
                 }
                 finally
                 {
-                    if (gl != null) gl.Close();
-                    KeepAwake.Off();
+                    if (restoreMem && prevMem != 0)
+                    {
+                        bool holding = false;
+                        try
+                        {
+                            GuardSignal.Hold();
+                            holding = true;
+                            SavedCurve c = CurveStore.Load();
+                            c.Pending = true;
+                            string memErr = !CurveStore.Save(c)
+                                ? "gpu-curve.txt could not be written (the crash guard needs it)"
+                                : (NvCurve.SetMemOffset(prevMem) ? null : NvCurve.LastError);
+                            LabMark.Note();
+                            if (memErr != null) res["memory_restore_error"] = memErr;
+                            StartDetachedGuard();
+                        }
+                        finally
+                        {
+                            if (holding) GuardSignal.Release();
+                        }
+                    }
+                    try { gate.ReleaseMutex(); } catch { }
                 }
-
-                if (aborted)
-                {
-                    res["ok"] = false;
-                    res["error"] = "Profile aborted: " + abortReason;
-                    return 1;
-                }
-
-                Phase full = phases.FirstOrDefault(x => x.Name == Profile.Full);
-                int typMv = full != null ? full.MedMv : 0;
-                int typMhz = full != null ? full.MedMhz : 0;
-                if (!dry && (typMv <= 0 || typMhz <= 0))
-                {
-                    res["ok"] = false;
-                    res["error"] = "Profile failed to measure valid full-load voltage/clock; profile.txt was not overwritten.";
-                    return 1;
-                }
-                var sb = new StringBuilder();
-                sb.AppendLine("typical " + typMv + " " + typMhz + " " + DateTime.Now.ToString("s", CultureInfo.InvariantCulture));
-                foreach (Phase p in phases)
-                {
-                    sb.AppendLine(string.Format(CultureInfo.InvariantCulture, "phase {0} {1} {2} {3:F1} {4} {5} {6} {7}",
-                        p.Name, p.MedMhz, p.MedMv, p.MedW, p.MedTempC, p.MaxTempC, (p.MainLimit ?? "none").Replace(' ', '_'), p.MedLoadPct));
-                }
-                string pf = Path.Combine(LabPaths.Dir, dry ? "profile-dry.txt" : "profile.txt");
-                if (!dry && File.Exists(pf)) File.Copy(pf, Path.Combine(LabPaths.Dir, "profile.prev.txt"), true);
-                LabPaths.WriteAtomic(pf, sb.ToString());
-
-                res["ok"] = true;
-                res["dry_run"] = dry;
-                res["profile_file"] = pf;
-                res["typical_mv"] = typMv;
-                res["typical_mhz"] = typMhz;
-                return 0;
             }
         }
 
@@ -720,6 +1207,12 @@ namespace GpuLab
         {
             if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
             bool dry = HasFlag(args, "--dryrun");
+            if (!dry && IsOnBattery())
+            {
+                res["ok"] = false;
+                res["error"] = "The PC is on battery: plug it in before scanning.";
+                return 3;
+            }
             string statusFile = ArgVal(args, "--status-file");
             var log = new List<string>();
             Action<string> note = s =>
@@ -797,7 +1290,13 @@ namespace GpuLab
                         break;
                     }
                 }
-                engine.Join(30000);
+                if (engine.Running && !stopRequested)
+                {
+                    stopRequested = true;
+                    note("Scan time limit reached; stopping cleanly and resetting curve to stock…");
+                    engine.Stop();
+                }
+                engine.Join(60000);
             }
 
             res["ok"] = true;
@@ -812,6 +1311,12 @@ namespace GpuLab
         {
             if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
             bool dry = HasFlag(args, "--dryrun");
+            if (!dry && IsOnBattery())
+            {
+                res["ok"] = false;
+                res["error"] = "The PC is on battery: plug it in before scanning.";
+                return 3;
+            }
             string statusFile = ArgVal(args, "--status-file");
             var log = new List<string>();
             Action<string> note = s =>
@@ -861,7 +1366,13 @@ namespace GpuLab
                         break;
                     }
                 }
-                scan.Join(30000);
+                if (scan.Running && !stopRequested)
+                {
+                    stopRequested = true;
+                    note("Memory scan time limit reached; stopping cleanly and resetting memory offset…");
+                    scan.Stop();
+                }
+                scan.Join(60000);
             }
 
             res["ok"] = string.IsNullOrEmpty(scan.ResetProblem);
@@ -913,7 +1424,12 @@ namespace GpuLab
 
         private static int CmdLoadTest(string[] args, Dictionary<string, object> res)
         {
-            if (ScanLock.HeldElsewhere()) { res["ok"] = false; res["error"] = "A scan is currently running."; return 3; }
+            if (IsOnBattery())
+            {
+                res["ok"] = false;
+                res["error"] = "The PC is on battery: the GPU is held far below its normal speed. Plug it in first.";
+                return 3;
+            }
             string kindStr = (ArgVal(args, "--kind") ?? "benchmark").ToLowerInvariant();
             GameKind kind = GameKind.Benchmark;
             if (kindStr == "stress") kind = GameKind.Stress;
@@ -922,47 +1438,78 @@ namespace GpuLab
             if (!TryArgInt(args, "--seconds", out seconds) || seconds < 0) seconds = 60;
             bool windowed = HasFlag(args, "--windowed");
 
-            using (var nv = new Nvml())
+            using (var gate = new Mutex(false, ScanLock.Name))
             {
-                if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
-                var run = new GameRun
+                bool owned;
+                try { owned = gate.WaitOne(ScanLock.Wait); } catch (AbandonedMutexException) { owned = true; }
+                if (!owned)
                 {
-                    Kind = kind,
-                    Full = !windowed,
-                    HoldSeconds = 0,
-                    StressSeconds = kind == GameKind.Stress ? seconds : 0
-                };
-                if (kind == GameKind.Compare)
-                {
-                    SavedCurve c = CurveStore.Load();
-                    if (!c.HasCore && c.MemMhz == 0)
-                    {
-                        res["ok"] = false;
-                        res["error"] = "No curve or memory offset is saved to compare against stock.";
-                        return 1;
-                    }
-                    List<CurvePoint> stock = StockRef.Read();
-                    List<ScanPoint> plan = stock != null ? CurveApply.LoadPlan(stock) : new List<ScanPoint>();
-                    var sw = new CurveSwitch(c, plan);
-                    run.Switch = sw.To;
-                    run.StartsWithMode = true;
+                    res["ok"] = false;
+                    res["error"] = "Another scan or load test is currently running.";
+                    return 3;
                 }
-                run.Run(nv);
 
-                res["ok"] = run.Finished && run.BadChecks == 0 && !run.Dropped;
-                res["kind"] = kindStr;
-                res["finished"] = run.Finished;
-                res["stopped"] = run.Stopped;
-                res["score"] = run.Score;
-                res["ran_seconds"] = Math.Round(run.RanSeconds, 1);
-                res["checks"] = run.Checks;
-                res["wrong_pixels"] = run.WrongPixels;
-                res["bad_checks"] = run.BadChecks;
-                res["dropped"] = run.Dropped;
-                res["restore_problem"] = run.RestoreProblem ?? "";
-                res["mode"] = SerializeSide(run.Mode);
-                if (kind == GameKind.Compare) res["stock"] = SerializeSide(run.Stock);
-                return (bool)res["ok"] ? 0 : 1;
+                CurveSwitch sw = null;
+                try
+                {
+                    using (var nv = new Nvml())
+                    {
+                        if (!nv.Ok || nv.Count > 1) { res["ok"] = false; res["error"] = "Single NVIDIA GPU required."; return 1; }
+                        var run = new GameRun
+                        {
+                            Kind = kind,
+                            Full = !windowed,
+                            HoldSeconds = 0,
+                            StressSeconds = kind == GameKind.Stress ? seconds : 0,
+                            IsSet = delegate { LabMark m = LabMark.Live(); return m == null || !m.Stock; }
+                        };
+                        if (kind == GameKind.Compare)
+                        {
+                            SavedCurve c = CurveStore.Load();
+                            if (!c.HasCore && c.MemMhz == 0)
+                            {
+                                res["ok"] = false;
+                                res["error"] = "No curve or memory offset is saved to compare against stock.";
+                                return 1;
+                            }
+                            List<CurvePoint> stock = StockRef.Read();
+                            List<ScanPoint> plan = stock != null ? CurveApply.LoadPlan(stock) : new List<ScanPoint>();
+                            sw = new CurveSwitch(c, plan);
+                            run.Switch = sw.To;
+                            run.StartsWithMode = true;
+                        }
+                        try
+                        {
+                            run.Run(nv);
+                        }
+                        finally
+                        {
+                            if (sw != null) sw.Finish();
+                        }
+
+                        if (sw != null && !run.Dropped) LabMark.Note();
+
+                        res["ok"] = run.Finished && run.BadChecks == 0 && !run.Dropped;
+                        res["kind"] = kindStr;
+                        res["finished"] = run.Finished;
+                        res["stopped"] = run.Stopped;
+                        res["score"] = run.Score;
+                        res["ran_seconds"] = Math.Round(run.RanSeconds, 1);
+                        res["checks"] = run.Checks;
+                        res["wrong_pixels"] = run.WrongPixels;
+                        res["bad_checks"] = run.BadChecks;
+                        res["dropped"] = run.Dropped;
+                        res["restore_problem"] = run.RestoreProblem ?? "";
+                        res["mode"] = SerializeSide(run.Mode);
+                        if (kind == GameKind.Compare) res["stock"] = SerializeSide(run.Stock);
+                        return (bool)res["ok"] ? 0 : 1;
+                    }
+                }
+                finally
+                {
+                    if (sw != null) sw.Finish();
+                    try { gate.ReleaseMutex(); } catch { }
+                }
             }
         }
 

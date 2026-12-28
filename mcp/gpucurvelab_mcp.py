@@ -1032,7 +1032,7 @@ def run_cli(
     exe_path: Optional[Path],
     cli_cmd: str,
     cli_args: Optional[List[str]] = None,
-    timeout: int = 120,
+    timeout: Optional[int] = 120,
     background: bool = False,
 ) -> Dict[str, Any]:
     if platform.system() != "Windows":
@@ -1073,21 +1073,47 @@ def run_cli(
                 "pid": proc.pid,
                 "result_file": str(tmp_path),
             }
-        proc = subprocess.run(full_args, capture_output=True, text=True, timeout=timeout)
+        if cli_cmd in ("scan", "mem-scan") and timeout is not None:
+            proc_p = subprocess.Popen(full_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                _stdout, stderr = proc_p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                # Signal clean stop instead of killing mid-step with a test clock on the GPU.
+                run_cli(exe_path, "stop-scan", timeout=15)
+                try:
+                    _stdout, stderr = proc_p.communicate(timeout=45)
+                except subprocess.TimeoutExpired:
+                    proc_p.terminate()
+                    return {"ok": False, "command": cli_cmd, "error": f"Command timed out after {timeout}s and did not stop cleanly within 45s."}
+                raw = _read_text(tmp_path)
+                if raw:
+                    try:
+                        parsed = json.loads(raw)
+                        parsed["returncode"] = proc_p.returncode
+                        parsed["timed_out"] = True
+                        return parsed
+                    except json.JSONDecodeError:
+                        pass
+                return {"ok": False, "command": cli_cmd, "timed_out": True, "error": f"Scan timed out after {timeout}s and was asked to stop cleanly."}
+            rc = proc_p.returncode
+        else:
+            proc = subprocess.run(full_args, capture_output=True, text=True, timeout=timeout)
+            rc = proc.returncode
+            stderr = proc.stderr
         raw = _read_text(tmp_path)
         if raw:
             try:
                 parsed = json.loads(raw)
-                parsed["returncode"] = proc.returncode
+                parsed["returncode"] = rc
                 return parsed
             except json.JSONDecodeError:
                 pass
         return {
-            "ok": proc.returncode == 0,
+            "ok": rc == 0,
             "command": cli_cmd,
-            "returncode": proc.returncode,
+            "returncode": rc,
             "raw_output": raw or "",
-            "stderr": proc.stderr[-2000:],
+            "stderr": (stderr or "")[-2000:],
         }
     except subprocess.TimeoutExpired:
         return {"ok": False, "command": cli_cmd, "error": f"Command timed out after {timeout}s."}
@@ -1318,7 +1344,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "apply_curve",
-        "description": "Apply a flat undervolt/OC curve on Windows. Checks scan proofs unless force=true. Supports point-editor lowered overrides.",
+        "description": "Apply a flat undervolt/OC curve on Windows. Checks scan proofs unless force=true and confirm_untested=true. Supports point-editor lowered overrides.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1327,7 +1353,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "margin_mhz": {"type": "integer", "description": "Safety margin (default from settings.txt)."},
                 "lowered": {"type": "object", "description": "Optional point-editor overrides {mv: max_mhz}."},
                 "auto_reapply": {"type": "boolean", "description": "Optionally set auto_reapply in gpu-curve.txt."},
-                "force": {"type": "boolean", "default": False, "description": "Allow applying even if not proven by scan."},
+                "force": {"type": "boolean", "default": False, "description": "Allow applying even if not proven by scan (also requires confirm_untested=true)."},
+                "confirm_untested": {"type": "boolean", "default": False, "description": "Explicit user confirmation required when force=true."},
             },
             "required": ["mv", "mhz"],
             "additionalProperties": False,
@@ -1367,13 +1394,15 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "apply_manual_oc",
-        "description": "Apply a manual core offset (and optional memory offset) on Windows (untested, like Afterburner sliders).",
+        "description": "Apply a manual core offset (-500..+500 MHz) and optional memory offset (-1000..+3000 MHz) on Windows. Untested: requires confirm_untested=true (and confirm_above_300mhz=true if core_offset_mhz > 300).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "core_offset_mhz": {"type": "integer"},
                 "mem_offset_mhz": {"type": "integer"},
                 "auto_reapply": {"type": "boolean"},
+                "confirm_untested": {"type": "boolean", "default": False, "description": "Explicit user confirmation that manual overclocks are untested and can crash the GPU."},
+                "confirm_above_300mhz": {"type": "boolean", "default": False, "description": "Extra explicit confirmation required when core_offset_mhz > 300 MHz."},
             },
             "required": ["core_offset_mhz"],
             "additionalProperties": False,
@@ -1381,7 +1410,7 @@ TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "set_memory_offset",
-        "description": "Set the GPU memory clock offset (MHz) on Windows.",
+        "description": "Set the GPU memory clock offset (-1000..+3000 MHz) on Windows.",
         "inputSchema": {
             "type": "object",
             "properties": {"mem_offset_mhz": {"type": "integer"}},
@@ -1675,9 +1704,17 @@ class GpuCurveLabMCPServer:
         if name == "update_overlay_settings":
             return update_overlay_settings(self.data_dir, args.get("settings") or {})
         if name == "reset_scan_journal":
-            return reset_journal_file(self.data_dir, "scan-journal.txt", bool(args.get("confirm", False)))
+            if not args.get("confirm", False):
+                return {"ok": False, "error": "Refusing to reset journal without confirm=true."}
+            if platform.system() == "Windows" and self.exe_path is not None and self.exe_path.is_file():
+                return run_cli(self.exe_path, "reset-journal", ["--kind", "scan"])
+            return reset_journal_file(self.data_dir, "scan-journal.txt", True)
         if name == "reset_memory_journal":
-            return reset_journal_file(self.data_dir, "mem-journal.txt", bool(args.get("confirm", False)))
+            if not args.get("confirm", False):
+                return {"ok": False, "error": "Refusing to reset journal without confirm=true."}
+            if platform.system() == "Windows" and self.exe_path is not None and self.exe_path.is_file():
+                return run_cli(self.exe_path, "reset-journal", ["--kind", "memory"])
+            return reset_journal_file(self.data_dir, "mem-journal.txt", True)
 
         # Windows hardware control (--cli)
         if name == "get_live_telemetry":
@@ -1702,7 +1739,16 @@ class GpuCurveLabMCPServer:
             elif args.get("auto_reapply") is False:
                 cli_args.append("--no-auto")
             if args.get("force"):
-                cli_args.append("--force")
+                if not args.get("confirm_untested"):
+                    return {
+                        "ok": False,
+                        "command": "apply-curve",
+                        "error": (
+                            "force=true applies an untested clock that can crash the GPU or freeze the PC. "
+                            "Ask the user to confirm and pass confirm_untested=true."
+                        ),
+                    }
+                cli_args += ["--force", "--confirm"]
             return run_cli(self.exe_path, "apply-curve", cli_args)
         if name == "apply_pick":
             pick_name = str(args.get("pick", ""))
@@ -1754,16 +1800,46 @@ class GpuCurveLabMCPServer:
                 "lowered": {},
             })
         if name == "apply_manual_oc":
-            cli_args = ["--core-mhz", str(_try_int(args.get("core_offset_mhz")))]
-            if args.get("mem_offset_mhz") is not None:
-                cli_args += ["--mem-mhz", str(_try_int(args["mem_offset_mhz"]))]
+            core_mhz = _try_int(args.get("core_offset_mhz"))
+            if core_mhz < -500 or core_mhz > 500:
+                return {"ok": False, "command": "apply-manual", "error": f"core_offset_mhz ({core_mhz}) must be within -500 .. +500 MHz."}
+            has_mem = args.get("mem_offset_mhz") is not None
+            mem_mhz = _try_int(args.get("mem_offset_mhz")) if has_mem else 0
+            if has_mem and (mem_mhz < -1000 or mem_mhz > 3000):
+                return {"ok": False, "command": "apply-manual", "error": f"mem_offset_mhz ({mem_mhz}) must be within -1000 .. +3000 MHz."}
+            if not args.get("confirm_untested"):
+                return {
+                    "ok": False,
+                    "command": "apply-manual",
+                    "error": (
+                        "Manual overclocks are untested by the scan and can crash the GPU or freeze the PC. "
+                        "Ask the user to confirm and pass confirm_untested=true."
+                    ),
+                }
+            if core_mhz > 300 and not args.get("confirm_above_300mhz"):
+                return {
+                    "ok": False,
+                    "command": "apply-manual",
+                    "error": (
+                        f"Setting the core to +{core_mhz} MHz exceeds +300 MHz. Most GPUs crash far below that: "
+                        "the screen goes black or the PC freezes. Save your work first and pass confirm_above_300mhz=true."
+                    ),
+                }
+            cli_args = ["--core-mhz", str(core_mhz), "--confirm"]
+            if core_mhz > 300:
+                cli_args.append("--confirm-high-oc")
+            if has_mem:
+                cli_args += ["--mem-mhz", str(mem_mhz)]
             if args.get("auto_reapply") is True:
                 cli_args.append("--auto")
             elif args.get("auto_reapply") is False:
                 cli_args.append("--no-auto")
             return run_cli(self.exe_path, "apply-manual", cli_args)
         if name == "set_memory_offset":
-            return run_cli(self.exe_path, "apply-memory", ["--mem-mhz", str(_try_int(args.get("mem_offset_mhz")))])
+            mem_mhz = _try_int(args.get("mem_offset_mhz"))
+            if mem_mhz < -1000 or mem_mhz > 3000:
+                return {"ok": False, "command": "apply-memory", "error": f"mem_offset_mhz ({mem_mhz}) must be within -1000 .. +3000 MHz."}
+            return run_cli(self.exe_path, "apply-memory", ["--mem-mhz", str(mem_mhz)])
         if name == "set_power_limit":
             cli_args = []
             if args.get("default"):
@@ -1796,7 +1872,7 @@ class GpuCurveLabMCPServer:
             if args.get("dry_run"):
                 cli_args.append("--dryrun")
             bg = bool(args.get("background", True))
-            res = run_cli(self.exe_path, "scan", cli_args, timeout=3600, background=bg)
+            res = run_cli(self.exe_path, "scan", cli_args, timeout=None, background=bg)
             if res.get("ok"):
                 res["status_file"] = str(status_file)
             return res
@@ -1806,7 +1882,7 @@ class GpuCurveLabMCPServer:
             if args.get("dry_run"):
                 cli_args.append("--dryrun")
             bg = bool(args.get("background", True))
-            res = run_cli(self.exe_path, "mem-scan", cli_args, timeout=3600, background=bg)
+            res = run_cli(self.exe_path, "mem-scan", cli_args, timeout=None, background=bg)
             if res.get("ok"):
                 res["status_file"] = str(status_file)
             return res

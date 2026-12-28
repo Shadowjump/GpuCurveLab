@@ -2,6 +2,7 @@
 """End-to-end tests for gpucurvelab_mcp.py over stdio JSON-RPC."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -17,14 +18,22 @@ SAMPLE_DATA = HERE / "sample_data"
 class TestGpuCurveLabMCP(unittest.TestCase):
     def _rpc_session(self, requests, data_dir=SAMPLE_DATA):
         payload = "\n".join(json.dumps(r) for r in requests) + "\n"
-        proc = subprocess.run(
-            [sys.executable, str(SERVER), "--data-dir", str(data_dir)],
-            input=payload,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=True,
-        )
+        env = dict(os.environ)
+        env.pop("GPUCURVELAB_EXE", None)
+        env.pop("GPUCURVELAB_DATA_DIR", None)
+        with tempfile.TemporaryDirectory() as fake_dir:
+            # Always point --exe to a nonexistent fake path so tests NEVER execute the real
+            # GpuCurveLab.exe on Windows (including install_pawnio, apply_pick, etc.).
+            fake_exe = Path(fake_dir) / "FakeGpuCurveLab.exe"
+            proc = subprocess.run(
+                [sys.executable, str(SERVER), "--data-dir", str(data_dir), "--exe", str(fake_exe)],
+                input=payload,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=True,
+                env=env,
+            )
         self.assertEqual(proc.stderr, "", f"Unexpected stderr: {proc.stderr}")
         return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
 
@@ -210,6 +219,29 @@ class TestGpuCurveLabMCP(unittest.TestCase):
             for idx in range(1, 6):
                 payload = json.loads(resps[idx]["result"]["content"][0]["text"])
                 self.assertIn("ok", payload)
+
+    def test_untested_oc_confirmations_and_limits(self):
+        resps = self._rpc_session([
+            {"jsonrpc": "2.0", "id": 70, "method": "tools/call", "params": {"name": "apply_curve", "arguments": {"mv": 885, "mhz": 2900, "force": True}}},
+            {"jsonrpc": "2.0", "id": 71, "method": "tools/call", "params": {"name": "apply_manual_oc", "arguments": {"core_offset_mhz": 100}}},
+            {"jsonrpc": "2.0", "id": 72, "method": "tools/call", "params": {"name": "apply_manual_oc", "arguments": {"core_offset_mhz": 600, "confirm_untested": True}}},
+            {"jsonrpc": "2.0", "id": 73, "method": "tools/call", "params": {"name": "apply_manual_oc", "arguments": {"core_offset_mhz": 100, "mem_offset_mhz": 3500, "confirm_untested": True}}},
+            {"jsonrpc": "2.0", "id": 74, "method": "tools/call", "params": {"name": "apply_manual_oc", "arguments": {"core_offset_mhz": 100, "mem_offset_mhz": -1200, "confirm_untested": True}}},
+            {"jsonrpc": "2.0", "id": 75, "method": "tools/call", "params": {"name": "apply_manual_oc", "arguments": {"core_offset_mhz": 350, "confirm_untested": True}}},
+            {"jsonrpc": "2.0", "id": 76, "method": "tools/call", "params": {"name": "set_memory_offset", "arguments": {"mem_offset_mhz": 3500}}},
+            {"jsonrpc": "2.0", "id": 77, "method": "tools/call", "params": {"name": "set_memory_offset", "arguments": {"mem_offset_mhz": -1500}}},
+        ])
+        for i in range(8):
+            payload = json.loads(resps[i]["result"]["content"][0]["text"])
+            self.assertFalse(payload["ok"], f"Expected rejection for request {i}: {payload}")
+        self.assertIn("confirm_untested", json.loads(resps[0]["result"]["content"][0]["text"])["error"])
+        self.assertIn("confirm_untested", json.loads(resps[1]["result"]["content"][0]["text"])["error"])
+        self.assertIn("-500 .. +500", json.loads(resps[2]["result"]["content"][0]["text"])["error"])
+        self.assertIn("-1000 .. +3000", json.loads(resps[3]["result"]["content"][0]["text"])["error"])
+        self.assertIn("-1000 .. +3000", json.loads(resps[4]["result"]["content"][0]["text"])["error"])
+        self.assertIn("confirm_above_300mhz", json.loads(resps[5]["result"]["content"][0]["text"])["error"])
+        self.assertIn("-1000 .. +3000", json.loads(resps[6]["result"]["content"][0]["text"])["error"])
+        self.assertIn("-1000 .. +3000", json.loads(resps[7]["result"]["content"][0]["text"])["error"])
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ Zero-dependency Python 3 MCP server (`stdio`, JSON-RPC 2.0, MCP protocol `2024-1
 
 ## Windows Quick Start
 
-1. Download `GpuCurveLab.exe` from the **Actions** artifact (`GpuCurveLab-windows-x64`) on the fork, or build locally with `.\build.ps1`.
+1. Build `GpuCurveLab.exe` locally with `.\build.ps1` (Windows .NET Framework `csc.exe`, no SDK needed).
 2. Add this to Antigravity's MCP config (`%USERPROFILE%\.gemini\antigravity\mcp_config.json`):
 
 ```json
@@ -38,15 +38,16 @@ Zero-dependency Python 3 MCP server (`stdio`, JSON-RPC 2.0, MCP protocol `2024-1
 
 ### Live GPU & App Control (Windows, via `GpuCurveLab.exe --cli`)
 - `get_live_telemetry`, `read_gpu_curve`
-- `apply_curve` (proven-check by default; supports `lowered` point-editor overrides, `margin_mhz`, `auto_reapply`, `force`)
+- `apply_curve` (proven-check by default; supports `lowered` point-editor overrides, `margin_mhz`, `auto_reapply`, and `force=true` which also requires `confirm_untested=true`)
 - `apply_pick` (`same_speed` | `best_efficiency` | `max_oc`)
 - `set_curve_point`, `clear_lowered_points` (Point Editor helpers)
-- `apply_manual_oc`, `set_memory_offset`, `set_power_limit`, `reset_to_stock`
+- `apply_manual_oc` (limits: `-500..+500` core, `-1000..+3000` mem; requires `confirm_untested=true`, plus `confirm_above_300mhz=true` above `+300 MHz`)
+- `set_memory_offset` (limits: `-1000..+3000`), `set_power_limit`, `reset_to_stock`
 - `set_reapply_task`, `set_tray_task`
-- `export_backup`, `import_backup`
-- `run_profile`, `run_scan`, `run_memory_scan` (supports `dry_run` and `background`, writes live status file)
+- `export_backup`, `import_backup` (checks `ScanLock`)
+- `run_profile`, `run_scan`, `run_memory_scan` (supports `dry_run` and `background`, writes live status file, enforces battery/heat/`OnNvidia`/`ScanLock` safety checks and stops cleanly on timeout)
 - `stop_scan`, `get_scan_progress`, `get_task_result`
-- `run_load_test` (`benchmark` | `stress` | `compare`)
+- `run_load_test` (`benchmark` | `stress` | `compare`, acquires `ScanLock`, sets `IsSet`, calls `CurveSwitch.Finish()`)
 - `check_updates`, `get_pawnio_status`, `install_pawnio`
 - `run_gpucurvelab` (`info`, `writetest`, `picktest`, `reapply`, `launch_gui`, `launch_tray`, `launch_dryscan`)
 
@@ -54,7 +55,7 @@ Zero-dependency Python 3 MCP server (`stdio`, JSON-RPC 2.0, MCP protocol `2024-1
 
 `GpuCurveLab.exe --cli <command> [--out result.json] [options]`
 
-Commands: `live`, `curve-read`, `info`, `apply-curve`, `apply-manual`, `apply-memory`, `reset-stock`, `power-limit`, `reapply-task`, `tray-task`, `export`, `import`, `profile`, `scan`, `mem-scan`, `stop-scan`, `load-test`, `check-updates`, `pawnio-status`, `pawnio-install`.
+Commands: `live`, `curve-read`, `info`, `apply-curve`, `apply-manual`, `apply-memory`, `reset-stock`, `power-limit`, `reapply-task`, `tray-task`, `export`, `import`, `reset-journal`, `profile`, `scan`, `mem-scan`, `stop-scan`, `load-test`, `check-updates`, `pawnio-status`, `pawnio-install`, `guard-wait`.
 
 ## Resources & Prompts
 
