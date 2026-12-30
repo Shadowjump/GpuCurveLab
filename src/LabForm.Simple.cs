@@ -19,7 +19,7 @@ namespace GpuLab
         private readonly List<Control> _advControls = new List<Control>();
         private Size _advClient, _advMin;
         private readonly List<Button[]> _viewButtons = new List<Button[]>();
-        private readonly float _k = UiScale.K;   // 1 = 96 dpi
+        private static float _k { get { return UiScale.K; } }   // 1 = 96 dpi
 
         private Panel _simple, _sView, _sCard1, _sCard2, _sCard3, _sProg;
         private readonly Dictionary<string, Label> _sTile = new Dictionary<string, Label>();
@@ -31,7 +31,7 @@ namespace GpuLab
         private double _sProgValue; private bool _sProgDone;
         private readonly SimpleOption[] _sOpt = new SimpleOption[3];
         private string _sSig = "";
-        private static readonly Font SFont = UiScale.F("Segoe UI", 10f), SBold = UiScale.F("Segoe UI Semibold", 10f),
+        private static Font SFont = UiScale.F("Segoe UI", 10f), SBold = UiScale.F("Segoe UI Semibold", 10f),
             SStep = UiScale.F("Segoe UI", 8.5f, FontStyle.Bold), STitle = UiScale.F("Segoe UI Semibold", 13f),
             SValue = UiScale.F("Segoe UI Semibold", 15f), STile = UiScale.F("Segoe UI Semibold", 15f);
         private static readonly Color Inner = Color.FromArgb(17, 19, 25);

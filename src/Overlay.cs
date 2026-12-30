@@ -262,7 +262,6 @@ namespace GpuLab
         [DllImport("user32.dll")] private static extern bool UpdateLayeredWindow(IntPtr h, IntPtr hdcDst, ref Point pDst, ref Size sz, IntPtr hdcSrc, ref Point pSrc, int key, ref BLEND b, int flags);
         [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr h);
         [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr h, IntPtr dc);
-        [DllImport("user32.dll")] private static extern uint GetDpiForSystem();
         [DllImport("gdi32.dll")] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
         [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
         [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr o);
@@ -294,16 +293,12 @@ namespace GpuLab
             StartPosition = FormStartPosition.Manual;
             Location = new Point(-32000, -32000);
             Size = new Size(1, 1);
-            _scale = SystemScale();
-            _painter.Scale = _scale;
         }
 
-        /// <summary>Overlay scale: system DPI only (no large-text factor). The settings preview uses it too.</summary>
-        internal static float SystemScale()
-        {
-            try { uint d = GetDpiForSystem(); if (d >= 96 && d <= 480) return d / 96f; } catch { }
-            return 1f;
-        }
+        /// <summary>The Windows scale of the screen the game is on, now (not the main screen's at sign-in: that made it tiny on a 4K TV
+        /// next to a laptop). A game in a low resolution leaves less room: there the text stays at the size it has on a 600-line screen.</summary>
+        internal static float ScaleFor(Rectangle game) { return Cap(UiScale.ScaleAt(game), game.Height); }
+        internal static float Cap(float scale, int height) { return Math.Max(1f, Math.Min(scale, height / 600f)); }
 
         // New settings: forget the grown width so the text block can shrink again.
         public void ResetLayout() { _maxW = 0; _lastKey = ""; }
@@ -318,6 +313,9 @@ namespace GpuLab
         public void Render(List<List<OvlSeg>> rows, OvlConfig cfg, Rectangle area)
         {
             if (rows.Count == 0 || area.Width < 50 || area.Height < 50) { HideOverlay(); return; }
+            float now = ScaleFor(area);
+            if (now != _scale) { _scale = now; _maxW = 0; }
+            _painter.Scale = _scale;
             using (Bitmap bmp = _painter.Draw(rows, cfg, _maxW))
             {
                 int w = bmp.Width, h = bmp.Height;
@@ -388,15 +386,16 @@ namespace GpuLab
     {
         private Font _font, _small;
         private int _fontPt = -1;
+        private float _fontScale;
         private string _fontKey = "";
         public float Scale = 1f;
 
         private void EnsureFont(int pt, string fontKey)
         {
-            if (_font != null && _fontPt == pt && _fontKey == fontKey) return;
+            if (_font != null && _fontPt == pt && _fontKey == fontKey && _fontScale == Scale) return;
             if (_font != null) _font.Dispose();
             if (_small != null) _small.Dispose();
-            _fontPt = pt; _fontKey = fontKey;
+            _fontPt = pt; _fontKey = fontKey; _fontScale = Scale;
             FontStyle st; float k;
             FontFamily ff = OvlFonts.Family(fontKey, out st, out k);
             float px = pt * Scale * 96f / 72f * k;
@@ -434,7 +433,7 @@ namespace GpuLab
             return g.MeasureString(t, f, PointF.Empty, StringFormat.GenericTypographic).Width;
         }
 
-        private const float OutlineW = 1.0f;   // black outline outside the letters, in pixels
+        private float OutlineW { get { return Math.Max(1f, 0.8f * Scale); } }   // black outline outside the letters, in pixels: 1 up to 125 %, then it grows with the text
 
         /// <summary>The text block as a premultiplied bitmap, at least minW wide (so it does not jitter as numbers change).</summary>
         public Bitmap Draw(List<List<OvlSeg>> rows, OvlConfig cfg, int minW)

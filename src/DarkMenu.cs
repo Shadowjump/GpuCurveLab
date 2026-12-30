@@ -13,13 +13,25 @@ namespace GpuLab
 
         public DarkMenu()
         {
-            Font = UiScale.F("Segoe UI", 10f); ShowImageMargin = false; BackColor = Back; ForeColor = Txt; Padding = new Padding(UiScale.S(5)); Renderer = new Look();
+            ShowImageMargin = false; BackColor = Back; ForeColor = Txt; Renderer = new Look(); Scaled();
         }
+        private float _k;
+        /// <summary>Everything that depends on the lab's scale: again when that changed since the last time.</summary>
+        private void Scaled()
+        {
+            _k = UiScale.K; Font = UiScale.F("Segoe UI", 10f); Padding = new Padding(UiScale.S(5));
+            foreach (ToolStripItem i in Items) Scaled(i);
+        }
+        private static void Scaled(ToolStripItem i)
+        {
+            if (i is ToolStripMenuItem) i.Padding = new Padding(0, UiScale.S(6), 0, UiScale.S(6)); else i.Margin = new Padding(UiScale.S(5), UiScale.S(4), 0, UiScale.S(5));
+        }
+        protected override void OnOpening(System.ComponentModel.CancelEventArgs e) { if (_k != UiScale.K) Scaled(); base.OnOpening(e); }
         /// <summary>A grey line that cannot be clicked.</summary>
-        public void Head(string text) { Items.Add(new ToolStripLabel(text) { ForeColor = Dim, Margin = new Padding(UiScale.S(5), UiScale.S(4), 0, UiScale.S(5)) }); }
+        public void Head(string text) { var i = new ToolStripLabel(text) { ForeColor = Dim }; Scaled(i); Items.Add(i); }
         public void Add(string text, string note, Action click)
         {
-            var i = new ToolStripMenuItem(text) { ForeColor = Txt, Padding = new Padding(0, UiScale.S(6), 0, UiScale.S(6)) };
+            var i = new ToolStripMenuItem(text) { ForeColor = Txt }; Scaled(i);
             if (note != null) i.ShortcutKeyDisplayString = note;
             i.Click += delegate { click(); }; Items.Add(i);
         }

@@ -32,7 +32,7 @@ namespace GpuLab
             private readonly LabForm _lab;
             private readonly OverlayService _svc;
             private readonly OvlStore _st;
-            private readonly OvlPainter _painter = new OvlPainter { Scale = OvlWindow.SystemScale() };   // same size as in the game
+            private readonly OvlPainter _painter = new OvlPainter();
             private readonly ToolTip _tip = new ToolTip { AutoPopDelay = 15000 };
             private readonly DragCheckBox[] _item = new DragCheckBox[OvlConfig.ItemCount];
             private readonly Control[] _grip = new Control[OvlConfig.ItemCount];
@@ -50,7 +50,7 @@ namespace GpuLab
 
             public OverlayOptions(LabForm lab)
             {
-                _lab = lab; _svc = lab._overlay; _st = _svc.Store;
+                _lab = lab; _svc = lab._overlay; _st = _svc.Store; _painter.Scale = UiScale.ScaleAt(lab.Bounds);   // same size as in a game on this screen
                 Text = "Game overlay"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
                 StartPosition = FormStartPosition.CenterParent; BackColor = Card; ForeColor = Txt; Font = SFont; AutoScaleMode = AutoScaleMode.None;
                 HandleCreated += delegate { try { int on = 1; DwmSetWindowAttribute(Handle, 20, ref on, 4); } catch { } };   // dark title bar

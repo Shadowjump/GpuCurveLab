@@ -1,5 +1,7 @@
 // Pictures of every window at a given screen scale and size, and a check that each one fits that screen. Reads the GPU,
 // changes nothing on it; works on a copy of the lab's data folder. Run by tests\ui-shots.ps1.
+// --rescale 200: the open window changes to that scale first, as when it is moved to another screen; everything after that has to
+// look as after a start at that scale (tree.txt: place and font of every control, to compare the two).
 // UiShots <copy's parent folder> <picture folder> --shot --dryscan --demopower --uiscale 300 --uiscreen 3840x2064
 using System;
 using System.Collections.Generic;
@@ -74,6 +76,21 @@ namespace GpuLab
             }, IntPtr.Zero);
         }
 
+        private static void Tree(string view, Control p, string at)
+        {
+            var sb = new StringBuilder(); Tree(p, at, sb); File.AppendAllText(Path.Combine(_out, "tree.txt"), "== " + view + "\r\n" + sb);
+        }
+        private static void Tree(Control p, string at, StringBuilder sb)
+        {
+            int i = 0;
+            foreach (Control c in p.Controls)
+            {
+                string me = at + "/" + c.GetType().Name + i++;
+                if (c.Visible) sb.AppendFormat("{0} {1} {2} {3} {4} {5:0.0} {6}\r\n", me, c.Left, c.Top, c.Width, c.Height, c.Font.Size, c.Text.Replace("\r", "").Replace("\n", " "));
+                Tree(c, me, sb);
+            }
+        }
+
         private static void Call(string m, params object[] a) { typeof(LabForm).GetMethod(m, Any).Invoke(_lab, a); }
 
         private static object Get(string f) { return typeof(LabForm).GetField(f, Any).GetValue(_lab); }
@@ -108,7 +125,13 @@ namespace GpuLab
                 go.Stop();
                 try
                 {
-                    Call("SetView", true); Shot(_lab, "advanced");
+                    int rs = Array.IndexOf(args, "--rescale");
+                    if (rs > 0)
+                    {
+                        Call("Rescale", int.Parse(args[rs + 1]) / 100f, UiScale.Area(_lab)); Application.DoEvents();
+                        Console.WriteLine("  now: {0:0} %", UiScale.K * 100);
+                    }
+                    Call("SetView", true); Shot(_lab, "advanced"); Tree("advanced", _lab, "");
                     string pts = Path.Combine(LabPaths.Dir, "points-shot.png");   // --openpoints: opened, drawn and closed by itself
                     if (!File.Exists(pts)) Console.WriteLine("  --  points: did not open");
                     else using (var b = new Bitmap(pts))
@@ -116,7 +139,7 @@ namespace GpuLab
                         Rectangle a = UiScale.Area(_lab); bool ok = b.Width <= a.Width && b.Height <= a.Height; if (!ok) _bad++;
                         Console.WriteLine("  {0} points: {1}x{2} of {3}x{4}", ok ? "ok " : "BAD", b.Width, b.Height, a.Width, a.Height); b.Save(Path.Combine(_out, "points.png"));
                     }
-                    Call("SetView", false); Shot(_lab, "simple");
+                    Call("SetView", false); Shot(_lab, "simple"); Tree("simple", _lab, "");
                     ((Label)Get("_updTitle")).Text = "Version 9.9.9 is available"; ((Label)Get("_updText")).Text = "You have this version. The lab closes, updates itself and opens again; the curve on your GPU stays as it is.";
                     typeof(LabForm).GetField("_updOn", Any).SetValue(_lab, true); Call("PlaceUpdCard"); Shot((Form)Get("_updPop"), "update");
                     Modal("ShowSettings", "settings"); Modal("ShowManual", "manual");

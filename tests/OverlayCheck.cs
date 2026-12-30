@@ -47,6 +47,7 @@ namespace GpuLab
                 Is("rows, no value = left out", Text(OverlayService.Compose(c, s)), "CPU 71 °C 37 % / GPU 60 °C 100 W / DX11 60 FPS");
                 c.ShowApi = false; for (int i = 0; i < OvlConfig.ItemCount; i++) c.On[i] = i == OvlConfig.Fps;
                 Is("one item", Text(OverlayService.Compose(c, s)), "FPS 60 FPS");
+                Is("text scale: 4K at 300 %, laptop, 1080p on that TV, small window", string.Join(" ", new[] { OvlWindow.Cap(3f, 2160), OvlWindow.Cap(1.25f, 1600), OvlWindow.Cap(3f, 1080), OvlWindow.Cap(1.25f, 480) }.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray()), "3 1.25 1.8 1");
                 Is("hotkey text", OvlConfig.HotkeyText(OvlConfig.DefaultHotkeyMods, OvlConfig.DefaultHotkeyVk), "Ctrl+Shift+Alt+G");
                 // M-Helper 1.0.56: Overlay.cs, DefaultOrder and Read.
                 c = OvlConfig.Read(new OvlStore()); foreach (int r in Enumerable.Range(0, OvlConfig.RowCount)) c.Order[r] = OvlConfig.ParseOrder(null, r);

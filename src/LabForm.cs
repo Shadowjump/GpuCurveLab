@@ -43,7 +43,7 @@ namespace GpuLab
         private ScanEngine _scan;
         private bool _scanWasRunning, _profWasRunning;
         private Tray _tray;
-        private static readonly Font ChartFont = UiScale.F("Segoe UI", 10f), ChartBold = UiScale.F("Segoe UI", 10f, FontStyle.Bold), HeaderFont = UiScale.F("Segoe UI", 9f, FontStyle.Bold),
+        private static Font ChartFont = UiScale.F("Segoe UI", 10f), ChartBold = UiScale.F("Segoe UI", 10f, FontStyle.Bold), HeaderFont = UiScale.F("Segoe UI", 9f, FontStyle.Bold),
             TitleFont = UiScale.F("Segoe UI", 10f, FontStyle.Bold);   // card and window titles: one shared font, not one per window (audit F-16)
         private static readonly Color Hover = Color.FromArgb(60, 66, 82), AccentHover = Color.FromArgb(240, 60, 98);
 
@@ -58,11 +58,11 @@ namespace GpuLab
 
         private static readonly Color GridLine = Color.FromArgb(49, 51, 55);   // the dark list theme's column line
         /// <summary>Rounded corners for a card / button, kept through resizes and DPI scaling.</summary>
-        private static void Round(Control c, int radius)
+        private static void Round(Control c, int radius96)
         {
-            radius = Math.Max(1, UiScale.S(radius));   // too big for a control not scaled yet: set by its first SizeChanged
             EventHandler set = delegate
             {
+                int radius = Math.Max(1, UiScale.S(radius96));   // too big for a control not scaled yet: set by its first SizeChanged
                 if (c.Width < radius * 2 || c.Height < radius * 2) return;
                 int d = radius * 2;
                 using (var p = new GraphicsPath())
@@ -120,7 +120,8 @@ namespace GpuLab
             foreach (Control c in Controls) _advControls.Add(c);   // everything so far is the Advanced view
             BuildSimple();
             ResumeLayout(false);
-            _timer.Tick += delegate { Tick(); };
+            _timer.Tick += delegate { FollowScreen(); Tick(); };
+            ResizeBegin += delegate { _moving = true; }; ResizeEnd += delegate { _moving = false; FollowScreen(); };
             Resize += delegate { FitToWindow(); };
             Load += delegate
             {
@@ -186,6 +187,7 @@ namespace GpuLab
             _tray = new Tray(this, AppIcon.Make(SystemInformation.SmallIconSize.Width));
             _tray.Restored += delegate
             {
+                FollowScreen();   // opened in the tray at sign-in, then a TV became the screen
                 if (_memForm != null && !_memForm.IsDisposed && !_memForm.Visible) { _memForm.Show(this); _memForm.Activate(); }
                 if (_updOn && !_advanced) PlaceUpdCard();   // the update pop-up comes back with the lab (audit F-18)
             };

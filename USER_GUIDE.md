@@ -44,7 +44,7 @@ The lab has two views, switched at the top right (it remembers your choice):
 
 The lab follows the Windows display scale, up to 300 % and more. On a screen where that leaves too little room for the
 Advanced view (a 4K TV at 300 %, a 1080p laptop at 150 %) it draws itself a little smaller, so that every window still
-fits. It takes the scale of the screen it opens on: after moving it to a screen with another scale, close it and open it there.
+fits. It follows when you move it to a screen with another scale, for example a 4K TV; the game overlay takes the scale of the screen the game is on.
 
 ![Simple view](docs/screenshots/simple-view.png)
 
