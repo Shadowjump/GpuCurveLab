@@ -1,0 +1,20 @@
+GPU Curve Lab 0.3.17 — GPU info (read-only report)
+Windows: 10.0.26100.0 x64
+Power: Online, battery NoSystemBattery
+
+[NVML]
+ok: True, NVIDIA GPUs: 1
+name: NVIDIA GeForce RTX 5070 Ti Laptop GPU
+pause tests at: 85 C
+power limit: now 140 W, default 140 W, range 60 W - 140 W, adjustable here: False, saved by the lab: n/a
+now: 2722 MHz, 885 mV, 68 C, 105 W (limit 140 W), load 98%, memory 14001 MHz, P0, held back by: none
+
+[Curve (NVAPI)]
+80 points, 650-1150 mV, top 3090 MHz, edited points: 45
+driver core offset range: -1000 .. +1000 MHz
+
+[Lab files] C:\ProgramData\GpuCurveLab
+safety margin: 15 MHz
+memory offset: +0 MHz (range -2000 .. +3000)
+other tuning tools running: none of the known ones
+reapply task: off

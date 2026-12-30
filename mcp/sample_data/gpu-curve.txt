@@ -1,0 +1,8 @@
+mv=885
+mhz=2722
+auto=False
+pending=False
+note=
+memmhz=0
+margin=15
+lowered=

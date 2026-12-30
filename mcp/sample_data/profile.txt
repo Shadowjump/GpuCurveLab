@@ -1,0 +1,6 @@
+typical 1010 2722 2026-12-20T18:00:00
+phase Idle 315 680 9.5 42 44 no_limit_(voltage/boost) 2
+phase Light 2805 1030 62.0 58 61 no_limit_(voltage/boost) 48
+phase Medium 2775 1020 98.0 67 70 no_limit_(voltage/boost) 82
+phase Full 2722 1010 138.0 74 77 power 99
+phase Heavy 2580 945 140.0 76 79 power 100
